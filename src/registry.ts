@@ -192,7 +192,7 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
 }
 
 // Owner gives back its own leases; no resources means all of them (the `if: always()` step of a run).
-// `force` is the human releasing a lease of an unknown owner after Stuck.
+// `force` is the human releasing a lease of an unknown owner when its owner cannot give it back.
 export function give(db: DatabaseSync, owner: Owner | null, resources: string[], force: boolean): Lease[] {
   return tx(db, () => {
     const get = db.prepare('SELECT * FROM leases WHERE resource = ?');

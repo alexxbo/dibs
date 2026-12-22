@@ -24,7 +24,7 @@ function home() {
 const machine = (h: string, args: string[]) =>
   new Promise<number>((res) => {
     const p = spawn(node, ['--disable-warning=ExperimentalWarning', cli, ...args], {
-      env: { ...process.env, MACHINE_HOME: h, MACHINE_POOLS_HELD: '' },
+      env: { ...process.env, DIBS_HOME: h, MACHINE_HOME: h, MACHINE_POOLS_HELD: '' },
       stdio: 'ignore',
     });
     p.on('exit', (c) => res(c ?? -1));
@@ -76,7 +76,7 @@ test('unknown pool is refused; no command is a usage error', async () => {
 test('slot stays busy while the command lives after dibs is SIGKILLed', async () => {
   const h = home();
   const p = spawn(node, ['--disable-warning=ExperimentalWarning', cli, 'run', '--pool', 'native-build', '--', node, '-e', 'setTimeout(()=>{},1500)'], {
-    env: { ...process.env, MACHINE_HOME: h, MACHINE_POOLS_HELD: '' },
+    env: { ...process.env, DIBS_HOME: h, MACHINE_HOME: h, MACHINE_POOLS_HELD: '' },
     stdio: 'ignore',
   });
   await new Promise((r) => setTimeout(r, 600));

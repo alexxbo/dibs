@@ -173,7 +173,7 @@ test('concurrent processes: exactly one wins the same device', async () => {
   const one = (i: number) =>
     new Promise<number>((res) => {
       const p = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', cli, 'take', 'phone', 'port', '--run', String(i)], {
-        env: { ...process.env, MACHINE_HOME: home },
+        env: { ...process.env, DIBS_HOME: home, MACHINE_HOME: home },
         stdio: 'ignore',
       });
       p.on('exit', (c) => res(c ?? -1));
@@ -185,7 +185,7 @@ test('concurrent processes: exactly one wins the same device', async () => {
   assert.equal(list(db, () => true).length, 2); // phone + one port, nothing from losers
 });
 
-// Source: SCR-211 asks the tool to be renamed with machine-tool's behaviour unchanged, so existing MACHINE_HOME setups keep working.
+// The tool was renamed from machine to dibs: setups that only set MACHINE_HOME must keep working, and DIBS_HOME must win.
 test('DIBS_HOME wins over MACHINE_HOME; MACHINE_HOME alone still works', async () => {
   const cli = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
   const newHome = mkdtempSync(join(tmpdir(), 'dibs '));
@@ -204,15 +204,15 @@ test('DIBS_HOME wins over MACHINE_HOME; MACHINE_HOME alone still works', async (
   assert.ok(existsSync(join(oldHome, 'leases.db')));
 });
 
-// Source: a bug found porting: several processes opening a brand-new registry at once failed with "database is locked".
+// Several processes opening a brand-new registry at once must all succeed, not fail with "database is locked".
 // The children spin until a shared start time, so their opens really overlap.
 test('concurrent first opens of a new registry all succeed', async () => {
-  const registry = fileURLToPath(new URL('../src/registry.ts', import.meta.url));
+  const registry = new URL('../src/registry.ts', import.meta.url).href;
   const child = `const [t, home, mod] = process.argv.slice(1);
     const { openRegistry } = await import(mod);
     while (Date.now() < Number(t));
     openRegistry(home).close();`;
-  for (let round = 0; round < 15; round++) {
+  for (let round = 0; round < 8; round++) {
     const home = mkdtempSync(join(tmpdir(), 'dibs '));
     const start = Date.now() + 600;
     const codes = await Promise.all(

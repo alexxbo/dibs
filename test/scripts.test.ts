@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('..', import.meta.url));
 const SHA = 'a'.repeat(64);
 
-// Source: SCR-211 asks for a release-notes gate: a tag without a CHANGELOG section must not publish.
+// Release-notes gate: a tag without a CHANGELOG section must not publish.
 function notesRepo(changelog: string) {
   const dir = mkdtempSync(join(tmpdir(), 'dibs scripts '));
   mkdirSync(join(dir, 'scripts'));
@@ -51,7 +51,7 @@ test('release notes: a version without a section fails', () => {
   assert.match(r.stderr, /No changelog entry for 0\.3\.0/);
 });
 
-// Source: SCR-211 asks the release to bump a formula in the tap.
+// The release bumps the Homebrew formula in the tap: only its url and sha256 lines may change.
 const formula = () => {
   const dir = mkdtempSync(join(tmpdir(), 'dibs formula '));
   const f = join(dir, 'dibs.rb');

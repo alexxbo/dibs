@@ -49,7 +49,8 @@ name `machine` as an alias, which stays until the projects that called `machine`
 Then list the resources you want to share:
 
 ```sh
-mkdir -p ~/.machine && cp inventory.example.yaml ~/.machine/inventory.yaml   # then edit
+mkdir -p ~/.machine
+curl -fsSL https://raw.githubusercontent.com/alexxbo/dibs/main/inventory.example.yaml -o ~/.machine/inventory.yaml   # then edit
 ```
 
 `disk:` is required in the inventory. Only the devices and pools you list exist. See
@@ -104,7 +105,9 @@ Success prints JSON on stdout:
 
 A failure prints one JSON line on stderr: `{ "error": "busy", "message": "...", "detail": ... }`, where `error` is
 `busy`, `unknown-resource`, `booted-without-lease`, `no-free-port`, `not-owner`, `pool-timeout` or `error`, and
-`detail` holds the holder leases of a `busy` or `not-owner` failure.
+`detail` depends on the error: the holder leases (a list) for `busy` on named resources and for `not-owner`; `{ resource }` for
+`busy` on an `a|b` choice, `unknown-resource` on a resource name and `booted-without-lease`; `{ pool, holders }` for
+`pool-timeout` and `{ pool }` for an unknown pool; absent otherwise.
 
 ## Use with agents
 
