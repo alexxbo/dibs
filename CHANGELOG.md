@@ -16,8 +16,25 @@ All notable changes to this project are documented here. The format follows
 
 - `dibs take --wait <sec>`, `dibs adopt <device>`, `dibs env [--format json|sh]` and `dibs doctor [--fix]`.
 - `port+N` next to `port` leases a derived port such as `port+4000`.
+- Discovery: `dibs devices` lists the iOS simulators (`xcrun simctl list -j`), Android AVDs (`emulator -list-avds` and
+  each `config.ini`) and cabled phones it finds, each with its class, boot state, serial and lease. A device is named by
+  id, udid, AVD name or serial, or by a class: `ios:iphone`, `ios:iphone@27`, `ios:ipad`, `android:phone`,
+  `android:tablet`. A class take picks your own lease, then a free device dibs booted, then a shut-down one, newest iOS
+  runtime first. An iPhone has the iPhone product family and exactly one integrated display; an Android phone has a
+  smallest width under 600 dp. dibs never creates, clones or erases a device.
+- `inventory.yaml` is optional and holds overrides only: `exclude`, `pin` (a stable id for a device), `tag` (select with
+  `tag:<name>`), `ports`, `pools` and `disk`, each with a default (ports 19000-19999, disk 40 and 15 GB).
 
 ### Changed
+
+- An inventory that lists `devices:` keeps working as before: it is the allow-list, its ids stay the lease names, and a
+  take of plain ids probes nothing new. Without a `devices:` list, every discovered device can be leased and `dibs doctor`
+  flags every booted simulator without a lease, so put a simulator you use yourself under `exclude:`.
+- A lease is found under every name of a device (id, udid, AVD name, serial). A lease held under a `devices:` list id or a pin cannot be found once the file no longer holds that id: `dibs give` such leases before you remove or rename them.
+- A simulator that is booting or shutting down counts as running: it is not handed out, and `booted-without-lease` (exit 6) names it.
+- `ports` and `disk` are no longer required in `inventory.yaml`.
+- The message of exit 3 says "not a known device"; the code and exit number are the same. A class that matches no
+  device is also exit 3.
 
 - **Breaking:** `take port` by an owner that already holds a port returns that port again instead of a second one; ask
   `port port` for two.

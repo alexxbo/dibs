@@ -41,6 +41,12 @@ test('a missing adb, a missing simctl and a missing lsof are probe errors, not a
   assert.equal(withPath(empty, () => kind(() => listeningPorts())), 'probe-failed/missing');
 });
 
+test('xcrun without Xcode (exit 72, unable to find utility) is a missing tool', () => {
+  const bin = scratch('dibs noxcode ');
+  script(bin, 'xcrun', 'echo "xcrun: error: unable to find utility simctl" >&2; exit 72');
+  assert.equal(withPath(`${bin}:/bin`, () => kind(() => bootedSims(new Set(['ios'])))), 'probe-failed/missing');
+});
+
 test('a simctl that does not answer in time is a timeout error', () => {
   const bin = scratch('dibs slow ');
   script(bin, 'xcrun', 'exec sleep 5');

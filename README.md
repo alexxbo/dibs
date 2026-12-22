@@ -20,6 +20,7 @@ back. Nobody else gets it meanwhile, and nobody waits in a hidden queue.
 - **All or none.** `dibs take a b port` takes every resource or none of them.
 - **No waiting by default.** A busy resource fails at once with the holder named, so an agent can pick another device. `--wait <sec>` retries the same take for you, with no queue.
 - **Refuses a device someone booted without a lease.** A simulator or emulator that runs without a lease is not handed out; `dibs adopt` leases it. If `simctl`, `adb` or `lsof` is missing or does not answer, the take fails with its own error instead of guessing that nothing runs.
+- **Finds your devices.** No list to keep: `dibs devices` discovers iOS simulators, Android AVDs and cabled phones, and `dibs take ios:iphone` or `android:tablet` picks a free one by class. dibs never creates, clones or erases a device.
 - **Free ports.** `port` returns the first port of your range that no lease and no listening process holds, and the same port again to the same owner. `port+4000` adds the port 4000 above it (Maestro next to Metro).
 - **Owners that clean up after themselves.** No timeouts: a lease lives as long as its owner. A worktree's lease ends when its folder is gone, a process's when the process exits.
 - **Pools.** `dibs run --pool native-build -- <command>` limits heavy commands to a number of slots and waits for one.
@@ -28,7 +29,7 @@ back. Nobody else gets it meanwhile, and nobody waits in a hidden queue.
 ## Requirements
 
 - macOS with Node.js 24 or later. The registry uses the built-in `node:sqlite`, so there is no native dependency.
-- Xcode command line tools for iOS Simulators, Android platform tools for emulators. The tool calls `xcrun simctl`,
+- Xcode command line tools for iOS Simulators, Android platform tools for emulators. The tool calls `xcrun simctl`, `plutil`, `xcrun xctrace`, `emulator -list-avds`,
   `adb` and `lsof` only to read state.
 
 ## Install
@@ -46,19 +47,16 @@ npm install -g https://github.com/alexxbo/dibs/releases/download/v<version>/dibs
 The npm name `dibs` belongs to another package; this one is `dibs-cli`. Both install the command `dibs` and the older
 name `machine` as an alias, which stays until the projects that called `machine` have moved to `dibs`.
 
-Then list the resources you want to share. The command keeps an inventory you already have:
-
-```sh
-mkdir -p ~/.machine
-[ -e ~/.machine/inventory.yaml ] || curl -fsSL https://raw.githubusercontent.com/alexxbo/dibs/main/inventory.example.yaml -o ~/.machine/inventory.yaml   # then edit
-```
-
-`disk:` is required in the inventory. Only the devices and pools you list exist. See
-[`inventory.example.yaml`](inventory.example.yaml).
+That is all: `inventory.yaml` is optional. Create `~/.machine/inventory.yaml` only to override the defaults (exclude a
+simulator you use yourself, pin an id, tag devices, change the port range, pools or disk thresholds). See
+[`inventory.example.yaml`](inventory.example.yaml). A file that lists `devices:` is the old hand-kept inventory and
+still works: only the devices it lists can be leased.
 
 ## Use
 
 ```sh
+dibs take ios:iphone                      # a free iPhone simulator, newest iOS runtime first
+dibs take ios:iphone@27 android:phone     # an iPhone on iOS 27 and an Android phone, both or none
 dibs take ios-sim port                    # inside a git worktree: leased to that worktree
 dibs take ios-sim port port+4000          # Metro port and the Maestro port 4000 above it
 dibs take ios-sim --wait 120              # retry for two minutes while it is busy
@@ -72,10 +70,28 @@ eval "$(dibs env --format sh)"            # DIBS_DEVICE_<ID>, DIBS_PORT, DIBS_PO
 dibs env                                  # the same as JSON
 dibs doctor [--fix]                       # sweep dead owners, flag old leases and unleased devices
 dibs list                                 # leases and pool holders
-dibs devices                              # inventory devices, each with its lease or null
+dibs devices                              # discovered devices with class, boot state, serial and lease
 dibs run --pool native-build --timeout 1200 -- xcodebuild ...   # waits for a slot, then runs
 dibs disk                                 # free GB against the inventory thresholds
 ```
+
+### Devices and selectors
+
+A device is named by its id (a simulator's udid, an AVD name, a phone's serial, or an id you pinned), or by a class:
+
+| Selector | Matches |
+| -------- | ------- |
+| `ios:iphone`, `ios:iphone@27` | an iPhone simulator with the iPhone product family and exactly one integrated display, optionally on iOS 27 |
+| `ios:ipad` | an iPad simulator |
+| `android:phone` | an AVD whose smallest width in `config.ini` is under 600 dp |
+| `android:tablet` | an AVD with 600 dp or more; an AVD whose `config.ini` cannot be read has no class |
+| `tag:<name>` | a device you tagged in `inventory.yaml` |
+
+Give back leases held under a `devices:` id or a pin before you remove or rename it in `inventory.yaml`.
+
+A class takes the first free match: your own lease, then a free device dibs booted, then a shut-down device, newest iOS
+runtime first. A device someone booted without a lease is skipped. A class matches simulators and emulators only; lease a
+cabled phone by its udid or serial. A cabled iOS device gets a class only when its name starts with iPhone or iPad.
 
 ### Owners and how long a lease lives
 
@@ -105,7 +121,7 @@ is freed.
 | 0 | Done |
 | 1 | Usage error or other failure |
 | 2 | Busy: another owner holds a resource |
-| 3 | Not in the inventory |
+| 3 | Not a known device, or a class that matches no device |
 | 4 | Not the owner of a lease |
 | 5 | Pool timeout |
 | 6 | Booted without a lease |
@@ -128,7 +144,7 @@ Success prints JSON on stdout:
 
 - `take` and `give` print `{ "leases": [...] }` with the leases taken or given. A port lease has `resource` `port:<number>`.
 - `list` prints `{ "leases": [...], "pools": [ { "pool", "pid", "owner_type", "owner_id", "command", "started_at" } ] }`.
-- `devices` prints `{ "devices": [ { "id", "platform", "type", "udid"?, "avd"?, "serial"?, "lease": <lease or null> } ] }`.
+- `devices` prints `{ "devices": [ { "id", "platform", "type", "class", "name", "runtime"?, "state", "udid"?, "avd"?, "serial"?, "tags"?, "lease": <lease or null> } ], "warnings": [...] }`. `class` is null when the device fits no class; `state` is `booted`, `shutdown` or `transitional`; a platform whose tool is not installed is left out with a warning.
 - `adopt` prints `{ "leases": [<lease>] }`.
 - `env` prints `{ "owner", "devices": [ { "id", "platform", "type", "udid"?, "avd"?, "serial"? } ], "ports": [ { "port", "derived_from" } ] }`; with `--format sh` it prints `export` lines.
 - `doctor` prints `{ "swept": [...], "fixed": [...], "findings": [ { "kind", "resource"?, "message" } ] }` and exits 10 while there are findings.

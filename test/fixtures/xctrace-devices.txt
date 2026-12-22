@@ -1,0 +1,10 @@
+== Devices ==
+Test Mac (11111111-2222-3333-4444-555555555555)
+iPhone 16 (27.2.1) (00008030-00000000000000B2)
+Work iPad (27.2.1) (00008030-00000000000000C3)
+
+== Devices Offline ==
+Offline Phone (27.2.1) (00008030-00000000000000A1)
+
+== Simulators ==
+iPhone SE (3rd generation) Simulator (27.3) (7DFC7024-088F-46B6-80D2-15216D206FA6)

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import type { Device, Inventory } from './inventory.ts';
 import { probeDeadline, simKey, type Platform } from './devices.ts';
 import { MachineError } from './errors.ts';
+import { isGroupSelector, deviceKeys, resolve } from './catalog.ts';
 import { parseProcessOwner, processStart, type Owner, type OwnerType } from './owner.ts';
 
 export { MachineError } from './errors.ts';
@@ -123,6 +124,8 @@ export type Deps = {
   pathExists: (p: string) => boolean;
   processStart: (pid: number) => string | null;
   now: () => string;
+  // Ids of devices dibs booted itself that nobody holds now; picked before a shut-down device. Nothing boots devices yet.
+  toolBooted?: () => Set<string>;
 };
 export const realDeps = (booted: Deps['booted'], listening: Deps['listening']): Deps => ({
   booted,
@@ -164,7 +167,6 @@ const PORT_PLUS = /^port\+(\d+)$/;
 // The probes run under the write lock: a device booted between a probe and the insert would be leased twice.
 export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: string[], note: string | null, deps: Deps): Lease[] {
   if (wanted.length === 0) throw new MachineError('unknown-resource', 'nothing to take');
-  const devices = new Map(inv.devices.map((d) => [d.id, d]));
   const bare = wanted.filter((w) => w === 'port').length;
   const offsets: number[] = [];
   for (const w of wanted) {
@@ -176,38 +178,57 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
   }
   if (offsets.length && bare === 0) throw new MachineError('unknown-resource', 'port+N needs a "port" in the same take', { resource: `port+${offsets[0]}` });
   const asked = wanted.filter((w) => w !== 'port' && !PORT_PLUS.test(w));
-  for (const n of asked.flatMap((w) => w.split('|'))) {
-    if (!devices.has(n)) throw new MachineError('unknown-resource', `"${n}" is not in the inventory`, { resource: n });
-  }
-  const single = asked.filter((w) => !w.includes('|'));
+  // Each asked selector becomes the ids it can be: one for an id, udid, avd name or serial, an ordered list for `a|b`,
+  // a class (ios:iphone@27) or a tag.
+  const groups = asked.map((raw) => {
+    const ids = raw.split('|').flatMap((part) => {
+      const found = resolve(inv.devices, part);
+      if (!found.length) {
+        const what = isGroupSelector(part) ? `no device matches "${part}"` : `"${part}" is not a known device`;
+        throw new MachineError('unknown-resource', what, { resource: part });
+      }
+      return isGroupSelector(part) ? found.map((d) => d.id) : [found[0]!.id];
+    });
+    return { raw, ids: [...new Set(ids)], single: !isGroupSelector(raw) };
+  });
+  const single = groups.filter((g) => g.single).map((g) => g.ids[0]!);
   if (new Set(single).size !== single.length) throw new MachineError('unknown-resource', 'a resource is listed twice');
 
-  const candidates = [...new Set(asked.flatMap((w) => w.split('|')))].map((n) => devices.get(n)!);
+  const devices = new Map(inv.devices.map((d) => [d.id, d]));
+  const candidates = [...new Set(groups.flatMap((g) => g.ids))].map((n) => devices.get(n)!);
   const platforms = new Set(candidates.filter((d) => simKey(d)).map((d) => d.platform));
 
   return tx(db, () => {
     sweep(db, deps);
     const get = db.prepare('SELECT * FROM leases WHERE resource = ?');
+    const leaseOf = (n: string) => deviceKeys(devices.get(n)!).map((k) => get.get(k) as Lease | undefined).find(Boolean);
     // A named device someone else holds is busy whatever the probes say: answer before running them, so a busy take
     // (and each retry of take --wait) does not hold the write lock for simctl, adb and lsof.
-    const early = single.map((n) => get.get(n) as Lease | undefined).filter((l): l is Lease => !!l && !same(l, owner));
+    const early = single.map(leaseOf).filter((l): l is Lease => !!l && !same(l, owner));
     if (early.length) throw new MachineError('busy', `busy: ${early.map(holder).join(', ')}`, early);
     const deadline = probeDeadline();
     const booted = platforms.size ? deps.booted(platforms, deadline) : new Set<string>();
     const portsWanted = bare > 0;
     const listening = portsWanted ? deps.listening(deadline) : new Set<number>();
+    const toolBooted = deps.toolBooted?.() ?? new Set<string>();
+    // A device dibs booted itself and nobody holds is free although it runs.
+    const runsForSomeoneElse = (d: Device) => booted.has(simKey(d)!) && !toolBooted.has(d.id);
     const state = (n: string) => {
-      const l = get.get(n) as Lease | undefined;
+      const l = leaseOf(n);
       if (l) return same(l, owner) ? 'mine' : 'held';
       const k = simKey(devices.get(n)!);
-      return k && booted.has(k) ? 'held' : 'free';
+      return k && runsForSomeoneElse(devices.get(n)!) ? 'held' : 'free';
     };
     const chosen = new Set(single);
-    const named = asked.map((w) => {
-      if (!w.includes('|')) return w;
-      const cs = w.split('|').filter((c) => !chosen.has(c));
-      const pick = cs.find((c) => state(c) === 'mine') ?? cs.find((c) => state(c) === 'free');
-      if (!pick) throw new MachineError('busy', `busy: none of ${w.split('|').join(', ')} is free`, { resource: w });
+    const named = groups.map((g) => {
+      if (g.single) return g.ids[0]!;
+      const cs = g.ids.filter((c) => !chosen.has(c));
+      // Own lease, then a free device dibs booted, then a shut-down one: a device someone else booted is never free.
+      const pick =
+        cs.find((c) => state(c) === 'mine') ??
+        cs.find((c) => state(c) === 'free' && toolBooted.has(c)) ??
+        cs.find((c) => state(c) === 'free');
+      if (!pick) throw new MachineError('busy', `busy: none of ${g.raw.split('|').join(', ')} is free`, { resource: g.raw });
       chosen.add(pick);
       return pick;
     });
@@ -215,7 +236,7 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
     const held: Lease[] = [];
     const mine: string[] = [];
     for (const n of named) {
-      const l = get.get(n) as Lease | undefined;
+      const l = leaseOf(n);
       if (!l) continue;
       if (same(l, owner)) mine.push(n);
       else held.push(l);
@@ -223,7 +244,7 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
     if (held.length) throw new MachineError('busy', `busy: ${held.map(holder).join(', ')}`, held);
 
     for (const d of sims) {
-      if (!mine.includes(d.id) && booted.has(simKey(d)!)) {
+      if (!mine.includes(d.id) && runsForSomeoneElse(d)) {
         throw new MachineError('booted-without-lease', `${d.id} is booted without a lease; someone may be using it`, { resource: d.id });
       }
     }
@@ -236,7 +257,7 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
       out.push({ resource, owner_type: owner.type, owner_id: owner.id, note, taken_at: now, base_port: base });
     };
     for (const n of named) {
-      if (mine.includes(n)) out.push(get.get(n) as Lease);
+      if (mine.includes(n)) out.push(leaseOf(n)!);
       else add(n, null);
     }
 
@@ -320,7 +341,7 @@ export function list(db: DatabaseSync, deps: Pick<Deps, 'pathExists' | 'processS
 // Inventory devices with their lease, null when free: a caller picks free ids of a platform, then takes one.
 export function devices(db: DatabaseSync, inv: Inventory, deps: Pick<Deps, 'pathExists' | 'processStart'>): (Device & { lease: Lease | null })[] {
   const held = new Map(list(db, deps).map((l) => [l.resource, l]));
-  return inv.devices.map((d) => ({ ...d, lease: held.get(d.id) ?? null }));
+  return inv.devices.map((d) => ({ ...d, lease: deviceKeys(d).map((k) => held.get(k)).find(Boolean) ?? null }));
 }
 
 export function prune(db: DatabaseSync, deps: Pick<Deps, 'pathExists' | 'processStart'>): Lease[] {
@@ -329,13 +350,15 @@ export function prune(db: DatabaseSync, deps: Pick<Deps, 'pathExists' | 'process
 
 // Leases a simulator or emulator that is already running without one, for the owner: the device is not touched.
 export function adopt(db: DatabaseSync, inv: Inventory, owner: Owner, id: string, deps: Deps): Lease {
-  const d = inv.devices.find((x) => x.id === id);
-  if (!d) throw new MachineError('unknown-resource', `"${id}" is not in the inventory`, { resource: id });
+  const d = resolve(inv.devices, id)[0];
+  if (!d) throw new MachineError('unknown-resource', `"${id}" is not a known device`, { resource: id });
+  id = d.id;
   const key = simKey(d);
   if (!key) throw new MachineError('not-booted', `${id} is a physical device: take it, there is nothing to adopt`, { resource: id });
   return tx(db, () => {
     sweep(db, deps);
-    const l = db.prepare('SELECT * FROM leases WHERE resource = ?').get(id) as Lease | undefined;
+    const get = db.prepare('SELECT * FROM leases WHERE resource = ?');
+    const l = deviceKeys(d).map((k) => get.get(k) as Lease | undefined).find(Boolean);
     if (l && same(l, owner)) return l;
     if (l) throw new MachineError('busy', `busy: ${holder(l)}`, [l]);
     if (!deps.booted(new Set([d.platform]), probeDeadline()).has(key)) throw new MachineError('not-booted', `${id} is not booted: take it instead`, { resource: id });

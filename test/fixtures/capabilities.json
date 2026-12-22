@@ -1,0 +1,86 @@
+{
+ "iPhone Duo": {
+  "capabilities": {
+   "displays": [
+    {
+     "displayType": "integrated",
+     "deviceName": "primary"
+    },
+    {
+     "displayType": "integrated",
+     "deviceName": "primary-1"
+    },
+    {
+     "displayType": "tvOut",
+     "deviceName": "external-0"
+    },
+    {
+     "displayType": "carPlay",
+     "deviceName": "wireless0"
+    },
+    {
+     "displayType": "scene",
+     "deviceName": "resizable"
+    }
+   ]
+  }
+ },
+ "iPad Pro 11-inch (M5)": {
+  "capabilities": {
+   "displays": [
+    {
+     "displayType": "integrated",
+     "deviceName": "primary"
+    },
+    {
+     "displayType": "tvOut",
+     "deviceName": "external-0"
+    }
+   ]
+  }
+ },
+ "iPhone 15 Pro Max": {
+  "capabilities": {
+   "displays": [
+    {
+     "displayType": "integrated",
+     "deviceName": "primary"
+    },
+    {
+     "displayType": "tvOut",
+     "deviceName": "external-0"
+    },
+    {
+     "displayType": "carPlay",
+     "deviceName": "wireless0"
+    },
+    {
+     "displayType": "scene",
+     "deviceName": "resizable"
+    }
+   ]
+  }
+ },
+ "iPhone SE (3rd generation)": {
+  "capabilities": {
+   "displays": [
+    {
+     "displayType": "integrated",
+     "deviceName": "primary"
+    },
+    {
+     "displayType": "tvOut",
+     "deviceName": "external-0"
+    },
+    {
+     "displayType": "carPlay",
+     "deviceName": "wireless0"
+    },
+    {
+     "displayType": "scene",
+     "deviceName": "resizable"
+    }
+   ]
+  }
+ }
+}

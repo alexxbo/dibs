@@ -111,9 +111,11 @@ test('disk reports free space against the thresholds', () => {
   assert.equal(high.run_ok, false);
 });
 
-test('inventory: bad pool size and missing disk are errors', () => {
+test('inventory: bad pool size and a bad disk order are errors; a missing disk or ports section takes the defaults', () => {
   const base = { ports: { from: 19000, to: 19001 }, disk: { dispatch_min_gb: 40, run_min_gb: 15 } };
   assert.throws(() => validateInventory({ ...base, pools: { test: 0 } }), /pool test/);
-  assert.throws(() => validateInventory({ ports: base.ports }), /disk/);
+  assert.deepEqual(validateInventory({ ports: base.ports }).disk, { dispatch_min_gb: 40, run_min_gb: 15 });
+  assert.deepEqual(validateInventory({}).ports, { from: 19000, to: 19999 });
+  assert.throws(() => validateInventory({ ...base, disk: { dispatch_min_gb: 40 } }), /disk/);
   assert.throws(() => validateInventory({ ...base, disk: { dispatch_min_gb: 10, run_min_gb: 15 } }), /run_min_gb/);
 });
