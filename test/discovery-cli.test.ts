@@ -146,7 +146,7 @@ test('CLI: doctor reports a failing discovery probe as a finding with exit 10, n
   assert.equal(json(r).findings[0].kind, 'probe-failed');
 });
 
-test('CLI: a lease taken before a pin or before the devices: list was dropped still holds the simulator', async () => {
+test('CLI: a lease taken by udid still holds the simulator after a pin is added over it', async () => {
   const m = machine();
   expectExit(await m.dibs(['take', SE, '--run', 'a']), 0);
   writeFileSync(join(m.home, 'inventory.yaml'), `pin: {ci-phone: ${SE}}\n`);

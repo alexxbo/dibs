@@ -2,7 +2,10 @@ import type { Device, Inventory } from './inventory.ts';
 import type { Platform } from './devices.ts';
 
 const keyOf = (d: Device): string | undefined => d.udid ?? d.avd ?? d.serial;
-export const keys = (d: Device): string[] => [d.id, d.udid, d.avd, d.serial].filter((k): k is string => !!k);
+// Every name of a device. A lease is stored under the id the device had when it was taken, so a pin added later over a
+// lease named by udid, AVD name or serial still finds it. An id the file no longer holds (a removed or renamed pin,
+// a dropped devices: list) names no device: give such leases back first.
+export const deviceKeys = (d: Device): string[] => [d.id, d.udid, d.avd, d.serial].filter((k): k is string => !!k);
 
 const CLASS = /^(ios|android):([a-z]+)(?:@(\d+))?$/;
 const TAG = /^tag:(.+)$/;
@@ -14,10 +17,6 @@ const PORT = /^port(\+\d+)?$/;
 // Selectors that name a device; `port` and `port+N` name none.
 export const deviceSelectors = (selectors: string[]): string[] => selectors.filter((s) => !PORT.test(s));
 export const isClassSelector = (s: string): boolean => s.split('|').every((p) => CLASS.test(p));
-
-// A lease is stored under the id the device had when it was taken; a pin or a dropped devices: list renames the
-// id later, so every name of the device can hold its lease.
-export const leaseKeys = keys;
 
 // The platforms a take must discover for these selectors; a plain id could be on either, so it asks for both.
 export function platformsOf(selectors: string[]): Set<Platform> {
@@ -37,17 +36,17 @@ export function platformsOf(selectors: string[]): Set<Platform> {
 // inventory is an allow-list: its ids stay the lease names, so leases and callers of that file keep working.
 export function buildCatalog(inv: Inventory, found: Device[]): Device[] {
   const excluded = new Set(inv.exclude);
-  const byKey = new Map(found.flatMap((d) => keys(d).map((k) => [k, d] as const)));
+  const byKey = new Map(found.flatMap((d) => deviceKeys(d).map((k) => [k, d] as const)));
   let base: Device[] = found;
   if (inv.listed) {
     base = inv.devices.map((l) => ({ ...(byKey.get(keyOf(l) ?? l.id) ?? {}), ...l }));
   }
   const pinnedKeys = new Map(Object.entries(inv.pin).map(([alias, key]) => [key, alias]));
   const out = base
-    .filter((d) => !keys(d).some((k) => excluded.has(k)))
+    .filter((d) => !deviceKeys(d).some((k) => excluded.has(k)))
     .map((d) => {
-      const alias = keys(d).map((k) => pinnedKeys.get(k)).find(Boolean);
-      const tags = [...new Set(keys(d).flatMap((k) => inv.tag[k] ?? []))];
+      const alias = deviceKeys(d).map((k) => pinnedKeys.get(k)).find(Boolean);
+      const tags = [...new Set(deviceKeys(d).flatMap((k) => inv.tag[k] ?? []))];
       return { ...d, ...(alias && { id: alias }), ...(tags.length && { tags }) };
     });
   const seen = new Set<string>();
@@ -63,7 +62,7 @@ export function buildCatalog(inv: Inventory, found: Device[]): Device[] {
 export function resolve(devices: Device[], selector: string): Device[] {
   const exact = devices.filter((d) => d.id === selector);
   if (exact.length) return exact;
-  const byKey = devices.filter((d) => keys(d).includes(selector));
+  const byKey = devices.filter((d) => deviceKeys(d).includes(selector));
   if (byKey.length) return byKey;
   const tag = TAG.exec(selector);
   if (tag) return devices.filter((d) => d.tags?.includes(tag[1]!));

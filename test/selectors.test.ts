@@ -39,12 +39,19 @@ test('class pick: a device booted by someone else is skipped, and busy when noth
   assert.equal(code(() => take(db, catalog, b, ['ios:iphone'], null, deps)), 'busy');
 });
 
-test('class pick: the runtime major narrows the choice, and a take is all or none', () => {
+test('class pick: the runtime major narrows the choice', () => {
   const { db, deps } = setup();
   assert.deepEqual(resources(db, a, ['ios:iphone@26'], deps), ['OLD-1']);
-  assert.equal(code(() => take(db, catalog, b, ['ios:iphone@26', 'port'], null, deps)), 'busy');
-  assert.deepEqual(list(db, alive).map((l) => l.resource), ['OLD-1']); // no port lease written for b
+  assert.equal(code(() => take(db, catalog, b, ['ios:iphone@26'], null, deps)), 'busy');
   assert.equal(code(() => take(db, catalog, b, ['ios:iphone@25'], null, deps)), 'unknown-resource');
+});
+
+test('a class take with a port is all or none: no free port leaves no device lease', () => {
+  const { db, deps } = setup();
+  const oneport = { ...catalog, ports: { from: 19000, to: 19000 } };
+  take(db, oneport, a, ['port'], null, deps);
+  assert.equal(code(() => take(db, oneport, b, ['ios:iphone@27', 'port'], null, deps)), 'no-free-port');
+  assert.deepEqual(list(db, alive).map((l) => l.resource), ['port:19000']);
 });
 
 test('class pick: two class selectors in one take get two different devices', () => {

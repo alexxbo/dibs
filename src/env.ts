@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { Inventory } from './inventory.ts';
-import { leaseKeys } from './catalog.ts';
+import { deviceKeys } from './catalog.ts';
 import type { Lease, Owner } from './registry.ts';
 
 export type OwnerEnv = {
@@ -12,7 +12,7 @@ export type OwnerEnv = {
 // What one owner holds right now, read only: a script turns it into the variables a build or a test run needs.
 export function ownerEnv(db: DatabaseSync, inv: Inventory, owner: Owner): OwnerEnv {
   const leases = db.prepare('SELECT * FROM leases WHERE owner_type = ? AND owner_id = ? ORDER BY resource').all(owner.type, owner.id) as Lease[];
-  const byId = new Map(inv.devices.flatMap((d) => leaseKeys(d).map((k) => [k, d] as const)));
+  const byId = new Map(inv.devices.flatMap((d) => deviceKeys(d).map((k) => [k, d] as const)));
   const devices = leases.flatMap((l) => {
     const d = byId.get(l.resource);
     if (!d) return [];

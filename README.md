@@ -87,6 +87,8 @@ A device is named by its id (a simulator's udid, an AVD name, a phone's serial, 
 | `android:tablet` | an AVD with 600 dp or more; an AVD whose `config.ini` cannot be read has no class |
 | `tag:<name>` | a device you tagged in `inventory.yaml` |
 
+Give back leases held under a `devices:` id or a pin before you remove or rename it in `inventory.yaml`.
+
 A class takes the first free match: your own lease, then a free device dibs booted, then a shut-down device, newest iOS
 runtime first. A device someone booted without a lease is skipped. A class matches simulators and emulators only; lease a
 cabled phone by its udid or serial. A cabled iOS device gets a class only when its name starts with iPhone or iPad.

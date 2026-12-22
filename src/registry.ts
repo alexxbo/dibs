@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import type { Device, Inventory } from './inventory.ts';
 import { probeDeadline, simKey, type Platform } from './devices.ts';
 import { MachineError } from './errors.ts';
-import { isGroupSelector, leaseKeys, resolve } from './catalog.ts';
+import { isGroupSelector, deviceKeys, resolve } from './catalog.ts';
 import { parseProcessOwner, processStart, type Owner, type OwnerType } from './owner.ts';
 
 export { MachineError } from './errors.ts';
@@ -201,7 +201,7 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
   return tx(db, () => {
     sweep(db, deps);
     const get = db.prepare('SELECT * FROM leases WHERE resource = ?');
-    const leaseOf = (n: string) => leaseKeys(devices.get(n)!).map((k) => get.get(k) as Lease | undefined).find(Boolean);
+    const leaseOf = (n: string) => deviceKeys(devices.get(n)!).map((k) => get.get(k) as Lease | undefined).find(Boolean);
     // A named device someone else holds is busy whatever the probes say: answer before running them, so a busy take
     // (and each retry of take --wait) does not hold the write lock for simctl, adb and lsof.
     const early = single.map(leaseOf).filter((l): l is Lease => !!l && !same(l, owner));
@@ -341,7 +341,7 @@ export function list(db: DatabaseSync, deps: Pick<Deps, 'pathExists' | 'processS
 // Inventory devices with their lease, null when free: a caller picks free ids of a platform, then takes one.
 export function devices(db: DatabaseSync, inv: Inventory, deps: Pick<Deps, 'pathExists' | 'processStart'>): (Device & { lease: Lease | null })[] {
   const held = new Map(list(db, deps).map((l) => [l.resource, l]));
-  return inv.devices.map((d) => ({ ...d, lease: leaseKeys(d).map((k) => held.get(k)).find(Boolean) ?? null }));
+  return inv.devices.map((d) => ({ ...d, lease: deviceKeys(d).map((k) => held.get(k)).find(Boolean) ?? null }));
 }
 
 export function prune(db: DatabaseSync, deps: Pick<Deps, 'pathExists' | 'processStart'>): Lease[] {
@@ -358,7 +358,7 @@ export function adopt(db: DatabaseSync, inv: Inventory, owner: Owner, id: string
   return tx(db, () => {
     sweep(db, deps);
     const get = db.prepare('SELECT * FROM leases WHERE resource = ?');
-    const l = leaseKeys(d).map((k) => get.get(k) as Lease | undefined).find(Boolean);
+    const l = deviceKeys(d).map((k) => get.get(k) as Lease | undefined).find(Boolean);
     if (l && same(l, owner)) return l;
     if (l) throw new MachineError('busy', `busy: ${holder(l)}`, [l]);
     if (!deps.booted(new Set([d.platform]), probeDeadline()).has(key)) throw new MachineError('not-booted', `${id} is not booted: take it instead`, { resource: id });
