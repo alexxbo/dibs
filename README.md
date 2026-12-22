@@ -8,7 +8,7 @@
 ![Node 24+](https://img.shields.io/badge/node-24%2B-green)
 ![macOS](https://img.shields.io/badge/macOS-supported-blue)
 
-[Install](#install) · [Use](#use) · [Exit codes](#exit-codes) · [Contributing](CONTRIBUTING.md)
+[Install](#install) · [Use](#use) · [Exit codes](#exit-codes) · [Contributing](CONTRIBUTING.md) · [Support](#support)
 
 When several coding agents, CI runners and you share one Mac, they all reach for the same iOS Simulator, Android
 emulator or Metro port. `dibs` keeps one registry of who holds what. An owner takes a resource, uses it and gives it
@@ -128,8 +128,10 @@ npm run build    # compiles src to dist/cli.js
 
 ## Support
 
-Questions and bugs: [open an issue](https://github.com/alexxbo/dibs/issues/new/choose). Security problems:
-see [SECURITY.md](SECURITY.md).
+[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/O8E62CO6K8)
+
+Donations support the developer. Questions and bugs: [open an issue](https://github.com/alexxbo/dibs/issues/new/choose).
+Security problems: see [SECURITY.md](SECURITY.md).
 
 ## Licence
 
