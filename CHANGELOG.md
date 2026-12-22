@@ -26,6 +26,7 @@ All notable changes to this project are documented here. The format follows
   `tag:<name>`), `ports`, `pools` and `disk`, each with a default (ports 19000-19999, disk 40 and 15 GB).
 
 - `dibs skill install|remove [--dry-run]` writes or deletes an Agent Skills folder in `~/.agents/skills/dibs` and `~/.claude/skills/dibs`, with a backup of a different folder. The skill is in `skills/dibs` and ships in the npm package.
+- The skill tells agents to boot with `dibs take --boot` and never by hand. The `dibs-guard` hook now denies `xcrun simctl boot` and `emulator -avd` even for a device the working folder holds, and names `dibs take --boot`.
 - A Claude Code plugin `dibs-guard`, in the marketplace `dibs` of this repository, denies a bare `simctl boot`, `simctl create`, `simctl clone` and `emulator -avd` and names `dibs take`.
 - A registry folder the process cannot write fails with a message that names the sandbox rule; outside git, an unreadable process owner says to pass `--run <id>`. A sweep keeps a process-owned lease whose process exists but whose start time `ps` cannot be read (a sandbox that blocks `ps`).
 - `dibs take --boot [--headless]` boots what it leases and answers when it is ready: `simctl boot` and `bootstatus -b` for

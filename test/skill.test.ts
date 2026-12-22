@@ -20,11 +20,11 @@ test('the shipped SKILL.md has agentskills.io frontmatter whose name is its fold
   assert.ok((field('description') ?? '').length <= 1024, 'agentskills.io caps the description at 1024 characters');
 });
 
-// Source: the task goal, what the skill tells an agent: take, use only returned ids, never create, give back,
+// Source: the task goal, what the skill tells an agent (and the lifecycle goal, boot with take --boot): take, use only returned ids, never create, give back,
 // --run outside git, and the install line when the command is missing.
 test('the skill carries each rule the goal names', () => {
   const t = readFileSync(shipped, 'utf8');
-  for (const needle of ['dibs take', 'dibs env', 'dibs give', '--run <id>', 'Never boot, create', 'command -v dibs', 'brew install alexxbo/tap/dibs'])
+  for (const needle of ['dibs take', 'dibs env', 'dibs give', '--run <id>', 'Never boot, create', 'take ios:iphone --boot', '`xcrun simctl boot`', 'command -v dibs', 'brew install alexxbo/tap/dibs'])
     assert.ok(t.includes(needle), `missing: ${needle}`);
 });
 

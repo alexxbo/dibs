@@ -53,15 +53,16 @@ test('the hook lets other commands pass, including reads of simctl and emulator 
   assert.equal(denied(await hook(w.tools.env, w.tree, 'xcrun simctl boot ABC-123', 'Read')), 'allow', 'only Bash is judged');
 });
 
-// Source: the task goal, "the skill tells agents to ... use only the returned udid": booting the leased device stays possible.
-test('the hook allows booting a device the worktree holds and denies another', async () => {
+// Source: the lifecycle goal, "take --boot boots what it leases": dibs boots and counts the device, so the agent never
+// boots it, not even one its worktree holds.
+test('the hook denies booting a held device by hand and points at take --boot', async () => {
   const w = world();
   w.dibs('take', 'sim');
-  assert.equal(denied(await hook(w.tools.env, w.tree, 'xcrun simctl boot SIM-UDID')), 'allow');
-  assert.equal(denied(await hook(w.tools.env, w.tree, 'xcrun simctl boot OTHER-UDID')), 'deny');
-  assert.equal(denied(await hook(w.tools.env, w.tree, 'xcrun simctl boot "$DIBS_DEVICE_SIM"')), 'allow');
-  assert.equal(denied(await hook(w.tools.env, w.tree, 'xcrun simctl boot "${DIBS_DEVICE_SIM}"')), 'allow');
-  assert.equal(denied(await hook(w.tools.env, w.tree, 'xcrun simctl create x t r')), 'deny', 'a device is never created');
+  for (const c of ['xcrun simctl boot SIM-UDID', 'xcrun simctl boot "$DIBS_DEVICE_SIM"', 'xcrun simctl boot "${DIBS_DEVICE_SIM}"', 'emulator -avd Pixel_8']) {
+    const r = await hook(w.tools.env, w.tree, c);
+    assert.equal(denied(r), 'deny', c);
+    assert.match(JSON.parse(r.out).hookSpecificOutput.permissionDecisionReason, /dibs take ios:iphone --boot/, c);
+  }
 });
 
 // Source: the task goal's fallback contract: without the tool, the plain commands keep working.

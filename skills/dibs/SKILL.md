@@ -13,8 +13,8 @@ what. Take what you need, use only what it returned, give it back.
 1. Take. Ask for a class, not a name. The take is all or none and fails at once when busy (exit 2):
 
    ```sh
-   dibs take ios:iphone port          # classes: ios:iphone, ios:iphone@27, ios:ipad, android:phone, android:tablet
-   dibs take ios:iphone android:phone port port+4000   # port+4000 is a second port 4000 above the first
+   dibs take ios:iphone --boot port   # classes: ios:iphone, ios:iphone@27, ios:ipad, android:phone, android:tablet
+   dibs take ios:iphone android:phone --boot --headless port port+4000   # --headless: emulator without a window; port+4000 is a second port 4000 above the first
    ```
 
 2. Read what you hold. Use only these ids and ports, nothing else:
@@ -25,18 +25,22 @@ what. Take what you need, use only what it returned, give it back.
    ```
 
 3. Work on the leased device. Pass its udid, AVD name or serial to `xcrun simctl`, `adb`, Xcode, Maestro and the
-   emulator. If the device is shut down, boot that udid or AVD and no other. Outside git, load the variables first, so the
-   command names the device by `$DIBS_DEVICE_<ID>`: `eval "$(dibs env --run <id> --format sh)" && xcrun simctl boot "$DIBS_DEVICE_<ID>"`.
+   emulator. `--boot` has already booted it and waited until it is ready; if you hold it shut down, run the same
+   `dibs take ... --boot` again. Never boot it by hand. Outside git, load the variables first, so the command names the
+   device by `$DIBS_DEVICE_<ID>`: `eval "$(dibs env --run <id> --format sh)"`.
 4. Give back when you are done, also after a failure:
 
    ```sh
-   dibs give
+   dibs give                          # shuts down what dibs booted; --keep-booted leaves it running
    ```
 
 Rules:
 
-- Never boot, create, clone, erase or shut down a simulator or emulator that `dibs` did not give you. Do not run
-  `xcrun simctl create`, and do not start `emulator -avd` for a device you do not hold.
+- Never boot, create, clone, erase or shut down a simulator or emulator by hand, and never touch one that `dibs` did not
+  give you. Do not run `xcrun simctl boot`, `xcrun simctl create` or `emulator -avd`: `dibs take --boot` boots, `dibs give`
+  shuts down.
+- Exit 14 means the boot would pass the cap on running devices or the memory budget. Give back what you do not need, or
+  retry with `--wait <seconds>`. Exit 13 means the device did not boot and nothing is left leased.
 - Busy (exit 2) means someone holds it. Take another class or device, or retry with `--wait <seconds>`. Do not take
   the device by other means and do not `dibs give --force` a lease that is not yours.
 - Exit 6 means a device runs without a lease and may be in use. Leave it alone.
@@ -48,7 +52,7 @@ Rules:
 
 ## When `dibs` is missing
 
-Do not create a device and do not install anything yourself. Ask the developer which simulator or emulator to use, or
+Do not create a device and do not install anything yourself. Without `dibs` nothing boots a device for you. Ask the developer which simulator or emulator to use, or
 use the one they named in the task, and run it with plain `xcrun simctl` or `emulator`. Never create a new device.
 Tell the developer once that this project works better with the lease tool:
 

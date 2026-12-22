@@ -212,8 +212,8 @@ It writes `~/.agents/skills/dibs` (read by Codex, Gemini CLI, OpenCode, GitHub C
 `~/.machine/skill-backups` first (`$DIBS_HOME/skill-backups`), on install and on remove. Run `dibs skill install`
 again after an upgrade to refresh it. No file of any project changes.
 
-The skill tells the agent to run `dibs take`, to use only the udid, serial and ports it gets back from `dibs env`, never
-to boot or create a device it does not hold, and to run `dibs give` when it is done. The agent passes `--run <id>` when
+The skill tells the agent to run `dibs take --boot`, to use only the udid, serial and ports it gets back from `dibs env`,
+never to boot or create a device by hand, and to run `dibs give` when it is done. The agent passes `--run <id>` when
 it works outside a git worktree, because the default owner there is the shell that called `dibs`, which a tool that
 starts a new shell for every command loses at once.
 
@@ -221,7 +221,7 @@ starts a new shell for every command loses at once.
 
 The skill asks; this hook enforces. It is a Claude Code plugin in a marketplace in this repository. Before a Bash
 command runs, it denies a bare `xcrun simctl boot`, `simctl create`, `simctl clone` and `emulator -avd` and names
-`dibs take`. A boot of a device the working folder holds, and everything on a machine without `dibs`, goes through.
+`dibs take --boot`, also for a device the working folder holds. Everything on a machine without `dibs` goes through.
 
 ```sh
 claude plugin marketplace add alexxbo/dibs
