@@ -1,14 +1,14 @@
-// Intent (SCR-197, part 4): a cap on booted simulators and emulators and a memory budget from hw.memsize with a per-device
+// Intent: a cap on booted simulators and emulators and a memory budget from hw.memsize with a per-device
 // cost the user can set; devices dibs booted are accounted for in the registry, shut down only when idle and unheld.
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { freeConsolePort, type BootIo } from '../src/boot.ts';
+import { bootDevice, freeConsolePort, type BootIo } from '../src/boot.ts';
 import { DEFAULT_LIMITS, validateInventory } from '../src/inventory.ts';
 import { bootRows, checkCapacity, memoryBudgetGb, reap } from '../src/lifecycle.ts';
 import { MachineError, openRegistry, sweep, take, type BootPlan } from '../src/registry.ts';
-import { code, inv, scratch, setup } from './helpers.ts';
+import { alive, code, inv, scratch, setup } from './helpers.ts';
 
 const GIB = 2 ** 30;
 const mac36 = 36 * GIB; // the memory of the Mac the defaults were measured on
@@ -120,7 +120,7 @@ const io = (log: string[], fail = false): BootIo => ({
     if (fail) throw new MachineError('probe-failed', 'simctl probe failed', { tool: 'simctl', kind: 'failed' });
     return '';
   },
-  startEmulator: () => ({ exited: () => false }),
+  startEmulator: () => ({ exited: () => false, kill: () => {} }),
   sleep: async () => {},
   now: Date.now,
   aqua: true,
@@ -129,17 +129,17 @@ const io = (log: string[], fail = false): BootIo => ({
 const idleFor = (db: DatabaseSync, minutes: number, now: string) =>
   db.prepare('UPDATE booted SET idle_since = ?').run(new Date(Date.parse(now) - minutes * 60_000).toISOString());
 
-test('reap: a shutdown that fails keeps the row, idle from now, so the next reap tries again', () => {
+test('reap: a shutdown that fails keeps the row and the next reap tries again at once, even with idle_minutes 0', () => {
   const { db, deps } = setup();
   take(db, inv, { type: 'run', id: 'a' }, ['factory-iPhone-16'], null, deps, plan());
   const now = '2026-11-16T02:00:00Z';
   db.exec('DELETE FROM leases'); // given back with --keep-booted
   idleFor(db, 45, now);
   const log: string[] = [];
-  const failed = reap(db, DEFAULT_LIMITS, new Set(['UDID-1']), new Set(['ios']), io(log, true), now);
+  const failed = reap(db, DEFAULT_LIMITS, new Set(['UDID-1']), new Set(['ios']), io(log, true), now, alive);
   assert.equal(failed[0]!.ok, false);
   assert.equal(bootRows(db)[0]!.idle_since, now);
-  const again = reap(db, DEFAULT_LIMITS, new Set(['UDID-1']), new Set(['ios']), io(log), '2026-11-16T02:31:00Z');
+  const again = reap(db, { ...DEFAULT_LIMITS, idle_minutes: 0 }, new Set(['UDID-1']), new Set(['ios']), io(log), '2026-11-16T02:00:05Z', alive);
   assert.deepEqual(again, [{ resource: 'factory-iPhone-16', ok: true }]);
   assert.deepEqual(log.filter((l) => l.includes('shutdown')), ['xcrun simctl shutdown UDID-1', 'xcrun simctl shutdown UDID-1']);
   assert.deepEqual(bootRows(db), []);
@@ -151,9 +151,9 @@ test('reap drops the row of a device someone shut down, but not while its boot m
   const log: string[] = [];
   // Held by a, so only the "no longer running" rule applies; the lease check keeps leased rows out of every reap.
   db.exec('DELETE FROM leases');
-  assert.deepEqual(reap(db, DEFAULT_LIMITS, new Set(), new Set(['android']), io(log), '2026-11-16T00:05:00Z'), []);
+  assert.deepEqual(reap(db, DEFAULT_LIMITS, new Set(), new Set(['android']), io(log), '2026-11-16T00:05:00Z', alive), []);
   assert.equal(bootRows(db).length, 1); // booted 5 minutes ago: it may still be starting
-  assert.deepEqual(reap(db, DEFAULT_LIMITS, new Set(), new Set(['android']), io(log), '2026-11-16T00:11:00Z'), []);
+  assert.deepEqual(reap(db, DEFAULT_LIMITS, new Set(), new Set(['android']), io(log), '2026-11-16T00:11:00Z', alive), []);
   assert.equal(bootRows(db).length, 0);
   assert.deepEqual(log, []); // nothing was shut down: there was nothing running
 });
@@ -162,7 +162,7 @@ test('reap leaves rows of a platform it did not probe alone', () => {
   const { db, deps } = setup();
   take(db, inv, { type: 'run', id: 'a' }, ['pixel-emu'], null, deps, plan());
   db.exec('DELETE FROM leases');
-  reap(db, DEFAULT_LIMITS, new Set(), new Set(['ios']), io([]), '2026-11-17T00:00:00Z');
+  reap(db, DEFAULT_LIMITS, new Set(), new Set(['ios']), io([]), '2026-11-17T00:00:00Z', alive);
   assert.equal(bootRows(db).length, 1);
 });
 
@@ -179,4 +179,67 @@ test('a v3 registry opens as v4 with its leases and a booted table', () => {
   assert.deepEqual(db.prepare('SELECT resource, owner_id FROM leases').all().map((r) => ({ ...r })), [{ resource: '7DFC7024-088F-46B6-80D2-15216D206FA6', owner_id: '4711' }]);
   assert.deepEqual(bootRows(db), []);
   assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 4);
+});
+
+test('the cap counts a boot still in progress: its row is not yet reported by adb, and a second take a moment later is refused', () => {
+  const { db, deps } = setup();
+  const limits = { ...DEFAULT_LIMITS, max_booted: 1 };
+  take(db, inv, { type: 'run', id: 'a' }, ['pixel-emu'], null, deps, plan({ limits }));
+  assert.equal(code(() => take(db, inv, { type: 'run', id: 'b' }, ['pixel-emu-2'], null, deps, plan({ limits }))), 'capacity');
+  assert.deepEqual(bootRows(db).map((r) => r.key), ['factory_pixel']);
+});
+
+test('a retried take --boot of a held emulator whose boot is still in progress waits for it: same console port, no second start', () => {
+  const { db, deps } = setup();
+  const first = plan();
+  take(db, inv, { type: 'run', id: 'a' }, ['pixel-emu'], null, deps, first);
+  const retry = plan();
+  take(db, inv, { type: 'run', id: 'a' }, ['pixel-emu'], null, deps, retry); // adb does not list it yet
+  assert.deepEqual(retry.targets, [{ resource: 'pixel-emu', platform: 'android', key: 'factory_pixel', serial: 'emulator-5554', port: 5554, resume: true }]);
+  assert.deepEqual(bootRows(db).map((r) => r.port), [5554]);
+});
+
+test('a retried take --boot of a simulator that is still Booting waits for it with bootstatus and does not boot it again', () => {
+  const { db, deps } = setup({ booted: () => new Set(['UDID-1']) });
+  take(db, inv, { type: 'run', id: 'a' }, ['factory-iPhone-16'], null, { ...deps, booted: () => new Set() }, plan());
+  const retry = plan();
+  take(db, inv, { type: 'run', id: 'a' }, ['factory-iPhone-16'], null, deps, retry);
+  assert.equal(retry.targets[0]!.resume, true);
+});
+
+test('a boot older than boot_timeout_sec is not resumed: the device is started again', () => {
+  const { db, deps } = setup();
+  take(db, inv, { type: 'run', id: 'a' }, ['pixel-emu'], null, deps, plan());
+  const later = plan();
+  take(db, inv, { type: 'run', id: 'a' }, ['pixel-emu'], null, { ...deps, now: () => '2026-11-16T00:06:00Z' }, later);
+  assert.equal(later.targets[0]!.resume, undefined);
+});
+
+test('resuming a boot starts no emulator and waits for sys.boot_completed on the recorded serial', async () => {
+  const log: string[] = [];
+  let started = 0;
+  const fake: BootIo = { ...io(log), startEmulator: () => { started++; return { exited: () => false, kill: () => {} }; }, tool: (_t, cmd, args) => { log.push([cmd, ...args].join(' ')); return args.includes('avd') ? 'factory_pixel\nOK' : '1'; } };
+  await bootDevice({ resource: 'pixel-emu', platform: 'android', key: 'factory_pixel', serial: 'emulator-5554', port: 5554, resume: true }, fake, { headless: false, timeoutSec: 30, logPath: '/dev/null' });
+  assert.equal(started, 0);
+  assert.ok(log.includes('adb -s emulator-5554 shell getprop sys.boot_completed'));
+});
+
+test('a boot that times out ends the emulator process dibs started, which adb may not list yet', async () => {
+  let killed = 0;
+  let t = 0;
+  const fake: BootIo = { ...io([]), now: () => (t += 20_000), startEmulator: () => ({ exited: () => false, kill: () => killed++ }), tool: () => { throw new MachineError('probe-failed', 'adb: device not found', { tool: 'adb', kind: 'failed' }); } };
+  await assert.rejects(
+    bootDevice({ resource: 'pixel-emu', platform: 'android', key: 'factory_pixel', serial: 'emulator-5554', port: 5554 }, fake, { headless: true, timeoutSec: 30, logPath: '/dev/null' }),
+    (e: MachineError) => e.code === 'boot-failed',
+  );
+  assert.equal(killed, 1);
+});
+
+test('reap starts the idle time of a device whose owner died, for a caller that never takes', () => {
+  const { db, deps } = setup();
+  take(db, inv, { type: 'checkout', id: '/gone' }, ['factory-iPhone-16'], null, deps, plan());
+  const dead = { pathExists: () => false, processStart: () => null };
+  reap(db, DEFAULT_LIMITS, new Set(['UDID-1']), new Set(['ios']), io([]), '2026-11-16T03:00:00Z', dead);
+  assert.equal(bootRows(db)[0]!.idle_since, '2026-11-16T03:00:00Z');
+  assert.deepEqual(db.prepare('SELECT * FROM leases').all(), []);
 });

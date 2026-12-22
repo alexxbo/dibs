@@ -1,4 +1,4 @@
-// Intent (SCR-197, part 4, lifecycle lease_and_boot): `take --boot` boots what it leases and answers when it is ready,
+// Intent: `take --boot` boots what it leases and answers when it is ready,
 // `give` shuts down only what dibs booted, idle devices are shut down after limits.idle_minutes, a boot past the cap or the
 // memory budget is refused, and `run` holds leases for the life of its command and kills the command's process group.
 // The tools are stateful stand-ins (stubLifecycle): no test boots a real simulator or emulator.
@@ -62,7 +62,7 @@ test('give --keep-booted leaves the device running, and the next take of that cl
   const b = await m.dibs(['take', 'ios:iphone', '--boot', '--run', 'b']);
   expectExit(b, 0);
   assert.equal(json(b).leases[0].resource, PRO_MAX);
-  assert.deepEqual(json(b).booted, []);
+  assert.deepEqual(json(b).booted, [{ resource: PRO_MAX, platform: 'ios', serial: null }]); // waited for, not booted again
   assert.equal(calls(m, /simctl boot /).length, 1);
 });
 
@@ -254,7 +254,7 @@ test('run --take of a busy device fails with exit 2 before the command starts', 
   assert.equal(existsSync(marker), false);
 });
 
-// Source: factory PR 117, a build tool left children behind that kept ports and devices busy after the run ended.
+// Source: a build tool left children behind that kept ports and devices busy after the run ended.
 test('run kills the whole process group of its command when the command ends', async () => {
   const m = machine();
   const pidFile = join(m.home, 'child.pid');
@@ -278,30 +278,40 @@ test('run needs a pool or a take', async () => {
   expectExit(await machine().dibs(['run', '--run', 'a', '--', 'true']), 1);
 });
 
-test('doctor reports unavailable simulators and an unusable runtime image and deletes nothing without a flag', async () => {
-  const m = machine('', {
-    runtimes: JSON.parse(fixture('simctl-runtime-list.json')),
-    simctl: (s) => {
-      const d = s.devices['com.apple.CoreSimulator.SimRuntime.iOS-27-3'].find((x: { udid: string }) => x.udid === SE);
-      d.isAvailable = false;
-      d.availabilityError = 'runtime profile not found';
-    },
-  });
+const STALE = '9198A12E-EE8D-4932-9EB8-71111D35855B';
+const READY = '0D328653-6E4B-4A5F-A802-D47E8D537DF2';
+// The recorded list has the Unusable entry on the same image file as the Ready runtime. This variant moves it to an image of its own.
+const ownImage = () => {
+  const j = JSON.parse(fixture('simctl-runtime-list.json'));
+  j[STALE].path = '/System/Library/AssetsV2/other.asset/AssetData';
+  j[STALE].mountPath = '/private/var/run/other-mount';
+  return j;
+};
+const unavailableSE = (s: any) => {
+  const d = s.devices['com.apple.CoreSimulator.SimRuntime.iOS-27-3'].find((x: { udid: string }) => x.udid === SE);
+  d.isAvailable = false;
+  d.availabilityError = 'runtime profile not found';
+};
+
+test('doctor reports unavailable simulators and an unusable runtime image on an image of its own, and deletes nothing without a flag', async () => {
+  const m = machine('', { runtimes: ownImage(), simctl: unavailableSE });
   const r = await m.dibs(['doctor']);
   expectExit(r, 10);
   const kinds = json(r).findings.map((f: { kind: string; resource: string }) => `${f.kind} ${f.resource}`);
-  assert.deepEqual(kinds, [`unavailable-simulator ${SE}`, 'stale-runtime-volume 9198A12E-EE8D-4932-9EB8-71111D35855B']);
+  assert.deepEqual(kinds, [`unavailable-simulator ${SE}`, `stale-runtime-volume ${STALE}`]);
   assert.match(json(r).findings[1].message, /8\.9 GB/);
   assert.equal(calls(m, /simctl (delete|runtime delete)/).length, 0);
 });
 
+test('an Unusable runtime entry on the image of a Ready runtime (the recorded list of this Mac) is not reported or deleted', async () => {
+  const m = machine('', { runtimes: JSON.parse(fixture('simctl-runtime-list.json')) });
+  expectExit(await m.dibs(['doctor', '--delete-stale-runtimes']), 0);
+  assert.equal(calls(m, /runtime delete/).length, 0);
+  assert.ok(READY);
+});
+
 test('doctor --delete-unavailable and --delete-stale-runtimes delete only what their flag names', async () => {
-  const opts = {
-    runtimes: JSON.parse(fixture('simctl-runtime-list.json')),
-    simctl: (s: any) => {
-      s.devices['com.apple.CoreSimulator.SimRuntime.iOS-27-3'].find((x: { udid: string }) => x.udid === SE).isAvailable = false;
-    },
-  };
+  const opts = { runtimes: ownImage(), simctl: unavailableSE };
   const a = machine('', opts);
   const ra = await a.dibs(['doctor', '--delete-unavailable']);
   expectExit(ra, 10); // the runtime image is still reported
@@ -309,7 +319,7 @@ test('doctor --delete-unavailable and --delete-stale-runtimes delete only what t
   assert.deepEqual(json(ra).deleted, [{ kind: 'unavailable-simulator', id: SE }]);
   const b = machine('', opts);
   expectExit(await b.dibs(['doctor', '--delete-stale-runtimes']), 10);
-  assert.deepEqual(calls(b, /simctl (delete|runtime delete)/), ['xcrun simctl runtime delete 9198A12E-EE8D-4932-9EB8-71111D35855B']);
+  assert.deepEqual(calls(b, /simctl (delete|runtime delete)/), [`xcrun simctl runtime delete ${STALE}`]);
   const both = machine('', opts);
   expectExit(await both.dibs(['doctor', '--delete-unavailable', '--delete-stale-runtimes']), 0);
 });
@@ -319,4 +329,76 @@ test('doctor on a Mac with no Xcode still answers about leases', async () => {
   writeFileSync(join(m.tools.bin, 'xcrun'), '#!/bin/sh\necho "xcrun: error: unable to find utility" >&2; exit 72\n');
   const r = await m.dibs(['doctor']);
   assert.equal(json(r).findings.some((f: { kind: string }) => f.kind === 'stale-runtime-volume'), false);
+});
+
+test('a failed boot under run exits 13, not 9: the teardown gives back only leases that are still held', async () => {
+  const m = machine();
+  m.tools.set('fail-boot.txt');
+  const marker = join(m.home, 'ran.txt');
+  const r = await m.dibs(['run', '--take', 'ios:iphone', '--boot', '--run', 'a', '--', 'sh', '-c', `touch "${marker}"`]);
+  expectExit(r, 13);
+  assert.equal(existsSync(marker), false);
+});
+
+test('a command that gives its own lease keeps its exit code under run', async () => {
+  const m = machine();
+  const self = `${process.execPath} --disable-warning=ExperimentalWarning ${fileURLToPath(new URL('../src/cli.ts', import.meta.url))}`;
+  const r = await m.dibs(['run', '--take', 'port', '--run', 'a', '--', 'sh', '-c', `DIBS_HOME="${m.home}" ${self} give --run a >/dev/null; exit 5`]);
+  expectExit(r, 5);
+});
+
+test('a failed boot ends the emulator process dibs started, not only a serial adb lists', async () => {
+  const m = machine();
+  m.tools.set('name-of-emulator-5554.txt', 'Someone_Elses_AVD');
+  expectExit(await m.dibs(['take', 'Pixel_10', '--boot', '--run', 'a']), 13);
+  const pid = Number(readFileSync(join(m.tools.state, 'pid-emulator-5554.txt'), 'utf8'));
+  let alive = true;
+  for (let i = 0; i < 50 && alive; i++) {
+    try {
+      process.kill(pid, 0);
+      await new Promise((res) => setTimeout(res, 100));
+    } catch {
+      alive = false;
+    }
+  }
+  assert.equal(alive, false, 'the stand-in emulator keeps running');
+});
+
+test('reap starts the idle time of a device whose worktree is gone, then shuts it down once the time is over', async () => {
+  const m = machine('limits: {idle_minutes: 10}\n');
+  expectExit(await m.dibs(['take', SE, '--boot', '--checkout', join(m.home, 'gone worktree')]), 0);
+  const idle = () => {
+    const db = new DatabaseSync(join(m.home, 'leases.db'));
+    const row = db.prepare('SELECT idle_since FROM booted').get() as { idle_since: string | null };
+    db.close();
+    return row.idle_since;
+  };
+  assert.equal(idle(), null); // the owner is dead but nothing has swept yet
+  expectExit(await m.dibs(['reap']), 0);
+  assert.notEqual(idle(), null);
+  assert.deepEqual(m.tools.booted(), [SE]);
+  ageIdle(m.home, 11);
+  assert.deepEqual(json(await m.dibs(['reap'])).shutdown, [{ resource: SE, ok: true }]);
+});
+
+test('a shutdown that fails is retried by the next reap with no idle time left to wait', async () => {
+  const m = machine('limits: {idle_minutes: 0}\n');
+  expectExit(await m.dibs(['take', SE, '--boot', '--run', 'a']), 0);
+  writeFileSync(join(m.tools.bin, 'xcrun.real'), readFileSync(join(m.tools.bin, 'xcrun')));
+  writeFileSync(join(m.tools.bin, 'xcrun'), '#!/bin/sh\ncase "$*" in *shutdown*) echo broken >&2; exit 1 ;; esac\nexec "$(dirname "$0")/xcrun.real" "$@"\n', { mode: 0o755 });
+  const g = await m.dibs(['give', '--run', 'a']);
+  expectExit(g, 8);
+  assert.deepEqual(m.tools.booted(), [SE]);
+  writeFileSync(join(m.tools.bin, 'xcrun'), readFileSync(join(m.tools.bin, 'xcrun.real')), { mode: 0o755 });
+  assert.deepEqual(json(await m.dibs(['reap'])).shutdown, [{ resource: SE, ok: true }]);
+  assert.deepEqual(m.tools.booted(), []);
+});
+
+test('a retried take --boot of a held emulator that is still booting does not start a second emulator', async () => {
+  const m = machine('limits: {boot_timeout_sec: 10}\n');
+  expectExit(await m.dibs(['take', 'Pixel_10', '--boot', '--run', 'a']), 0);
+  m.tools.set('emus.json', '{}'); // adb does not list it again: as if it were still starting
+  const second = await m.dibs(['take', 'Pixel_10', '--boot', '--run', 'a']);
+  assert.equal(calls(m, /^emulator -avd/).length, 1);
+  expectExit(second, 13); // the stand-in emulator never registers again: the wait ends in a boot failure, not a second process
 });

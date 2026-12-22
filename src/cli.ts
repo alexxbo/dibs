@@ -10,8 +10,8 @@ import { discover, realIo } from './discover.ts';
 import { probeDeadline, type Platform } from './devices.ts';
 import { bootedSims, listeningPorts } from './devices.ts';
 import { EXIT, MachineError } from './errors.ts';
-import { adopt, devices, give, list, openRegistry, prune, realDeps, take, takeWaiting, type BootPlan } from './registry.ts';
-import { bootDevice, realBootIo, shutdownDevice, type BootIo } from './boot.ts';
+import { adopt, devices, give, giveOwn, list, openRegistry, prune, realDeps, take, takeWaiting, tx, type BootPlan } from './registry.ts';
+import { bootDevice, realBootIo, type BootIo } from './boot.ts';
 import { afterGive, bootRows, emulatorLog, reap, rowOf, shutdownRows } from './lifecycle.ts';
 import { simulatorHygiene } from './hygiene.ts';
 import { run as runTool } from './devices.ts';
@@ -42,7 +42,8 @@ owner is --run <id>, --checkout <path> or --human. With none, the owner is the r
 and outside git the process that called dibs (pid plus start time). A human needs --human.
 A device is named by id, udid, avd name or serial; a class is ios:iphone, ios:iphone@27 (runtime major), ios:ipad,
 android:phone or android:tablet; tag:<name> uses a tag of inventory.yaml. A class takes the first free device: your own
-lease, then one dibs booted, then a shut-down one, newest runtime first. dibs never creates, clones or erases a device.
+lease, then one dibs booted, then a shut-down one, newest runtime first. dibs never creates, clones or erases a device
+on its own; only doctor --delete-unavailable and --delete-stale-runtimes delete, and only what doctor flagged.
 take --boot boots the simulators and emulators it leases (simctl boot and bootstatus; an emulator on a free even console
 port from 5554, headless with --headless or outside a graphical session) and answers when they are ready; it refuses a boot
 past limits.max_booted or limits.memory_budget_gb (exit 14). give shuts down only what dibs booted, unless --keep-booted.
@@ -128,7 +129,7 @@ async function main(argv: string[]): Promise<number> {
     if (rows.length === 0) return [];
     const platforms = new Set<Platform>(rows.map((r) => r.platform));
     try {
-      return reap(db, inventory().limits, deps.booted(platforms, probeDeadline()), platforms, io(), deps.now());
+      return reap(db, inventory().limits, deps.booted(platforms, probeDeadline()), platforms, io(), deps.now(), deps);
     } catch (e) {
       if (strict || !(e instanceof MachineError) || e.code !== 'probe-failed') throw e;
       return [];
@@ -140,15 +141,19 @@ async function main(argv: string[]): Promise<number> {
     const started: typeof plan.targets = [];
     try {
       for (const t of plan.targets) {
-        started.push(t);
+        if (!t.resume) started.push(t);
         await bootDevice(t, io(), { headless: values.headless, timeoutSec: plan.limits.boot_timeout_sec, logPath: emulatorLog(home, t.key) });
       }
     } catch (e) {
-      for (const t of started) {
-        shutdownDevice(t, io());
-        db.prepare('DELETE FROM booted WHERE key = ?').run(t.key);
-      }
-      give(db, o, plan.created, false);
+      // A shutdown that fails keeps its row (due), so reap ends the device later; a boot of an earlier call is not ours to end.
+      const keys = new Set(started.map((t) => t.key));
+      const rows = tx(db, () => {
+        const mine = bootRows(db).filter((r) => keys.has(r.key));
+        for (const r of mine) db.prepare('DELETE FROM booted WHERE key = ?').run(r.key);
+        return mine;
+      });
+      if (rows.length) shutdownRows(db, rows, io(), deps.now());
+      giveOwn(db, o, plan.created);
       throw e;
     }
   };
@@ -231,7 +236,7 @@ async function main(argv: string[]): Promise<number> {
           // Only what this run took is given back, and only a device this run booted is shut down.
           teardown: async () => {
             if (given.length === 0) return;
-            const leases = give(db, o, given, false);
+            const leases = giveOwn(db, o, given);
             const claimed = afterGive(db, leases, values['keep-booted'], deps.now());
             if (claimed.length) shutdownRows(db, claimed, io(), deps.now());
           },

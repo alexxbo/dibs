@@ -4,12 +4,12 @@ import { join } from 'node:path';
 import type { Limits } from './inventory.ts';
 import type { Platform } from './devices.ts';
 import { MachineError } from './errors.ts';
-import { tx, type Lease } from './registry.ts';
+import { sweep, tx, type Deps, type Lease } from './registry.ts';
 import { shutdownDevice, type BootIo, type BootTarget, type ShutdownResult } from './boot.ts';
 
 // A device dibs booted. The row is written before the boot starts, so a crash in between leaves a trace that `reap` and
 // `doctor` read instead of a simulator nobody can account for. `idle_since` is null while someone holds the lease.
-export type BootRow = { key: string; resource: string; platform: Platform; serial: string | null; port: number | null; booted_at: string; idle_since: string | null };
+export type BootRow = { key: string; resource: string; platform: Platform; serial: string | null; port: number | null; booted_at: string; idle_since: string | null; due: number };
 
 export const rowOf = (r: BootRow): BootTarget => ({ resource: r.resource, platform: r.platform, key: r.key, serial: r.serial, port: r.port });
 
@@ -60,12 +60,12 @@ export function afterGive(db: DatabaseSync, given: Lease[], keep: boolean, now: 
   });
 }
 
-// A shutdown that failed keeps its row, idle now, so the next reap tries again instead of losing the device.
+// A shutdown that failed keeps its row and marks it due, so the next reap tries again whatever limits.idle_minutes is.
 export function shutdownRows(db: DatabaseSync, rows: BootRow[], io: BootIo, now: string): ShutdownResult[] {
   return rows.map((r) => {
     const res = shutdownDevice(rowOf(r), io);
     if (!res.ok) {
-      db.prepare('INSERT OR REPLACE INTO booted (key, resource, platform, serial, port, booted_at, idle_since) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+      db.prepare('INSERT OR REPLACE INTO booted (key, resource, platform, serial, port, booted_at, idle_since, due) VALUES (?, ?, ?, ?, ?, ?, ?, 1)').run(
         r.key, r.resource, r.platform, r.serial, r.port, r.booted_at, now,
       );
     }
@@ -75,15 +75,18 @@ export function shutdownRows(db: DatabaseSync, rows: BootRow[], io: BootIo, now:
 
 // Shuts down what dibs booted and nobody has held for idle_minutes; drops rows of devices that no longer run.
 // `running` is the set of keys the platform tools report; a platform not in `probed` is not judged.
-export function reap(db: DatabaseSync, l: Limits, running: Set<string>, probed: Set<Platform>, io: BootIo, now: string): ShutdownResult[] {
+export function reap(
+  db: DatabaseSync, l: Limits, running: Set<string>, probed: Set<Platform>, io: BootIo, now: string, deps: Pick<Deps, 'pathExists' | 'processStart'>,
+): ShutdownResult[] {
   const claimed = tx(db, () => {
+    sweep(db, { ...deps, now: () => now }); // a dead owner's device starts its idle time here, for callers that never take
     const out: BootRow[] = [];
     const lease = db.prepare('SELECT 1 FROM leases WHERE resource = ?');
     for (const r of bootRows(db)) {
       if (!probed.has(r.platform)) continue;
       const age = Date.parse(now) - Date.parse(r.booted_at);
       const gone = !running.has(r.key) && age > BOOT_GRACE_MS;
-      const idle = r.idle_since !== null && l.idle_minutes > 0 && Date.parse(now) - Date.parse(r.idle_since) >= l.idle_minutes * 60_000;
+      const idle = r.idle_since !== null && ((l.idle_minutes > 0 && Date.parse(now) - Date.parse(r.idle_since) >= l.idle_minutes * 60_000) || r.due === 1);
       if (lease.get(r.resource)) continue;
       if (gone) db.prepare('DELETE FROM booted WHERE key = ?').run(r.key);
       else if (idle) {

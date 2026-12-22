@@ -5,15 +5,16 @@ import { MachineError } from './errors.ts';
 import { run, type Platform } from './devices.ts';
 
 // A device dibs boots or shuts down. `key` is what the platform tool takes: the simulator udid or the AVD name.
-export type BootTarget = { resource: string; platform: Platform; key: string; serial: string | null; port: number | null };
+// `resume`: a boot an earlier call started and that may still be going on; it is waited for, not started again.
+export type BootTarget = { resource: string; platform: Platform; key: string; serial: string | null; port: number | null; resume?: boolean };
 
 // Console ports of emulators: even, and the adb port is the console port + 1 (Android emulator documentation).
 export const CONSOLE_PORTS = { from: 5554, to: 5682 };
 
 export type BootIo = {
   tool: (tool: string, cmd: string, args: string[], okStatuses: number[], limitMs: number) => string;
-  // Starts an emulator that outlives this process; `exited` is true once it has ended.
-  startEmulator: (args: string[], logPath: string) => { exited: () => boolean };
+  // Starts an emulator that outlives this process; `exited` is true once it has ended, `kill` ends the process dibs started.
+  startEmulator: (args: string[], logPath: string) => { exited: () => boolean; kill: () => void };
   sleep: (ms: number) => Promise<void>;
   now: () => number;
   aqua: boolean;
@@ -35,7 +36,16 @@ export function realBootIo(emulatorBin: string): BootIo {
       child.on('exit', () => (exited = true));
       child.on('error', () => (exited = true));
       child.unref();
-      return { exited: () => exited };
+      return {
+        exited: () => exited,
+        kill: () => {
+          try {
+            process.kill(-child.pid!, 'SIGTERM'); // the emulator launcher starts the qemu process in its group
+          } catch {
+            // already gone
+          }
+        },
+      };
     },
     sleep: (ms) => sleep(ms),
     now: Date.now,
@@ -62,7 +72,7 @@ export async function bootDevice(t: BootTarget, io: BootIo, o: { headless: boole
   if (t.platform === 'ios') {
     // 149: already booted (another call raced us): the next step waits for it all the same.
     try {
-      io.tool('simctl', 'xcrun', ['simctl', 'boot', t.key], [0, 149], limitMs);
+      if (!t.resume) io.tool('simctl', 'xcrun', ['simctl', 'boot', t.key], [0, 149], limitMs);
       io.tool('simctl', 'xcrun', ['simctl', 'bootstatus', t.key, '-b'], [0], limitMs);
     } catch (e) {
       throw failed(`${t.resource} did not boot: ${(e as Error).message}`, { resource: t.resource });
@@ -72,24 +82,32 @@ export async function bootDevice(t: BootTarget, io: BootIo, o: { headless: boole
   const serial = t.serial!;
   // Without a window outside a graphical session; -no-snapshot-save keeps a killed session from becoming the next start.
   const headless = o.headless || !io.aqua;
-  const proc = io.startEmulator(
-    ['-avd', t.key, '-port', String(t.port), '-no-snapshot-save', ...(headless ? ['-no-window', '-gpu', 'swiftshader_indirect'] : [])],
-    o.logPath,
-  );
-  const deadline = io.now() + limitMs;
-  for (;;) {
-    if (proc.exited()) throw failed(`the emulator of ${t.resource} exited before it booted; see ${o.logPath}`, { resource: t.resource, log: o.logPath });
-    if (io.now() >= deadline) throw failed(`${t.resource} did not boot within ${o.timeoutSec}s; see ${o.logPath}`, { resource: t.resource, log: o.logPath });
-    try {
-      if (io.tool('adb', 'adb', ['-s', serial, 'shell', 'getprop', 'sys.boot_completed'], [0], 5000).trim() === '1') break;
-    } catch (e) {
-      if (!(e instanceof MachineError)) throw e; // adb answers an error while the emulator has not registered yet
+  const proc = t.resume
+    ? null
+    : io.startEmulator(
+        ['-avd', t.key, '-port', String(t.port), '-no-snapshot-save', ...(headless ? ['-no-window', '-gpu', 'swiftshader_indirect'] : [])],
+        o.logPath,
+      );
+  try {
+    const deadline = io.now() + limitMs;
+    for (;;) {
+      if (proc?.exited()) throw failed(`the emulator of ${t.resource} exited before it booted; see ${o.logPath}`, { resource: t.resource, log: o.logPath });
+      if (io.now() >= deadline) throw failed(`${t.resource} did not boot within ${o.timeoutSec}s; see ${o.logPath}`, { resource: t.resource, log: o.logPath });
+      try {
+        if (io.tool('adb', 'adb', ['-s', serial, 'shell', 'getprop', 'sys.boot_completed'], [0], 5000).trim() === '1') break;
+      } catch (e) {
+        if (!(e instanceof MachineError)) throw e; // adb answers an error while the emulator has not registered yet
+      }
+      await io.sleep(2000);
     }
-    await io.sleep(2000);
+    // A console port can be taken by another emulator between the probe and our start: never record a serial that is not ours.
+    const name = avdNameOf(io, serial, 5000);
+    if (name !== t.key) throw failed(`${serial} is "${name}", not ${t.key}`, { resource: t.resource, serial });
+  } catch (e) {
+    // The process dibs started may not be listed by adb yet, so no serial can end it: end the process itself.
+    proc?.kill();
+    throw e;
   }
-  // A console port can be taken by another emulator between the probe and our start: never record a serial that is not ours.
-  const name = avdNameOf(io, serial, 5000);
-  if (name !== t.key) throw failed(`${serial} is "${name}", not ${t.key}`, { resource: t.resource, serial });
 }
 
 export type ShutdownResult = { resource: string; ok: boolean; error?: string };

@@ -64,7 +64,8 @@ const BOOTED = `(
   serial     TEXT,
   port       INTEGER,
   booted_at  TEXT NOT NULL,
-  idle_since TEXT
+  idle_since TEXT,
+  due        INTEGER NOT NULL DEFAULT 0 -- a shutdown failed: the next reap retries it
 )`;
 
 const userVersion = (db: DatabaseSync) => (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
@@ -314,7 +315,7 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
       else add(n, null);
     }
     // A device dibs booted that is held again is no longer idle.
-    for (const d of sims) db.prepare('UPDATE booted SET idle_since = NULL, resource = ? WHERE key = ?').run(d.id, simKey(d)!);
+    for (const d of sims) db.prepare('UPDATE booted SET idle_since = NULL, due = 0, resource = ? WHERE key = ?').run(d.id, simKey(d)!);
 
     if (portsWanted) {
       const used = (p: number) => !!get.get(`port:${p}`) || listening.has(p);
@@ -350,7 +351,19 @@ function planBoots(
   db: DatabaseSync, inv: Inventory, sims: Device[], booted: Set<string>, probed: Set<Platform>, deadline: number, deps: Deps,
   plan: BootPlan, listening: () => Set<number>, now: string,
 ): void {
-  const todo = sims.filter((d) => !booted.has(simKey(d)!));
+  // A device whose row is within its boot window may still be booting for an earlier call of this owner (a retry after a
+  // command timeout): wait for it instead of starting it a second time.
+  const rows = new Map(bootRows(db).map((r) => [r.key, r]));
+  const age = (r: { booted_at: string }) => Date.parse(now) - Date.parse(r.booted_at);
+  const resumed = new Set<string>();
+  for (const d of sims) {
+    const r = rows.get(simKey(d)!);
+    if (r && age(r) < plan.limits.boot_timeout_sec * 1000 && (d.platform === 'android' || booted.has(r.key))) {
+      resumed.add(r.key);
+      plan.targets.push({ resource: d.id, platform: r.platform, key: r.key, serial: r.serial, port: r.port, resume: true });
+    }
+  }
+  const todo = sims.filter((d) => !booted.has(simKey(d)!) && !resumed.has(simKey(d)!));
   if (todo.length === 0) return;
   const running = new Set(booted);
   for (const p of ['ios', 'android'] as const) {
@@ -365,6 +378,9 @@ function planBoots(
   const platformOf = new Map(inv.devices.flatMap((d) => (simKey(d) ? [[simKey(d)!, d.platform] as const] : [])));
   const count: Running = { ios: 0, android: 0 };
   for (const k of running) count[platformOf.get(k) ?? (UUID.test(k) ? 'ios' : 'android')]++;
+  // Boots still in progress (a row, not yet reported by simctl or adb) count too, or two calls a few seconds apart both pass.
+  const todoKeys = new Set(todo.map((d) => simKey(d)!));
+  for (const r of rows.values()) if (!running.has(r.key) && !todoKeys.has(r.key) && age(r) < BOOT_GRACE_MS) count[r.platform]++;
   const adding: Running = { ios: todo.filter((d) => d.platform === 'ios').length, android: todo.filter((d) => d.platform === 'android').length };
   checkCapacity(plan.limits, count, adding, plan.totalBytes);
   const claimed = new Set(bootRows(db).flatMap((r) => (r.port === null ? [] : [r.port, r.port + 1])));
@@ -421,6 +437,18 @@ export function give(db: DatabaseSync, owner: Owner | null, resources: string[],
     }
     for (const l of targets) del.run(l.resource);
     return targets;
+  });
+}
+
+// Gives back those of `resources` the owner still holds, and ignores the rest: the caller may have given some already
+// (a command that ran `dibs give` itself, a failed boot that rolled back).
+export function giveOwn(db: DatabaseSync, owner: Owner, resources: string[]): Lease[] {
+  return tx(db, () => {
+    const get = db.prepare('SELECT * FROM leases WHERE resource = ?');
+    const del = db.prepare('DELETE FROM leases WHERE resource = ?');
+    const mine = resources.map((r) => get.get(r) as Lease | undefined).filter((l): l is Lease => !!l && same(l, owner));
+    for (const l of mine) del.run(l.resource);
+    return mine;
   });
 }
 

@@ -21,7 +21,7 @@ All notable changes to this project are documented here. The format follows
   id, udid, AVD name or serial, or by a class: `ios:iphone`, `ios:iphone@27`, `ios:ipad`, `android:phone`,
   `android:tablet`. A class take picks your own lease, then a free device dibs booted, then a shut-down one, newest iOS
   runtime first. An iPhone has the iPhone product family and exactly one integrated display; an Android phone has a
-  smallest width under 600 dp. dibs never creates, clones or erases a device.
+  smallest width under 600 dp. dibs never creates or clones a device.
 - `inventory.yaml` is optional and holds overrides only: `exclude`, `pin` (a stable id for a device), `tag` (select with
   `tag:<name>`), `ports`, `pools` and `disk`, each with a default (ports 19000-19999, disk 40 and 15 GB).
 
@@ -39,7 +39,7 @@ All notable changes to this project are documented here. The format follows
   platform (defaults 3 and 4, measured), `idle_minutes` and `boot_timeout_sec`. A boot past the cap or the budget exits 14.
 - `dibs run [--take <selector>] [--pool <name>] -- <command>` holds the leases (booting them with `--boot`) and the pool
   slot while the command runs, sets `DIBS_*` variables for it, and kills its whole process group when it ends.
-- `dibs doctor` flags unavailable simulators and unusable runtime disk images; `--delete-unavailable` and
+- `dibs doctor` flags unavailable simulators and unusable runtime disk images (not one that shares its image with a usable runtime); `--delete-unavailable` and
   `--delete-stale-runtimes` delete them. Nothing is deleted without a flag.
 - `npm run test:real` runs a marked suite that boots one real simulator and one real emulator; it never runs in `npm test`.
 

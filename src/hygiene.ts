@@ -4,7 +4,7 @@ import type { Finding } from './doctor.ts';
 type Tool = (args: string[]) => string; // `xcrun simctl <args>`, throws MachineError
 
 type SimDevice = { udid: string; name: string; isAvailable?: boolean; availabilityError?: string };
-type Runtime = { identifier?: string; state?: string; version?: string; sizeBytes?: number; deletable?: boolean; unusableErrorDetail?: string };
+type Runtime = { path?: string; mountPath?: string; identifier?: string; state?: string; version?: string; sizeBytes?: number; deletable?: boolean; unusableErrorDetail?: string };
 
 const parse = <T>(text: string, what: string): T => {
   try {
@@ -14,8 +14,9 @@ const parse = <T>(text: string, what: string): T => {
   }
 };
 
-// Simulators CoreSimulator marks unavailable (their runtime is gone) and runtime disk images in state Unusable (a
-// second copy of a runtime that mounted twice keeps its volume and its gigabytes). Only reported: deleting is a flag.
+// Simulators CoreSimulator marks unavailable (their runtime is gone) and runtime disk images in state Unusable. An
+// Unusable entry that points at the image of a Ready runtime (a second mount of the same file) is not reported: deleting
+// it frees nothing and could remove the image the working runtime runs on. Only reported: deleting is a flag.
 export function simulatorHygiene(simctl: Tool): { findings: Finding[]; remove: { kind: 'unavailable-simulator' | 'stale-runtime-volume'; id: string; args: string[] }[] } {
   const findings: Finding[] = [];
   const remove: { kind: 'unavailable-simulator' | 'stale-runtime-volume'; id: string; args: string[] }[] = [];
@@ -28,8 +29,10 @@ export function simulatorHygiene(simctl: Tool): { findings: Finding[]; remove: {
     }
   }
   const runtimes = parse<Record<string, Runtime>>(simctl(['runtime', 'list', '-j']), 'simctl runtime list');
+  const inUse = new Set(Object.values(runtimes).filter((r) => r.state === 'Ready').flatMap((r) => [r.path, r.mountPath].filter(Boolean)));
   for (const [id, r] of Object.entries(runtimes)) {
     if (r.state !== 'Unusable' || r.deletable === false) continue;
+    if ((r.path && inUse.has(r.path)) || (r.mountPath && inUse.has(r.mountPath))) continue;
     const gb = r.sizeBytes ? Math.round(r.sizeBytes / 1e8) / 10 : null;
     findings.push({
       kind: 'stale-runtime-volume',

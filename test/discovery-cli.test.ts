@@ -135,6 +135,9 @@ test('CLI: probes run only for what the call needs', async () => {
   expectExit(await listed.dibs(['take', 'phone', '--run', 'a']), 0);
   expectExit(await listed.dibs(['env', '--run', 'a']), 0);
   assert.equal(calls(listed.tools.log), ''); // a listed inventory already holds every field these read
+  expectExit(await listed.dibs(['doctor']), 0);
+  // doctor reads only the two simctl lists of its hygiene check: no discovery, adb, lsof or xctrace
+  assert.equal(calls(listed.tools.log), 'xcrun simctl list devices -j\nxcrun simctl runtime list -j\n');
 });
 
 test('CLI: doctor reports a failing discovery probe as a finding with exit 10, not exit 8', async () => {

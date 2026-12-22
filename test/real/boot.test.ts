@@ -1,5 +1,5 @@
 // Real-device suite, run only on request: `npm run test:real` (sets DIBS_REAL_DEVICES=1). It boots one real simulator and
-// one real emulator of this Mac through dibs and shuts each down again. Intent (SCR-197, part 4): `take --boot` leaves a
+// one real emulator of this Mac through dibs and shuts each down again. Intent: `take --boot` leaves a
 // device ready, `give` shuts down what dibs booted and nothing else. Never part of `npm test`, whose glob is test/*.test.ts.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

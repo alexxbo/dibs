@@ -20,8 +20,8 @@ back. Nobody else gets it meanwhile, and nobody waits in a hidden queue.
 - **All or none.** `dibs take a b port` takes every resource or none of them.
 - **No waiting by default.** A busy resource fails at once with the holder named, so an agent can pick another device. `--wait <sec>` retries the same take for you, with no queue.
 - **Refuses a device someone booted without a lease.** A simulator or emulator that runs without a lease is not handed out; `dibs adopt` leases it. If `simctl`, `adb` or `lsof` is missing or does not answer, the take fails with its own error instead of guessing that nothing runs.
-- **Finds your devices.** No list to keep: `dibs devices` discovers iOS simulators, Android AVDs and cabled phones, and `dibs take ios:iphone` or `android:tablet` picks a free one by class. dibs never creates, clones or erases a device.
-- **Boots what it leases.** `dibs take ios:iphone --boot` runs `simctl boot` and `simctl bootstatus -b`; `dibs take android:phone --boot [--headless]` starts the emulator on a free even console port from 5554 with `-no-snapshot-save`, waits for `sys.boot_completed` and checks the serial's AVD name before it answers. `dibs give` shuts down only what dibs booted (`--keep-booted` keeps it), and a device dibs booted that nobody holds is shut down after `limits.idle_minutes` (default 30).
+- **Finds your devices.** No list to keep: `dibs devices` discovers iOS simulators, Android AVDs and cabled phones, and `dibs take ios:iphone` or `android:tablet` picks a free one by class. dibs never creates or clones a device, and deletes one only when you pass a `doctor` delete flag.
+- **Boots what it leases.** `dibs take ios:iphone --boot` runs `simctl boot` and `simctl bootstatus -b`; `dibs take android:phone --boot [--headless]` starts the emulator on a free even console port from 5554 with `-no-snapshot-save`, waits for `sys.boot_completed` and checks the serial's AVD name before it answers. `dibs give` shuts down only what dibs booted (`--keep-booted` keeps it), and a device dibs booted that nobody holds is shut down after `limits.idle_minutes` (default 30). A shutdown that failed is retried by the next `reap`.
 - **A cap on what runs.** `limits.max_booted` (default 4) and a memory budget (default half of `hw.memsize`) count every booted simulator and emulator, whoever booted it, at a cost per device you can set. A boot past either is refused with exit 14.
 - **Free ports.** `port` returns the first port of your range that no lease and no listening process holds, and the same port again to the same owner. `port+4000` adds the port 4000 above it (Maestro next to Metro).
 - **Owners that clean up after themselves.** No timeouts: a lease lives as long as its owner. A worktree's lease ends when its folder is gone, a process's when the process exits.
@@ -149,7 +149,7 @@ The default costs are measured, not guessed: on a 36 GiB Apple silicon Mac with 
 simulator and 3.8 GB for a Pixel 10 emulator booted headless. A device that has run for a while uses more.
 
 `doctor` also reads `simctl`: it flags simulators whose runtime is gone (`unavailable-simulator`) and runtime disk images in
-state Unusable (`stale-runtime-volume`, with their size). It deletes nothing unless you pass `--delete-unavailable`
+state Unusable (`stale-runtime-volume`, with their size), except an entry that shares its image with a usable runtime: deleting that frees nothing. It deletes nothing unless you pass `--delete-unavailable`
 (`simctl delete <udid>`) or `--delete-stale-runtimes` (`simctl runtime delete <id>`).
 
 ### Exit codes
@@ -186,7 +186,7 @@ Success prints JSON on stdout:
 - `list` prints `{ "leases": [...], "pools": [ { "pool", "pid", "owner_type", "owner_id", "command", "started_at" } ] }`.
 - `devices` prints `{ "devices": [ { "id", "platform", "type", "class", "name", "runtime"?, "state", "udid"?, "avd"?, "serial"?, "tags"?, "lease": <lease or null> } ], "warnings": [...] }`. `class` is null when the device fits no class; `state` is `booted`, `shutdown` or `transitional`; a platform whose tool is not installed is left out with a warning.
 - `adopt` prints `{ "leases": [<lease>] }`.
-- `env` prints `{ "owner", "devices": [ { "id", "platform", "type", "udid"?, "avd"?, "serial"? } ], "ports": [ { "port", "derived_from" } ] }`; with `--format sh` it prints `export` lines.
+- `env` prints `{ "owner", "devices": [ { "id", "platform", "type", "udid"?, "avd"?, "serial"?, "booted_serial"? } ], "ports": [ { "port", "derived_from" } ] }`; with `--format sh` it prints `export` lines.
 - `reap` prints `{ "shutdown": [ { "resource", "ok" } ] }`.
 - `doctor` prints `{ "swept": [...], "fixed": [...], "deleted"?: [ { "kind", "id" } ], "findings": [ { "kind", "resource"?, "message" } ] }` and exits 10 while there are findings.
 - `disk` prints `{ "path", "free_gb", "dispatch_min_gb", "run_min_gb", "dispatch_ok", "run_ok" }`.
