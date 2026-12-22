@@ -205,18 +205,24 @@ test('DIBS_HOME wins over MACHINE_HOME; MACHINE_HOME alone still works', async (
 });
 
 // Source: a bug found porting: several processes opening a brand-new registry at once failed with "database is locked".
+// The children spin until a shared start time, so their opens really overlap.
 test('concurrent first opens of a new registry all succeed', async () => {
-  const cli = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
-  for (let round = 0; round < 10; round++) {
+  const registry = fileURLToPath(new URL('../src/registry.ts', import.meta.url));
+  const child = `const [t, home, mod] = process.argv.slice(1);
+    const { openRegistry } = await import(mod);
+    while (Date.now() < Number(t));
+    openRegistry(home).close();`;
+  for (let round = 0; round < 15; round++) {
     const home = mkdtempSync(join(tmpdir(), 'dibs '));
+    const start = Date.now() + 600;
     const codes = await Promise.all(
-      Array.from({ length: 4 }, () =>
+      Array.from({ length: 6 }, () =>
         new Promise<number>((res) => {
-          const p = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', cli, 'list'], { env: { ...process.env, DIBS_HOME: home }, stdio: 'ignore' });
+          const p = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', '--input-type=module', '-e', child, String(start), home, registry], { stdio: 'ignore' });
           p.on('exit', (c) => res(c ?? -1));
         }),
       ),
     );
-    assert.deepEqual(codes, [0, 0, 0, 0], `round ${round}`);
+    assert.deepEqual(codes, [0, 0, 0, 0, 0, 0], `round ${round}`);
   }
 });
