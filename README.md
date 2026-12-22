@@ -200,7 +200,8 @@ allows writes to your project folder only cannot open the registry: the error sa
 
 Checked with the sandbox runtime Claude Code uses (macOS Seatbelt): without the folder the take fails, with it
 `take`, `list` and `give` work. That sandbox also blocks `ps`, so outside a git worktree the process owner cannot be
-read: pass `--run <id>`, as the skill says. Codex's own sandbox was not run.
+read: pass `--run <id>`, as the skill says. A sweep that cannot read the start time of a live process-owned lease keeps
+it, so a sandboxed agent can still take and list. If that pid was reused by another process, the stale lease stays until a take or list outside the sandbox drops it. Codex's own sandbox was not run.
 
 ## Without the tool
 

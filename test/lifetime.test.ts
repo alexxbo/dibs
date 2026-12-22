@@ -29,6 +29,18 @@ test('sweep drops dead process and removed checkout leases and never run or huma
   assert.deepEqual((db.prepare('SELECT resource FROM leases ORDER BY resource').all() as { resource: string }[]).map((r) => r.resource), ['iphone-real', 'pixel-emu', 'port:19000', 'port:19002']);
 });
 
+// Source: review of this task, answered by the captain: a sandbox that blocks ps must not stop every take and list.
+test('sweep keeps a process lease whose start time cannot be read and still drops a gone pid', () => {
+  const { db } = setup();
+  insert(db, 'pixel-emu', proc(10));
+  insert(db, 'pixel-emu-2', proc(11));
+  const unreadable = (pid: number) => {
+    if (pid === 10) throw new Error('cannot read the start time of process 10: spawnSync ps EPERM');
+    return null;
+  };
+  assert.deepEqual(sweep(db, { pathExists: () => true, processStart: unreadable }).map((l) => l.resource), ['pixel-emu-2']);
+});
+
 // Source: "Every take, list and doctor sweeps dead owners inside the write transaction."
 test('take, list and doctor each free the lease of a dead owner', () => {
   const dead = { processStart: () => null as string | null };
@@ -111,4 +123,28 @@ test('CLI: doctor exits 10 while it has findings and 0 when clean', async () => 
   expectExit(r, 10);
   assert.equal(json(r).findings[0].kind, 'old-run-lease');
   expectExit(await cli(home, ['doctor', '--fix'], { env }), 0);
+});
+
+// Source: review of this task: with ps blocked, a live process-owned lease of another caller must not fail take or list.
+test('CLI: with no ps on PATH, list and a --run take still work while a live process holds a lease', async () => {
+  const home = cliHome();
+  const child = spawn(
+    process.execPath,
+    ['--input-type=module', '-e', `import { execFileSync } from 'node:child_process';
+      const out = execFileSync(process.execPath, ['--disable-warning=ExperimentalWarning', ${JSON.stringify(cliPath)}, 'take', 'port'], { env: process.env, cwd: ${JSON.stringify(tmpdir())} });
+      console.log(out.toString().replace(/\\s+/g, ' '));
+      process.stdin.resume();`],
+    { env: { ...process.env, DIBS_HOME: home, MACHINE_HOME: home }, stdio: ['pipe', 'pipe', 'inherit'] },
+  );
+  await new Promise<string>((res) => child.stdout.once('data', (d) => res(String(d))));
+  try {
+    const { bin } = stubTools({});
+    const noPs = { PATH: bin };
+    const during = json(await cli(home, ['list'], { env: noPs }));
+    assert.equal(during.leases.length, 1);
+    expectExit(await cli(home, ['take', 'port', '--run', 'x'], { env: noPs }), 0);
+  } finally {
+    child.stdin.end();
+    await new Promise((res) => child.on('exit', res));
+  }
 });

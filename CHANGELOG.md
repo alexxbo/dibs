@@ -27,7 +27,7 @@ All notable changes to this project are documented here. The format follows
 
 - `dibs skill install|remove [--dry-run]` writes or deletes an Agent Skills folder in `~/.agents/skills/dibs` and `~/.claude/skills/dibs`, with a backup of a different folder. The skill is in `skills/dibs` and ships in the npm package.
 - A Claude Code plugin `dibs-guard`, in the marketplace `dibs` of this repository, denies a bare `simctl boot`, `simctl create`, `simctl clone` and `emulator -avd` and names `dibs take`.
-- A registry folder the process cannot write fails with a message that names the sandbox rule; outside git, an unreadable process owner says to pass `--run <id>`.
+- A registry folder the process cannot write fails with a message that names the sandbox rule; outside git, an unreadable process owner says to pass `--run <id>`. A sweep keeps a process-owned lease whose process exists but whose start time `ps` cannot be read (a sandbox that blocks `ps`).
 
 ### Changed
 
