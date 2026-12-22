@@ -21,13 +21,13 @@ what. Take what you need, use only what it returned, give it back.
 
    ```sh
    dibs env                           # JSON: devices[].udid / avd / serial, ports[].port
-   eval "$(dibs env --format sh)"     # or DIBS_DEVICE_<ID>, DIBS_PORT, DIBS_PORT_PLUS_4000
+   eval "$(dibs env --format sh)"     # or DIBS_DEVICE_<ID>, DIBS_SERIAL_<ID>, DIBS_PORT, DIBS_PORT_PLUS_4000
    ```
 
-3. Work on the leased device. Pass its udid, AVD name or serial to `xcrun simctl`, `adb`, Xcode, Maestro and the
-   emulator. `--boot` has already booted it and waited until it is ready; if you hold it shut down, run the same
+3. Work on the leased device. Pass its udid to `xcrun simctl`, Xcode and Maestro, and the serial of an emulator dibs
+   booted (`$DIBS_SERIAL_<ID>`, `booted_serial` in `dibs env`) to `adb -s`; `adb` rejects the AVD name. `--boot` has already booted it and waited until it is ready; if you hold it shut down, run the same
    `dibs take ... --boot` again. Never boot it by hand. Outside git, load the variables first, so the command names the
-   device by `$DIBS_DEVICE_<ID>`: `eval "$(dibs env --run <id> --format sh)"`.
+   device by `$DIBS_DEVICE_<ID>` or `$DIBS_SERIAL_<ID>`: `eval "$(dibs env --run <id> --format sh)"`.
 4. Give back when you are done, also after a failure:
 
    ```sh
@@ -39,8 +39,9 @@ Rules:
 - Never boot, create, clone, erase or shut down a simulator or emulator by hand, and never touch one that `dibs` did not
   give you. Do not run `xcrun simctl boot`, `xcrun simctl create` or `emulator -avd`: `dibs take --boot` boots, `dibs give`
   shuts down.
-- Exit 14 means the boot would pass the cap on running devices or the memory budget. Give back what you do not need, or
-  retry with `--wait <seconds>`. Exit 13 means the device did not boot and nothing is left leased.
+- Exit 14 means the boot would pass the cap on running devices or the memory budget. Give back what you do not need and
+  try again later; `--wait` does not retry it. Exit 13 means the device did not boot; a failed boot gives back only what
+  that take leased, so a device you already held stays yours.
 - Busy (exit 2) means someone holds it. Take another class or device, or retry with `--wait <seconds>`. Do not take
   the device by other means and do not `dibs give --force` a lease that is not yours.
 - Exit 6 means a device runs without a lease and may be in use. Leave it alone.

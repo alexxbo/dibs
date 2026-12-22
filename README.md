@@ -263,7 +263,7 @@ A project script that works with and without the tool:
 
 ```sh
 if command -v dibs >/dev/null 2>&1; then
-  dibs take ios:iphone port || exit $?      # exit 2: busy, pick another device
+  dibs take ios:iphone --boot port || exit $?   # exit 2: busy, pick another device
   trap 'dibs give' EXIT
   SIM=$(dibs env | sed -n 's/.*"udid": "\(.*\)".*/\1/p' | head -1)   # the leased simulator
 else
