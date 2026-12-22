@@ -16,9 +16,17 @@ const PRO_MAX = '0F2816C9-13A9-4464-8CA0-C37A1E18013B';
 const stubs: { cleanup: () => void }[] = [];
 after(() => stubs.forEach((s) => s.cleanup()));
 
+// The default memory budget is half of the machine's memory, which is 3.5 GB on a 7 GB CI runner and would refuse the
+// boots these tests expect; every machine here gets a fixed budget unless the test sets its own.
+const BUDGET = 'memory_budget_gb: 18';
+function withBudget(inventory: string): string {
+  if (/memory_budget_gb/.test(inventory)) return inventory;
+  return /^limits: \{/m.test(inventory) ? inventory.replace(/^limits: \{/m, `limits: {${BUDGET}, `) : `${inventory}limits: {${BUDGET}}\n`;
+}
+
 function machine(inventory = '', o: { aqua?: boolean; runtimes?: unknown; simctl?: (s: any) => void } = {}) {
   const home = scratch();
-  writeFileSync(join(home, 'inventory.yaml'), inventory);
+  writeFileSync(join(home, 'inventory.yaml'), withBudget(inventory));
   for (const n of ['Pixel_10', 'Medium_Tablet']) {
     mkdirSync(join(home, 'avd', `${n}.avd`), { recursive: true });
     writeFileSync(join(home, 'avd', `${n}.avd`, 'config.ini'), fixture(`avd/${n}.config.ini`));
