@@ -1,0 +1,132 @@
+{
+ "devicetypes": [
+  {
+   "productFamily": "iPhone",
+   "bundlePath": "/Library/Developer/CoreSimulator/Profiles/DeviceTypes/iPhone Duo.simdevicetype",
+   "maxRuntimeVersion": 4294967295,
+   "maxRuntimeVersionString": "65535.255.255",
+   "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo",
+   "modelIdentifier": "iPhone19,4",
+   "minRuntimeVersionString": "27.1.0",
+   "minRuntimeVersion": 1769728,
+   "name": "iPhone Duo"
+  },
+  {
+   "productFamily": "iPhone",
+   "bundlePath": "/Library/Developer/CoreSimulator/Profiles/DeviceTypes/iPhone 15 Pro Max.simdevicetype",
+   "maxRuntimeVersion": 4294967295,
+   "maxRuntimeVersionString": "65535.255.255",
+   "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-15-Pro-Max",
+   "modelIdentifier": "iPhone16,2",
+   "minRuntimeVersionString": "17.0.0",
+   "minRuntimeVersion": 1114112,
+   "name": "iPhone 15 Pro Max"
+  },
+  {
+   "productFamily": "iPhone",
+   "bundlePath": "/Library/Developer/CoreSimulator/Profiles/DeviceTypes/iPhone SE (3rd generation).simdevicetype",
+   "maxRuntimeVersion": 4294967295,
+   "maxRuntimeVersionString": "65535.255.255",
+   "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-SE-3rd-generation",
+   "modelIdentifier": "iPhone14,6",
+   "minRuntimeVersionString": "15.4.0",
+   "minRuntimeVersion": 984064,
+   "name": "iPhone SE (3rd generation)"
+  },
+  {
+   "productFamily": "iPad",
+   "bundlePath": "/Library/Developer/CoreSimulator/Profiles/DeviceTypes/iPad Pro 11-inch (M5).simdevicetype",
+   "maxRuntimeVersion": 4294967295,
+   "maxRuntimeVersionString": "65535.255.255",
+   "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-M5-12GB",
+   "modelIdentifier": "iPad17,2",
+   "minRuntimeVersionString": "26.0.0",
+   "minRuntimeVersion": 1703936,
+   "name": "iPad Pro 11-inch (M5)"
+  }
+ ],
+ "runtimes": [
+  {
+   "isAvailable": true,
+   "version": "27.3",
+   "isInternal": false,
+   "buildversion": "24C64",
+   "supportedArchitectures": [
+    "arm64"
+   ],
+   "supportedDeviceTypes": [
+    {
+     "bundlePath": "/Library/Developer/CoreSimulator/Profiles/DeviceTypes/iPhone Duo.simdevicetype",
+     "name": "iPhone Duo",
+     "productFamily": "iPhone",
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo"
+    },
+    {
+     "bundlePath": "/Library/Developer/CoreSimulator/Profiles/DeviceTypes/iPhone 15 Pro Max.simdevicetype",
+     "name": "iPhone 15 Pro Max",
+     "productFamily": "iPhone",
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-15-Pro-Max"
+    },
+    {
+     "bundlePath": "/Library/Developer/CoreSimulator/Profiles/DeviceTypes/iPhone SE (3rd generation).simdevicetype",
+     "name": "iPhone SE (3rd generation)",
+     "productFamily": "iPhone",
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-SE-3rd-generation"
+    },
+    {
+     "bundlePath": "/Library/Developer/CoreSimulator/Profiles/DeviceTypes/iPad Pro 11-inch (M5).simdevicetype",
+     "name": "iPad Pro 11-inch (M5)",
+     "productFamily": "iPad",
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-M5-12GB"
+    }
+   ],
+   "identifier": "com.apple.CoreSimulator.SimRuntime.iOS-27-3",
+   "platform": "iOS",
+   "bundlePath": "/private/var/run/com.apple.security.cryptexd/mnt/com.apple.iPhoneOS.SimulatorRuntime-v24.3.64.0.lVZg04/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.3.simruntime",
+   "runtimeRoot": "/private/var/run/com.apple.security.cryptexd/mnt/com.apple.iPhoneOS.SimulatorRuntime-v24.3.64.0.lVZg04/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.3.simruntime/Contents/Resources/RuntimeRoot",
+   "lastUsage": {
+    "arm64": "2026-12-22T14:00:37Z"
+   },
+   "name": "iOS 27.3"
+  }
+ ],
+ "devices": {
+  "com.apple.CoreSimulator.SimRuntime.iOS-27-3": [
+   {
+    "udid": "A89D554C-9D80-45CD-B9B3-B6CF2CD9CAEB",
+    "isAvailable": true,
+    "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo",
+    "state": "Shutdown",
+    "name": "iPhone Duo"
+   },
+   {
+    "udid": "0F2816C9-13A9-4464-8CA0-C37A1E18013B",
+    "isAvailable": true,
+    "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-15-Pro-Max",
+    "state": "Shutdown",
+    "name": "iPhone 15 Pro Max"
+   },
+   {
+    "udid": "C70AC810-E807-4904-851E-0BDBC7884C9B",
+    "isAvailable": true,
+    "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-15-Pro-Max",
+    "state": "Booted",
+    "name": "iPhone 15 Pro Max 2"
+   },
+   {
+    "udid": "7DFC7024-088F-46B6-80D2-15216D206FA6",
+    "isAvailable": true,
+    "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-SE-3rd-generation",
+    "state": "Shutdown",
+    "name": "iPhone SE (3rd generation)"
+   },
+   {
+    "udid": "50A1EA9F-EFD4-4E30-93F4-8450964E97D8",
+    "isAvailable": true,
+    "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-M5-12GB",
+    "state": "Shutdown",
+    "name": "iPad Pro 11-inch (M5)"
+   }
+  ]
+ }
+}

@@ -8,21 +8,37 @@ export type Device = {
   udid?: string; // ios simulator or device
   avd?: string; // android emulator
   serial?: string; // android physical
+  // Filled by discovery:
+  name?: string;
+  class?: string | null; // ios:iphone, ios:ipad, android:phone, android:tablet; null when the device fits none
+  runtime?: string; // ios version "27.3", android API level "36"
+  state?: 'booted' | 'shutdown' | 'transitional';
+  tags?: string[];
 };
 
+// The file holds overrides only; every key is optional. A non-empty `devices` list is the old hand-kept inventory:
+// then only those devices can be leased. Without it every discovered device can be leased.
 export type Inventory = {
   devices: Device[];
+  listed: boolean; // devices came from the file, so it is the allow-list
+  exclude: string[]; // id, udid, avd name or serial of a device that is never leased
+  pin: Record<string, string>; // stable id -> udid, avd name or serial of a discovered device
+  tag: Record<string, string[]>; // id, udid, avd name or serial -> tags, selected with tag:<name>
   ports: { from: number; to: number };
   pools: Record<string, number>; // name -> how many commands at once
   disk: { dispatch_min_gb: number; run_min_gb: number };
 };
 
-// The human keeps the inventory; a broken file is an error, never an empty inventory.
+export const DEFAULT_PORTS = { from: 19000, to: 19999 };
+export const DEFAULT_DISK = { dispatch_min_gb: 40, run_min_gb: 15 };
+
+// A missing file means the defaults; a broken file is an error, never an empty inventory.
 export function loadInventory(path: string): Inventory {
   let raw: unknown;
   try {
-    raw = parse(readFileSync(path, 'utf8'));
+    raw = parse(readFileSync(path, 'utf8')) ?? {};
   } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return validateInventory({}, path);
     throw new Error(`inventory ${path}: ${(e as Error).message}`);
   }
   return validateInventory(raw, path);
@@ -35,10 +51,10 @@ export function validateInventory(raw: unknown, where = 'inventory'): Inventory 
   if (!raw || typeof raw !== 'object') fail('not a mapping');
   const r = raw as Record<string, unknown>;
 
-  const ports = r.ports as Record<string, unknown> | undefined;
-  if (!ports || !Number.isInteger(ports.from) || !Number.isInteger(ports.to)) fail('ports.from and ports.to are required integers');
-  const from = ports!.from as number;
-  const to = ports!.to as number;
+  const ports = (r.ports ?? DEFAULT_PORTS) as Record<string, unknown>;
+  if (!Number.isInteger(ports.from) || !Number.isInteger(ports.to)) fail('ports.from and ports.to must be integers');
+  const from = ports.from as number;
+  const to = ports.to as number;
   if (from < 1024 || to > 65535 || from > to) fail('ports range must be inside 1024..65535 and from <= to');
 
   const devices = (r.devices ?? []) as unknown[];
@@ -61,16 +77,37 @@ export function validateInventory(raw: unknown, where = 'inventory'): Inventory 
     if (!Number.isInteger(n) || (n as number) < 1) fail(`pool ${name}: size must be an integer >= 1`);
   }
 
-  const disk = r.disk as Record<string, unknown> | undefined;
-  if (!disk || typeof disk.dispatch_min_gb !== 'number' || typeof disk.run_min_gb !== 'number') {
-    fail('disk.dispatch_min_gb and disk.run_min_gb are required numbers');
+  const disk = (r.disk ?? DEFAULT_DISK) as Record<string, unknown>;
+  if (typeof disk.dispatch_min_gb !== 'number' || typeof disk.run_min_gb !== 'number') {
+    fail('disk.dispatch_min_gb and disk.run_min_gb must be numbers');
   }
-  if ((disk!.run_min_gb as number) > (disk!.dispatch_min_gb as number)) fail('disk.run_min_gb must be <= dispatch_min_gb');
+  if ((disk.run_min_gb as number) > (disk.dispatch_min_gb as number)) fail('disk.run_min_gb must be <= dispatch_min_gb');
+
+  const exclude = r.exclude ?? [];
+  if (!Array.isArray(exclude) || !exclude.every((x) => typeof x === 'string')) fail('exclude must be a list of ids, udids, avd names or serials');
+  const mapping = (key: string): Record<string, unknown> => {
+    const v = r[key] ?? {};
+    if (typeof v !== 'object' || Array.isArray(v) || v === null) fail(`${key} must be a mapping`);
+    return v as Record<string, unknown>;
+  };
+  const pin = mapping('pin');
+  for (const [alias, key] of Object.entries(pin)) {
+    if (typeof key !== 'string' || !key) fail(`pin ${alias}: needs the udid, avd name or serial of a device`);
+    if (alias === 'port' || alias.startsWith('port:') || /[|:@]/.test(alias)) fail(`pin id "${alias}" is reserved or has a character of a selector (| : @)`);
+  }
+  const tag = mapping('tag');
+  for (const [key, tags] of Object.entries(tag)) {
+    if (!Array.isArray(tags) || !tags.every((t) => typeof t === 'string' && t)) fail(`tag ${key}: must be a list of names`);
+  }
 
   return {
     devices: devices as Device[],
+    listed: devices.length > 0,
+    exclude: exclude as string[],
+    pin: pin as Record<string, string>,
+    tag: tag as Record<string, string[]>,
     ports: { from, to },
     pools: pools as Record<string, number>,
-    disk: { dispatch_min_gb: disk!.dispatch_min_gb as number, run_min_gb: disk!.run_min_gb as number },
+    disk: { dispatch_min_gb: disk.dispatch_min_gb as number, run_min_gb: disk.run_min_gb as number },
   };
 }

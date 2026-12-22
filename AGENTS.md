@@ -9,7 +9,9 @@ alias `machine`). It keeps exclusive leases of simulators, emulators, devices an
   cause). `src/registry.ts` — schema migration, leases (all-or-none `take`, `take --wait`, `give`, `list`, `adopt`) and the
   sweep of dead owners. `src/owner.ts` — default owner (git worktree root, else process pid plus start time).
   `src/doctor.ts` — `doctor`. `src/env.ts` — `env`. `src/pools.ts` — pool slots and `run`, disk thresholds.
-  `src/inventory.ts` — the YAML inventory and its validation. `src/devices.ts` — probes of booted simulators (`simctl`,
+  `src/inventory.ts` — the optional YAML overrides and their validation. `src/discover.ts` — discovery of simulators, AVDs
+  and cabled phones with their class. `src/catalog.ts` — the device list after the overrides, and selectors (id, udid, AVD
+  name, serial, class, tag). `src/devices.ts` — probes of booted simulators (`simctl`,
   `adb`) and listening ports (`lsof`); a probe that cannot answer is an error.
 - `test/` — `node:test` files run directly from the sources; `scripts/` — release notes and the Homebrew formula bump;
   `packaging/dibs.rb` — the formula seed the release workflow copies into the tap.

@@ -60,7 +60,8 @@ export type Run = { code: number; stdout: string; stderr: string };
 
 export function cli(home: string, args: string[], opts: { env?: Record<string, string>; cwd?: string } = {}): Promise<Run> {
   return new Promise((resolve) => {
-    const base = { ...process.env, DIBS_HOME: home, MACHINE_HOME: home, MACHINE_POOLS_HELD: '' };
+    // No Android SDK or AVD folder of the real machine: discovery reads only this scratch home.
+    const base = { ...process.env, DIBS_HOME: home, MACHINE_HOME: home, MACHINE_POOLS_HELD: '', ANDROID_HOME: join(home, 'no-sdk'), ANDROID_SDK_ROOT: join(home, 'no-sdk'), ANDROID_AVD_HOME: join(home, 'avd') };
     const p = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', cliPath, ...args], {
       env: { ...base, ...opts.env },
       cwd: opts.cwd ?? tmpdir(),
@@ -104,4 +105,32 @@ export function stubTools(o: { iosBooted?: string[]; androidBooted?: Record<stri
 
 export function expectExit(r: Run, want: number) {
   assert.equal(r.code, want, `exit ${r.code}, stdout: ${r.stdout}, stderr: ${r.stderr}`);
+}
+
+// Stand-in tools for discovery: `xcrun` answers `simctl list -j` and `xctrace` with recorded output and logs every call
+// to calls.log, `plutil` prints the capabilities of the device type named by the bundle path, and `emulator` and `adb`
+// answer the recorded AVD list. The log lets a test prove that nothing created, booted or erased a device.
+export function stubDiscovery(o: { simctl: unknown; capabilities: Record<string, unknown>; xctrace: string; avds: string[]; adb?: string }) {
+  const bin = scratch('dibs bin ');
+  const sh = (name: string, body: string) => {
+    writeFileSync(join(bin, name), `#!/bin/sh\n${body}`);
+    chmodSync(join(bin, name), 0o755);
+  };
+  const dir = join(bin, 'data');
+  mkdirSync(dir);
+  writeFileSync(join(dir, 'simctl.json'), JSON.stringify(o.simctl));
+  const all = (o.simctl as { devices: Record<string, { state: string }[]> }).devices;
+  const booted = Object.fromEntries(Object.entries(all).map(([rt, ds]) => [rt, ds.filter((d) => d.state === 'Booted')]));
+  writeFileSync(join(dir, 'booted.json'), JSON.stringify({ devices: booted }));
+  writeFileSync(join(dir, 'xctrace.txt'), o.xctrace);
+  writeFileSync(join(dir, 'avds.txt'), o.avds.join('\n') + '\n');
+  writeFileSync(join(dir, 'adb.txt'), o.adb ?? 'List of devices attached\n');
+  for (const [name, caps] of Object.entries(o.capabilities)) writeFileSync(join(dir, `caps-${name}.json`), JSON.stringify(caps));
+  const log = join(bin, 'calls.log');
+  sh('xcrun', `echo "xcrun $*" >> "${log}"\ncase "$*" in\n  "simctl list -j") cat "${dir}/simctl.json" ;;\n  "simctl list devices booted -j") cat "${dir}/booted.json" ;;\n  "xctrace list devices") cat "${dir}/xctrace.txt" ;;\n  *) echo "stand-in xcrun: unexpected $*" >&2; exit 2 ;;\nesac\n`);
+  sh('plutil', `name=$(basename "$(dirname "$(dirname "$(dirname "$5")")")" .simdevicetype)\ncat "${dir}/caps-$name.json"\n`);
+  sh('adb', `echo "adb $*" >> "${log}"\nif [ "$1" = devices ]; then cat "${dir}/adb.txt"; exit 0; fi\nexit 1\n`);
+  sh('emulator', `echo "emulator $*" >> "${log}"\n[ "$1" = "-list-avds" ] && cat "${dir}/avds.txt"\n`);
+  sh('lsof', 'exit 1\n');
+  return { bin, log, env: { PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin`, ANDROID_HOME: join(bin, 'no-sdk'), ANDROID_SDK_ROOT: join(bin, 'no-sdk') } };
 }
