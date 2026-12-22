@@ -5,9 +5,12 @@ alias `machine`). It keeps exclusive leases of simulators, emulators, devices an
 
 ## Layout
 
-- `src/cli.ts` — argument parsing, JSON output, exit codes. `src/registry.ts` — leases (all-or-none `take`, `give`,
-  `list`, checkout pruning). `src/pools.ts` — pool slots and `run`, disk thresholds. `src/inventory.ts` — the YAML
-  inventory and its validation. `src/devices.ts` — reads booted simulators (`simctl`, `adb`) and listening ports (`lsof`).
+- `src/cli.ts` — argument parsing, JSON output, exit codes. `src/errors.ts` — error codes and their exit codes (one per
+  cause). `src/registry.ts` — schema migration, leases (all-or-none `take`, `take --wait`, `give`, `list`, `adopt`) and the
+  sweep of dead owners. `src/owner.ts` — default owner (git worktree root, else process pid plus start time).
+  `src/doctor.ts` — `doctor`. `src/env.ts` — `env`. `src/pools.ts` — pool slots and `run`, disk thresholds.
+  `src/inventory.ts` — the YAML inventory and its validation. `src/devices.ts` — probes of booted simulators (`simctl`,
+  `adb`) and listening ports (`lsof`); a probe that cannot answer is an error.
 - `test/` — `node:test` files run directly from the sources; `scripts/` — release notes and the Homebrew formula bump;
   `packaging/dibs.rb` — the formula seed the release workflow copies into the tap.
 - `.github/workflows` — `ci.yml` (tests, typecheck, build, packed install) and `release.yml` (a `v*` tag publishes a
@@ -20,6 +23,8 @@ Gate: `npm test`, `npm run typecheck`, `npm run build`.
 - Tests never touch real devices. Never call `xcrun simctl boot`, `shutdown`, `erase` or `adb` against the real machine
   from a test. Inject `booted` and `listening` sets through `Deps`, or use `type: physical` inventory entries, which
   skip the simulator check.
+- A CLI test whose answer depends on what a probe sees puts stand-in `xcrun`, `adb` and `lsof` scripts first on `PATH`
+  (`stubTools` in `test/helpers.ts`), so no probe reads the real machine.
 - Tests and manual runs use a scratch home (`DIBS_HOME` or `MACHINE_HOME` under a temp folder), never `~/.machine`.
 - Behaviour is a contract that other projects call: exit codes, JSON shapes, `MACHINE_HOME` and `MACHINE_POOLS_HELD`
   stay as they are unless a change says otherwise in `CHANGELOG.md`.

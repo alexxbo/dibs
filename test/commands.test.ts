@@ -1,0 +1,106 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { MachineError } from '../src/errors.ts';
+import { takeWaiting, type Lease } from '../src/registry.ts';
+import { cli, cliHome, errorJson, expectExit, INVENTORY_YAML, json, stubTools } from './helpers.ts';
+
+const lease = { resource: 'x' } as Lease;
+const busy = () => new MachineError('busy', 'busy');
+
+// Source: "take --wait <seconds> that retries without a queue".
+test('takeWaiting retries only busy, until the time is up, and returns on the first success', async () => {
+  let t = 0;
+  const sleeps: number[] = [];
+  const sleep = async (ms: number) => void (sleeps.push(ms), (t += ms));
+  let n = 0;
+  const got = await takeWaiting(() => (++n < 3 ? (() => { throw busy(); })() : [lease]), 10, sleep, () => t);
+  assert.deepEqual([got.length, n, sleeps], [1, 3, [1000, 1000]]);
+
+  await assert.rejects(takeWaiting(() => { throw busy(); }, 2, sleep, () => t), (e: MachineError) => e.code === 'busy');
+  assert.equal(t, 2000 + 2000, 'gave up at the deadline');
+
+  let probes = 0;
+  await assert.rejects(takeWaiting(() => { probes++; throw new MachineError('probe-failed', 'x'); }, 10, sleep, () => t), (e: MachineError) => e.code === 'probe-failed');
+  assert.equal(probes, 1);
+  assert.equal(await takeWaiting(() => [lease], 0, sleep, () => t).then((l) => l.length), 1, 'no wait asked, one try');
+});
+
+test('CLI: take --wait gets the device once its holder gives it back, and gives up with busy and the holder otherwise', async () => {
+  const home = cliHome();
+  const { env } = stubTools({});
+  expectExit(await cli(home, ['take', 'phone', '--run', '1'], { env }), 0);
+
+  const quick = await cli(home, ['take', 'phone', '--run', '2', '--wait', '1'], { env });
+  expectExit(quick, 2);
+  assert.equal(errorJson(quick).detail[0].owner_id, '1');
+
+  const waiting = cli(home, ['take', 'phone', '--run', '2', '--wait', '10'], { env });
+  await new Promise((r) => setTimeout(r, 800));
+  expectExit(await cli(home, ['give', '--run', '1'], { env }), 0);
+  const got = await waiting;
+  expectExit(got, 0);
+  assert.equal(json(got).leases[0].owner_id, '2');
+});
+
+test('CLI: two waiters for one released device: one wins, the other is still busy, no queue order is promised', async () => {
+  const home = cliHome();
+  const { env } = stubTools({});
+  expectExit(await cli(home, ['take', 'phone', '--run', '1'], { env }), 0);
+  const a = cli(home, ['take', 'phone', '--run', 'a', '--wait', '3'], { env });
+  const b = cli(home, ['take', 'phone', '--run', 'b', '--wait', '3'], { env });
+  await new Promise((r) => setTimeout(r, 800));
+  expectExit(await cli(home, ['give', '--run', '1'], { env }), 0);
+  const codes = (await Promise.all([a, b])).map((r) => r.code).sort();
+  assert.deepEqual(codes, [0, 2]);
+});
+
+// Source: "Add env [--format json|sh] printing one owner's devices and ports".
+test('CLI: env prints the devices and ports of one owner as JSON and as shell exports', async () => {
+  const yaml = INVENTORY_YAML + '  - {id: my-phone, platform: android, type: physical, serial: R5CT12}\n';
+  const home = cliHome(yaml);
+  const { env } = stubTools({});
+  expectExit(await cli(home, ['take', 'phone', 'my-phone', 'port', 'port+4000', '--run', '1'], { env }), 0);
+  expectExit(await cli(home, ['take', 'port', '--run', '2'], { env }), 0);
+
+  const j = json(await cli(home, ['env', '--run', '1'], { env }));
+  assert.deepEqual(j.owner, { type: 'run', id: '1' });
+  assert.deepEqual(j.devices, [
+    { id: 'my-phone', platform: 'android', type: 'physical', serial: 'R5CT12' },
+    { id: 'phone', platform: 'ios', type: 'physical', udid: 'PHONE-UDID' },
+  ]);
+  assert.deepEqual(j.ports, [{ port: 19000, derived_from: null }, { port: 23000, derived_from: 19000 }]);
+
+  const sh = await cli(home, ['env', '--run', '1', '--format', 'sh'], { env });
+  expectExit(sh, 0);
+  const seen = execFileSync('sh', ['-c', 'eval "$1"; echo "$DIBS_PORT $DIBS_PORT_PLUS_4000 $DIBS_PORTS $DIBS_DEVICE_MY_PHONE $DIBS_DEVICE_PHONE $DIBS_OWNER"', 'sh', sh.stdout], { encoding: 'utf8' });
+  assert.equal(seen.trim(), '19000 23000 19000 23000 R5CT12 PHONE-UDID run:1');
+
+  assert.deepEqual(json(await cli(home, ['env', '--run', '9'], { env })).devices, []);
+  expectExit(await cli(home, ['env', '--run', '1', '--format', 'xml'], { env }), 1);
+});
+
+// Source: "adopt <device> for a device booted without a lease".
+test('CLI: adopt leases a device that runs without a lease, once, for its caller only', async () => {
+  const home = cliHome();
+  const { env } = stubTools({ iosBooted: ['SIM-UDID'] });
+  expectExit(await cli(home, ['take', 'sim', '--run', '1'], { env }), 6);
+  const a = await cli(home, ['adopt', 'sim', '--run', '1'], { env });
+  expectExit(a, 0);
+  assert.deepEqual([json(a).leases[0].owner_id, json(a).leases[0].note], ['1', 'adopted']);
+  expectExit(await cli(home, ['adopt', 'sim', '--run', '1'], { env }), 0);
+  expectExit(await cli(home, ['adopt', 'sim', '--run', '2'], { env }), 2);
+  expectExit(await cli(home, ['take', 'sim', '--run', '1'], { env }), 0);
+  expectExit(await cli(home, ['adopt', 'phone', '--run', '1'], { env }), 12);
+  expectExit(await cli(home, ['adopt', 'ghost', '--run', '1'], { env }), 3);
+});
+
+test('CLI: doctor names a device booted without a lease and, when a probe fails, says so instead of staying silent', async () => {
+  const home = cliHome();
+  const booted = await cli(home, ['doctor'], { env: stubTools({ iosBooted: ['SIM-UDID'] }).env });
+  expectExit(booted, 10);
+  assert.deepEqual(json(booted).findings.map((f: { kind: string; resource: string }) => [f.kind, f.resource]), [['booted-without-lease', 'sim']]);
+  const noTools = await cli(home, ['doctor'], { env: { PATH: stubTools({ adb: false, xcrun: false }).bin } });
+  expectExit(noTools, 10);
+  assert.ok(json(noTools).findings.some((f: { kind: string }) => f.kind === 'probe-failed'));
+});

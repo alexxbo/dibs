@@ -18,10 +18,10 @@ back. Nobody else gets it meanwhile, and nobody waits in a hidden queue.
 
 - **Exclusive leases in one SQLite file.** One registry (`leases.db`), no daemon, no background process.
 - **All or none.** `dibs take a b port` takes every resource or none of them.
-- **No waiting.** A busy resource fails at once with the holder named, so an agent can pick another device.
-- **Refuses a device someone booted without a lease.** A simulator or emulator that runs without a lease is not handed out.
-- **Free ports.** `port` returns the first port of your range that no lease and no listening process holds.
-- **Owners that clean up after themselves.** A lease of a worktree ends when its folder is gone.
+- **No waiting by default.** A busy resource fails at once with the holder named, so an agent can pick another device. `--wait <sec>` retries the same take for you, with no queue.
+- **Refuses a device someone booted without a lease.** A simulator or emulator that runs without a lease is not handed out; `dibs adopt` leases it. If `simctl`, `adb` or `lsof` is missing or does not answer, the take fails with its own error instead of guessing that nothing runs.
+- **Free ports.** `port` returns the first port of your range that no lease and no listening process holds, and the same port again to the same owner. `port+4000` adds the port 4000 above it (Maestro next to Metro).
+- **Owners that clean up after themselves.** No timeouts: a lease lives as long as its owner. A worktree's lease ends when its folder is gone, a process's when the process exits.
 - **Pools.** `dibs run --pool native-build -- <command>` limits heavy commands to a number of slots and waits for one.
 - **JSON out.** Every command prints JSON, with a stable exit code per failure.
 
@@ -59,21 +59,42 @@ mkdir -p ~/.machine
 ## Use
 
 ```sh
+dibs take ios-sim port                    # inside a git worktree: leased to that worktree
+dibs take ios-sim port port+4000          # Metro port and the Maestro port 4000 above it
+dibs take ios-sim --wait 120              # retry for two minutes while it is busy
 dibs take ios-sim port --run 123456       # a CI run takes a simulator and a free port
 dibs give --run 123456                    # give back everything of the run
-dibs take 'pixel|pixel-2' --run 123456    # the first free of the two
-dibs take ios-sim --note "manual test"    # you, by hand
+dibs take 'pixel|pixel-2'                 # the first free of the two
+dibs take ios-sim --human --note "manual test"   # you, by hand
 dibs give --force ios-sim                 # you, after a lease of an unknown owner got stuck
+dibs adopt ios-sim                        # lease a simulator that someone booted without a lease
+eval "$(dibs env --format sh)"            # DIBS_DEVICE_<ID>, DIBS_PORT, DIBS_PORT_PLUS_4000 ...
+dibs env                                  # the same as JSON
+dibs doctor [--fix]                       # sweep dead owners, flag old leases and unleased devices
 dibs list                                 # leases and pool holders
 dibs devices                              # inventory devices, each with its lease or null
 dibs run --pool native-build --timeout 1200 -- xcodebuild ...   # waits for a slot, then runs
 dibs disk                                 # free GB against the inventory thresholds
 ```
 
-Owners: `--run <id>`, `--checkout <worktree path>` (the lease ends when the path is gone), or none, which means a
-human. Registry and inventory live in `$DIBS_HOME`, else `$MACHINE_HOME`, else `~/.machine`.
+### Owners and how long a lease lives
 
-Leases never wait. `dibs run` waits for a free pool slot up to `--timeout` seconds (default 1800) and exits with the
+| Owner | How it is chosen | The lease ends |
+| ----- | ---------------- | -------------- |
+| checkout | inside git, the real path of the worktree root (or `--checkout <path>`) | when the path is gone |
+| process | outside git, the process that called `dibs`, named by pid and start time | when that process exits; a reused pid does not count |
+| run | `--run <id>` | at `dibs give --run <id>`; `doctor` flags one older than 24 h |
+| human | only with `--human` | at `dibs give`; `doctor` flags one older than 24 h |
+
+Every `take`, `list` and `doctor` first drops the leases of dead owners, inside the same write transaction. There is
+no timeout and no queue. `doctor --fix` frees old run leases; it never frees a human lease.
+
+A process owner is the parent of `dibs`, which is usually a shell. A tool that runs each command in a fresh shell
+should use `--run <id>` or work inside a git worktree. Registry and inventory live in `$DIBS_HOME`, else
+`$MACHINE_HOME`, else `~/.machine`. A registry written by an earlier version is upgraded in place on first use and
+keeps its leases.
+
+Leases never wait unless you pass `--wait`. `dibs run` waits for a free pool slot up to `--timeout` seconds (default 1800) and exits with the
 command's own code. A nested `dibs run` of a pool the process tree already holds runs at once. A slot of a dead holder
 is freed.
 
@@ -84,9 +105,16 @@ is freed.
 | 0 | Done |
 | 1 | Usage error or other failure |
 | 2 | Busy: another owner holds a resource |
-| 3 | Not in the inventory, booted without a lease, or no free port |
+| 3 | Not in the inventory |
 | 4 | Not the owner of a lease |
 | 5 | Pool timeout |
+| 6 | Booted without a lease |
+| 7 | No free port |
+| 8 | A probe failed: `simctl`, `adb` or `lsof` is missing, did not answer in 10 s or gave unreadable output |
+| 9 | `give` of an id that holds no lease; nothing was released |
+| 10 | `doctor` has findings |
+| 11 | The registry stayed locked for 15 s |
+| 12 | `adopt` of a device that is not booted |
 
 `dibs run` otherwise exits with the command's code, or 128 plus the signal number when a signal ended it.
 
@@ -95,19 +123,22 @@ is freed.
 Success prints JSON on stdout:
 
 ```json
-{ "leases": [ { "resource": "ios-sim", "owner_type": "run", "owner_id": "123456", "note": null, "taken_at": "2026-01-01T10:00:00.000Z" } ] }
+{ "leases": [ { "resource": "ios-sim", "owner_type": "run", "owner_id": "123456", "note": null, "taken_at": "2026-01-01T10:00:00.000Z", "base_port": null } ] }
 ```
 
 - `take` and `give` print `{ "leases": [...] }` with the leases taken or given. A port lease has `resource` `port:<number>`.
 - `list` prints `{ "leases": [...], "pools": [ { "pool", "pid", "owner_type", "owner_id", "command", "started_at" } ] }`.
 - `devices` prints `{ "devices": [ { "id", "platform", "type", "udid"?, "avd"?, "serial"?, "lease": <lease or null> } ] }`.
+- `adopt` prints `{ "leases": [<lease>] }`.
+- `env` prints `{ "owner", "devices": [ { "id", "platform", "type", "udid"?, "avd"?, "serial"? } ], "ports": [ { "port", "derived_from" } ] }`; with `--format sh` it prints `export` lines.
+- `doctor` prints `{ "swept": [...], "fixed": [...], "findings": [ { "kind", "resource"?, "message" } ] }` and exits 10 while there are findings.
 - `disk` prints `{ "path", "free_gb", "dispatch_min_gb", "run_min_gb", "dispatch_ok", "run_ok" }`.
 
 A failure prints one JSON line on stderr: `{ "error": "busy", "message": "...", "detail": ... }`, where `error` is
-`busy`, `unknown-resource`, `booted-without-lease`, `no-free-port`, `not-owner`, `pool-timeout` or `error`, and
+`busy`, `unknown-resource`, `booted-without-lease`, `no-free-port`, `not-owner`, `pool-timeout`, `probe-failed`, `unknown-lease`, `registry-locked`, `not-booted` or `error`, and
 `detail` depends on the error: the holder leases (a list) for `busy` on named resources and for `not-owner`; `{ resource }` for
 `busy` on an `a|b` choice, `unknown-resource` on a resource name and `booted-without-lease`; `{ pool, holders }` for
-`pool-timeout` and `{ pool }` for an unknown pool; absent otherwise.
+`pool-timeout`, `{ tool, kind }` (kind `missing`, `timeout` or `failed`) for `probe-failed`, `{ resources }` for `unknown-lease` and `{ pool }` for an unknown pool; absent otherwise.
 
 ## Use with agents
 

@@ -1,37 +1,46 @@
 #!/usr/bin/env -S node --disable-warning=ExperimentalWarning
 import { parseArgs } from 'node:util';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { existsSync } from 'node:fs';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { loadInventory } from './inventory.ts';
 import { bootedSims, listeningPorts } from './devices.ts';
-import { MachineError, devices, give, list, openRegistry, prune, realDeps, take, type Owner } from './registry.ts';
+import { EXIT, MachineError } from './errors.ts';
+import { adopt, devices, give, list, openRegistry, prune, realDeps, take, takeWaiting } from './registry.ts';
+import { resolveOwner } from './owner.ts';
+import { doctor } from './doctor.ts';
+import { envSh, ownerEnv } from './env.ts';
 import { disk, runInPool, slots } from './pools.ts';
 
 const USAGE = `dibs — leases and pools of this machine
 
-  dibs take <resource|port>... [--run <id> | --checkout <path>] [--note <text>]
-  dibs give [<resource>...] [--run <id> | --checkout <path>] [--force]
-  dibs run --pool <name> [--timeout <sec>] [--run <id> | --checkout <path>] -- <command>...
+  dibs take <resource|port|port+N>... [owner] [--note <text>] [--wait <sec>]
+  dibs give [<resource>...] [owner] [--force]
+  dibs adopt <device> [owner]  lease a simulator or emulator that is booted without a lease
+  dibs env [owner] [--format json|sh]   the devices and ports one owner holds
+  dibs run --pool <name> [--timeout <sec>] [owner] -- <command>...
   dibs list
   dibs devices                 inventory devices, each with its lease or null
+  dibs doctor [--fix]          sweep dead owners; flag old run and human leases and devices booted without a lease
   dibs prune
   dibs disk [--path <dir>]
 
-No --run / --checkout means the owner is the human. Output is JSON on stdout.
-A resource a|b takes the first free of a and b; busy when none is.
-Leases never wait; pools wait up to --timeout (default 1800 s).
-Exit: 0 ok, 1 usage or error, 2 busy, 3 not in inventory / booted without lease / no free port,
-4 not owner, 5 pool timeout. \`run\` otherwise exits with the command's code.
+owner is --run <id>, --checkout <path> or --human. With none, the owner is the root of the git worktree you are in,
+and outside git the process that called dibs (pid plus start time). A human needs --human.
+Output is JSON on stdout. A resource a|b takes the first free of a and b; busy when none is. port+N is the port N above
+the port taken in the same call. Leases never wait unless you pass --wait; pools wait up to --timeout (default 1800 s).
+A lease of a dead process or a removed worktree is dropped on the next take, list or doctor.
+Exit: 0 ok, 1 usage or error, 2 busy, 3 not in inventory, 4 not owner, 5 pool timeout, 6 booted without a lease,
+7 no free port, 8 probe failed (simctl, adb or lsof missing, slow or broken), 9 give of an id that holds no lease,
+10 doctor has findings, 11 registry stayed locked, 12 adopt of a device that is not booted.
+\`run\` otherwise exits with the command's code.
 Home: $DIBS_HOME, else $MACHINE_HOME, else ~/.machine (leases.db, inventory.yaml).`;
 
-const EXIT: Record<MachineError['code'], number> = {
-  busy: 2,
-  'unknown-resource': 3,
-  'booted-without-lease': 3,
-  'no-free-port': 3,
-  'not-owner': 4,
-  'pool-timeout': 5,
+const num = (v: string, flag: string): number => {
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < 0) throw new Error(`${flag} must be seconds >= 0`);
+  return n;
 };
 
 async function main(argv: string[]): Promise<number> {
@@ -41,11 +50,15 @@ async function main(argv: string[]): Promise<number> {
     options: {
       run: { type: 'string' },
       checkout: { type: 'string' },
+      human: { type: 'boolean', default: false },
       note: { type: 'string' },
       pool: { type: 'string' },
       timeout: { type: 'string', default: '1800' },
+      wait: { type: 'string' },
+      format: { type: 'string', default: 'json' },
       path: { type: 'string' },
       force: { type: 'boolean', default: false },
+      fix: { type: 'boolean', default: false },
       help: { type: 'boolean', short: 'h', default: false },
     },
   });
@@ -54,16 +67,13 @@ async function main(argv: string[]): Promise<number> {
     console.log(USAGE);
     return values.help ? 0 : 1;
   }
-  if (values.run && values.checkout) throw new Error('use one of --run or --checkout');
-  const owner: Owner = values.run
-    ? { type: 'run', id: values.run }
-    : values.checkout
-      ? { type: 'checkout', id: resolve(values.checkout) }
-      : { type: 'human', id: 'human' };
+  // Resolved on demand: reading commands must not fail for lack of an owner.
+  const owner = () => resolveOwner(values, process.cwd());
 
   const home = process.env.DIBS_HOME ?? process.env.MACHINE_HOME ?? join(homedir(), '.machine');
   const inventory = () => loadInventory(join(home, 'inventory.yaml'));
   const out = (v: unknown) => console.log(JSON.stringify(v, null, 2));
+  const deps = realDeps(bootedSims, listeningPorts);
 
   if (cmd === 'disk') {
     out(disk(inventory(), values.path ?? homedir()));
@@ -73,26 +83,48 @@ async function main(argv: string[]): Promise<number> {
   const db = openRegistry(home);
   try {
     switch (cmd) {
-      case 'take':
-        out({ leases: take(db, inventory(), owner, rest, values.note ?? null, realDeps(bootedSims, listeningPorts)) });
+      case 'take': {
+        const inv = inventory();
+        const o = owner();
+        const attempt = () => take(db, inv, o, rest, values.note ?? null, deps);
+        const wait = values.wait === undefined ? 0 : num(values.wait, '--wait');
+        out({ leases: await takeWaiting(attempt, wait, (ms) => sleep(ms).then(() => undefined)) });
         return 0;
-      case 'give':
-        out({ leases: give(db, values.run || values.checkout || !values.force ? owner : null, rest, values.force) });
+      }
+      case 'give': {
+        const explicit = values.run || values.checkout || values.human;
+        out({ leases: give(db, values.force && !explicit ? null : owner(), rest, values.force) });
         return 0;
+      }
+      case 'adopt': {
+        if (rest.length !== 1) throw new Error('adopt needs one device');
+        out({ leases: [adopt(db, inventory(), owner(), rest[0]!, deps)] });
+        return 0;
+      }
+      case 'env': {
+        if (values.format !== 'json' && values.format !== 'sh') throw new Error('--format must be json or sh');
+        const e = ownerEnv(db, inventory(), owner());
+        if (values.format === 'sh') console.log(envSh(e));
+        else out(e);
+        return 0;
+      }
       case 'run': {
         if (!values.pool) throw new Error('run needs --pool <name>');
-        const timeout = Number(values.timeout);
-        if (!Number.isFinite(timeout) || timeout < 0) throw new Error('--timeout must be seconds >= 0');
-        return await runInPool(db, inventory(), values.pool, owner, rest, timeout);
+        return await runInPool(db, inventory(), values.pool, owner(), rest, num(values.timeout, '--timeout'));
       }
       case 'list':
-        out({ leases: list(db, existsSync), pools: slots(db) });
+        out({ leases: list(db, deps), pools: slots(db) });
         return 0;
       case 'devices':
-        out({ devices: devices(db, inventory(), existsSync) });
+        out({ devices: devices(db, inventory(), deps) });
         return 0;
+      case 'doctor': {
+        const report = doctor(db, inventory(), deps, values.fix);
+        out(report);
+        return report.findings.length ? EXIT['doctor-findings'] : 0;
+      }
       case 'prune':
-        out({ leases: prune(db, existsSync) });
+        out({ leases: prune(db, deps) });
         return 0;
       default:
         console.error(USAGE);
