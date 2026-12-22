@@ -1,0 +1,113 @@
+import type { DatabaseSync } from 'node:sqlite';
+import { spawn } from 'node:child_process';
+import { statfsSync } from 'node:fs';
+import { constants } from 'node:os';
+import { setTimeout as sleep } from 'node:timers/promises';
+import type { Inventory } from './inventory.ts';
+import { MachineError, tx, type Owner } from './registry.ts';
+
+// Pools this process tree already holds. A nested `dibs run` of the same pool runs at once,
+// otherwise a pool of 1 waits for itself forever (idea from mokevnin/heavy).
+// shortcut: every descendant inherits it, so parallel nested runs in one tree (or a hand-set env) skip the pool; track holders per tree if a script ever fans out.
+export const HELD_ENV = 'MACHINE_POOLS_HELD';
+
+export type Slot = { pool: string; pid: number; owner_type: string; owner_id: string; command: string; started_at: string };
+
+const alive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'EPERM';
+  }
+};
+
+// shortcut: a holder is identified by pid only; pid reuse after a crash could keep a slot busy until that pid dies,
+// or fail the INSERT (exit 1) if the reused pid is the new dibs process itself. Add a start-time check if it ever happens.
+function pruneDead(db: DatabaseSync, isAlive: (pid: number) => boolean): void {
+  const del = db.prepare('DELETE FROM pool_slots WHERE pool = ? AND pid = ?');
+  for (const s of db.prepare('SELECT pool, pid FROM pool_slots').all() as { pool: string; pid: number }[]) {
+    if (!isAlive(s.pid)) del.run(s.pool, s.pid);
+  }
+}
+
+export function slots(db: DatabaseSync, isAlive = alive): Slot[] {
+  return tx(db, () => {
+    pruneDead(db, isAlive);
+    return db.prepare('SELECT * FROM pool_slots ORDER BY pool, started_at').all() as Slot[];
+  });
+}
+
+// One try: true if a slot was taken for pid.
+export function tryAcquire(db: DatabaseSync, inv: Inventory, pool: string, owner: Owner, pid: number, command: string, isAlive = alive): boolean {
+  const size = inv.pools[pool];
+  if (!size) throw new MachineError('unknown-resource', `pool "${pool}" is not in the inventory`, { pool });
+  return tx(db, () => {
+    pruneDead(db, isAlive);
+    const used = (db.prepare('SELECT count(*) AS n FROM pool_slots WHERE pool = ?').get(pool) as { n: number }).n;
+    if (used >= size) return false;
+    db.prepare('INSERT INTO pool_slots (pool, pid, owner_type, owner_id, command, started_at) VALUES (?, ?, ?, ?, ?, ?)').run(
+      pool, pid, owner.type, owner.id, command, new Date().toISOString(),
+    );
+    return true;
+  });
+}
+
+export function release(db: DatabaseSync, pool: string, pid: number): void {
+  tx(db, () => db.prepare('DELETE FROM pool_slots WHERE pool = ? AND pid = ?').run(pool, pid));
+}
+
+// Waits for a slot within timeout (pools wait, leases do not), runs cmd, frees the slot, returns cmd's exit code.
+export async function runInPool(
+  db: DatabaseSync, inv: Inventory, pool: string, owner: Owner, cmd: string[], timeoutSec: number,
+): Promise<number> {
+  if (cmd.length === 0) throw new Error('run needs a command after --');
+  const held = (process.env[HELD_ENV] ?? '').split(',').filter(Boolean);
+  const nested = held.includes(pool);
+  // The slot belongs to dibs while it waits, then to the child: if dibs is killed, the slot stays busy until the command really ends.
+  let holder = process.pid;
+  if (!nested) {
+    const deadline = Date.now() + timeoutSec * 1000;
+    const started = Date.now();
+    // shortcut: waiters poll, no FIFO, so a waiter can starve under steady load; add a queue table if waits ever look unfair.
+    while (!tryAcquire(db, inv, pool, owner, process.pid, cmd.join(' '))) {
+      if (Date.now() >= deadline) {
+        throw new MachineError('pool-timeout', `pool ${pool}: no free slot within ${timeoutSec}s`, { pool, holders: slots(db).filter((s) => s.pool === pool) });
+      }
+      await sleep(250);
+    }
+    const waited = Date.now() - started;
+    if (waited > 1000) console.error(JSON.stringify({ pool, waited_ms: waited }));
+  }
+  try {
+    return await new Promise<number>((resolve, reject) => {
+      const child = spawn(cmd[0]!, cmd.slice(1), {
+        stdio: 'inherit',
+        env: { ...process.env, [HELD_ENV]: nested ? held.join(',') : [...held, pool].join(',') },
+      });
+      if (!nested && child.pid) {
+        tx(db, () => db.prepare('UPDATE pool_slots SET pid = ? WHERE pool = ? AND pid = ?').run(child.pid!, pool, holder));
+        holder = child.pid;
+      }
+      const sigs = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
+      const forward = (sig: NodeJS.Signals) => child.kill(sig);
+      for (const s of sigs) process.on(s, forward);
+      child.on('error', reject);
+      child.on('exit', (code, signal) => {
+        for (const s of sigs) process.off(s, forward);
+        resolve(code ?? (signal ? 128 + constants.signals[signal] : 1));
+      });
+    });
+  } finally {
+    if (!nested) release(db, pool, holder);
+  }
+}
+
+export type DiskState = { path: string; free_gb: number; dispatch_min_gb: number; run_min_gb: number; dispatch_ok: boolean; run_ok: boolean };
+
+// Thresholds from the inventory: a scheduler should not dispatch below dispatch_min, a run stops below run_min.
+export function disk(inv: Inventory, path: string): DiskState {
+  const s = statfsSync(path);
+  const free_gb = Math.round(((s.bavail * s.bsize) / 1e9) * 10) / 10;
+  return { path, free_gb, ...inv.disk, dispatch_ok: free_gb >= inv.disk.dispatch_min_gb, run_ok: free_gb >= inv.disk.run_min_gb };
+}

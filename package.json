@@ -1,0 +1,28 @@
+{
+  "name": "dibs-cli",
+  "version": "0.1.0",
+  "description": "Exclusive leases of simulators, emulators, devices and ports on one Mac, so agents and people stop fighting over them",
+  "license": "MIT",
+  "type": "module",
+  "bin": { "dibs": "dist/cli.js", "machine": "dist/cli.js" },
+  "files": ["dist", "inventory.example.yaml", "CHANGELOG.md"],
+  "engines": { "node": ">=24" },
+  "os": ["darwin"],
+  "repository": { "type": "git", "url": "git+https://github.com/alexxbo/dibs.git" },
+  "bugs": { "url": "https://github.com/alexxbo/dibs/issues" },
+  "homepage": "https://github.com/alexxbo/dibs#readme",
+  "keywords": ["simulator", "emulator", "ios", "android", "lease", "agents", "cli"],
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json && chmod +x dist/cli.js",
+    "test": "node --disable-warning=ExperimentalWarning --test 'test/*.test.ts'",
+    "typecheck": "tsc",
+    "prepack": "npm run build"
+  },
+  "dependencies": {
+    "yaml": "^2.8.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0"
+  }
+}

@@ -1,0 +1,43 @@
+name: Bug report
+description: Something does not work as expected
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected and what you saw. Include the command, its exit code and the JSON error.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: dibs version
+      description: Run `npm ls -g dibs-cli` or `brew info dibs`.
+      placeholder: 0.1.0
+    validations:
+      required: true
+  - type: input
+    id: node
+    attributes:
+      label: Node.js version
+      placeholder: v24.14.1
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version and chip
+      placeholder: macOS 15.1, Apple silicon
+    validations:
+      required: true
+  - type: input
+    id: xcode
+    attributes:
+      label: Xcode version
+      description: Run `xcodebuild -version`. Leave empty if you do not use iOS Simulators.
+  - type: input
+    id: emulator
+    attributes:
+      label: Android emulator version
+      description: Run `emulator -version`. Leave empty if you do not use Android emulators.

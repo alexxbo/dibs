@@ -1,0 +1,20 @@
+# Copy to ~/.machine/inventory.yaml (or $DIBS_HOME/inventory.yaml). You keep this file.
+# Only resources listed here can be leased. Personal simulators stay out of it.
+ports:
+  from: 19000 # 8081 stays with you, outside the range
+  to: 19999
+devices:
+  - id: ios-sim
+    platform: ios
+    type: sim
+    udid: 00000000-0000-0000-0000-000000000000 # xcrun simctl list devices
+  - id: android-emu
+    platform: android
+    type: sim
+    avd: pixel_api_36 # emulator -list-avds
+pools: # how many heavy commands at once; `dibs run --pool <name> -- <cmd>`
+  native-build: 1
+  test: 2
+disk: # GB free: a scheduler should not dispatch below the first, a run stops below the second
+  dispatch_min_gb: 40
+  run_min_gb: 15
