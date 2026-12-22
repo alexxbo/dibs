@@ -89,12 +89,14 @@ test('processStart gives one string under any time zone', () => {
 
 test('a pid that exists but whose start time ps cannot print is an error, never "gone"', () => {
   const bin = scratch('dibs ps ');
-  writeFileSync(join(bin, 'ps'), '#!/bin/sh\nexit 1\n');
-  chmodSync(join(bin, 'ps'), 0o755);
   const before = process.env.PATH;
   process.env.PATH = bin;
   try {
-    assert.throws(() => processStart(process.pid), /cannot read the start time/);
+    for (const body of ['exit 1', 'exit 0']) { // a ps that fails, and one that sees nothing of the pid and prints nothing
+      writeFileSync(join(bin, 'ps'), `#!/bin/sh\n${body}\n`);
+      chmodSync(join(bin, 'ps'), 0o755);
+      assert.throws(() => processStart(process.pid), /cannot read the start time/, body);
+    }
     assert.equal(processStart(999_999_999), null);
   } finally {
     process.env.PATH = before;
