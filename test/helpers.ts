@@ -96,7 +96,9 @@ export function stubTools(o: { iosBooted?: string[]; androidBooted?: Record<stri
     );
     chmodSync(join(bin, 'adb'), 0o755);
   }
-  mkdirSync(bin, { recursive: true });
+  // No listening port on the stand-in machine: a real listener on 19000 must not change a test's answer.
+  writeFileSync(join(bin, 'lsof'), '#!/bin/sh\nexit 1\n');
+  chmodSync(join(bin, 'lsof'), 0o755);
   return { bin, env: { PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin` } };
 }
 

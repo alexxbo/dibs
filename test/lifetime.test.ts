@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { doctor } from '../src/doctor.ts';
@@ -68,7 +69,7 @@ test('CLI: a lease of a process that exits is gone on the next list', async () =
   const child = spawn(
     process.execPath,
     ['--input-type=module', '-e', `import { execFileSync } from 'node:child_process';
-      const out = execFileSync(process.execPath, ['--disable-warning=ExperimentalWarning', ${JSON.stringify(cliPath)}, 'take', 'port'], { env: process.env, cwd: process.env.TMPDIR });
+      const out = execFileSync(process.execPath, ['--disable-warning=ExperimentalWarning', ${JSON.stringify(cliPath)}, 'take', 'port'], { env: process.env, cwd: ${JSON.stringify(tmpdir())} });
       console.log(out.toString().replace(/\\s+/g, ' '));
       process.stdin.resume();`],
     { env: { ...process.env, DIBS_HOME: home, MACHINE_HOME: home }, stdio: ['pipe', 'pipe', 'inherit'] },

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, realpathSync, symlinkSync } from 'node:fs';
+import { chmodSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { gitRoot, processStart, resolveOwner } from '../src/owner.ts';
@@ -71,4 +71,32 @@ test('CLI: take in a git worktree leases to the checkout, in a plain folder to t
   const d = await cli(home, ['take', 'port', '--human'], { cwd: root });
   expectExit(d, 0);
   assert.equal(json(d).leases[0].owner_type, 'human');
+});
+
+// Source: the sweep must never call a live owner dead.
+test('processStart gives one string under any time zone', () => {
+  const before = process.env.TZ;
+  try {
+    process.env.TZ = 'UTC';
+    const utc = processStart(process.pid);
+    process.env.TZ = 'Pacific/Kiritimati';
+    assert.equal(processStart(process.pid), utc);
+  } finally {
+    if (before === undefined) delete process.env.TZ;
+    else process.env.TZ = before;
+  }
+});
+
+test('a pid that exists but whose start time ps cannot print is an error, never "gone"', () => {
+  const bin = scratch('dibs ps ');
+  writeFileSync(join(bin, 'ps'), '#!/bin/sh\nexit 1\n');
+  chmodSync(join(bin, 'ps'), 0o755);
+  const before = process.env.PATH;
+  process.env.PATH = bin;
+  try {
+    assert.throws(() => processStart(process.pid), /cannot read the start time/);
+    assert.equal(processStart(999_999_999), null);
+  } finally {
+    process.env.PATH = before;
+  }
 });

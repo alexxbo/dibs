@@ -4,9 +4,14 @@ import { MachineError } from './errors.ts';
 
 export type Platform = 'ios' | 'android';
 const TIMEOUT_MS = 10_000;
+// One call's probes share this budget, kept under the 15 s other callers wait for the registry lock (the probes run under it).
+export const PROBE_BUDGET_MS = 12_000;
+export const probeDeadline = (): number => Date.now() + PROBE_BUDGET_MS;
 
 // A probe that cannot answer is an error, never "nothing": handing out a device that is in fact booted breaks someone's run.
-function run(tool: string, cmd: string, args: string[], okStatuses: number[] = [0], timeoutMs = TIMEOUT_MS): string {
+function run(tool: string, cmd: string, args: string[], okStatuses: number[] = [0], limitMs = TIMEOUT_MS, deadline = Infinity): string {
+  const timeoutMs = Math.min(limitMs, deadline - Date.now());
+  if (timeoutMs <= 0) throw new MachineError('probe-failed', `${tool} probe timeout: the probes of this call used up their ${PROBE_BUDGET_MS / 1000}s`, { tool, kind: 'timeout' });
   const r = spawnSync(cmd, args, { encoding: 'utf8', timeout: timeoutMs, stdio: ['ignore', 'pipe', 'pipe'] });
   const fail = (kind: 'missing' | 'timeout' | 'failed', why: string): never => {
     throw new MachineError('probe-failed', `${tool} probe ${kind}: ${why}`, { tool, kind });
@@ -23,8 +28,8 @@ function run(tool: string, cmd: string, args: string[], okStatuses: number[] = [
 // Not netstat: started by node it lists no TCP socket at all (2026-11-23).
 // shortcut: lsof without root sees only this user's processes; the person and the agents are one user on a typical Mac.
 // Upgrade to a bind probe when a runner runs as another user.
-export function listeningPorts(): Set<number> {
-  return parseListening(run('lsof', 'lsof', ['-nP', '-iTCP', '-sTCP:LISTEN', '-Fn'], [0, 1])); // exit 1 when none: empty
+export function listeningPorts(deadline?: number): Set<number> {
+  return parseListening(run('lsof', 'lsof', ['-nP', '-iTCP', '-sTCP:LISTEN', '-Fn'], [0, 1], TIMEOUT_MS, deadline)); // exit 1 when none: empty
 }
 
 // `lsof -Fn`: one `n<address>:<port>` line per socket.
@@ -36,12 +41,12 @@ export function parseListening(lsof: string): Set<number> {
 
 // Ids of simulators and emulators that are running now (ios udid, android avd name), for the platforms asked only:
 // a Mac without the Android tools can still lease iOS devices.
-export function bootedSims(platforms: Set<Platform>, timeoutMs = TIMEOUT_MS): Set<string> {
+export function bootedSims(platforms: Set<Platform>, deadline?: number, timeoutMs = TIMEOUT_MS): Set<string> {
   const booted = new Set<string>();
   if (platforms.has('ios')) {
     let parsed: { devices?: Record<string, { udid: string; state: string }[]> };
     try {
-      parsed = JSON.parse(run('simctl', 'xcrun', ['simctl', 'list', 'devices', 'booted', '-j'], [0], timeoutMs));
+      parsed = JSON.parse(run('simctl', 'xcrun', ['simctl', 'list', 'devices', 'booted', '-j'], [0], timeoutMs, deadline));
     } catch (e) {
       if (e instanceof MachineError) throw e;
       throw new MachineError('probe-failed', 'simctl probe failed: unreadable JSON', { tool: 'simctl', kind: 'failed' });
@@ -49,10 +54,10 @@ export function bootedSims(platforms: Set<Platform>, timeoutMs = TIMEOUT_MS): Se
     for (const list of Object.values(parsed.devices ?? {})) for (const d of list) if (d.state === 'Booted') booted.add(d.udid);
   }
   if (platforms.has('android')) {
-    for (const line of run('adb', 'adb', ['devices'], [0], timeoutMs).split('\n')) {
+    for (const line of run('adb', 'adb', ['devices'], [0], timeoutMs, deadline).split('\n')) {
       const serial = line.split('\t')[0];
       if (!serial?.startsWith('emulator-')) continue;
-      const avd = run('adb', 'adb', ['-s', serial, 'emu', 'avd', 'name'], [0], timeoutMs).split('\n')[0]?.trim();
+      const avd = run('adb', 'adb', ['-s', serial, 'emu', 'avd', 'name'], [0], timeoutMs, deadline).split('\n')[0]?.trim();
       if (!avd) throw new MachineError('probe-failed', `adb probe failed: no AVD name for ${serial}`, { tool: 'adb', kind: 'failed' });
       booted.add(avd);
     }

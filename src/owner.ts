@@ -5,22 +5,36 @@ import { resolve } from 'node:path';
 export type OwnerType = 'process' | 'checkout' | 'run' | 'human';
 export type Owner = { type: OwnerType; id: string };
 
+const exists = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ESRCH') return false;
+    return true; // EPERM: it exists, owned by another user
+  }
+};
+
 // ps prints the start time to the second; with the pid it names one process for good, because a reused pid starts later.
-// null means "no such process". Any other failure throws: an owner that cannot be checked is never called dead.
+// null means "no such process", and only kill(pid, 0) saying ESRCH proves that: a ps that cannot see a pid (a sandboxed
+// caller) prints nothing too, and calling that owner dead would delete a live lease. Any other failure throws.
+// TZ=UTC because lstart is printed in the caller's time zone, and two callers must read one string.
 export function processStart(pid: number): string | null {
+  if (!exists(pid)) return null;
   try {
     const out = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
       timeout: 5_000,
-      env: { ...process.env, LC_ALL: 'C' },
+      env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' },
     }).trim();
-    return out.replace(/\s+/g, ' ') || null;
+    if (out) return out.replace(/\s+/g, ' ');
   } catch (e) {
-    const err = e as NodeJS.ErrnoException & { status?: number; stdout?: string };
-    if (err.status === 1 && !String(err.stdout ?? '').trim()) return null;
-    throw new Error(`cannot read the start time of process ${pid}: ${err.message}`);
+    if (!exists(pid)) return null; // it ended while ps ran
+    throw new Error(`cannot read the start time of process ${pid}: ${(e as Error).message}`);
   }
+  if (!exists(pid)) return null;
+  throw new Error(`cannot read the start time of process ${pid}: ps printed nothing`);
 }
 
 export const processOwnerId = (pid: number, start: string): string => `${pid}:${start}`;

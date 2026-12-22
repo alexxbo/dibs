@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Device, Inventory } from './inventory.ts';
-import { simKey, type Platform } from './devices.ts';
+import { probeDeadline, simKey, type Platform } from './devices.ts';
 import { MachineError } from './errors.ts';
 import { parseProcessOwner, processStart, type Owner, type OwnerType } from './owner.ts';
 
@@ -118,8 +118,8 @@ export function tx<T>(db: DatabaseSync, fn: () => T): T {
 }
 
 export type Deps = {
-  booted: (platforms: Set<Platform>) => Set<string>;
-  listening: () => Set<number>;
+  booted: (platforms: Set<Platform>, deadline?: number) => Set<string>;
+  listening: (deadline?: number) => Set<number>;
   pathExists: (p: string) => boolean;
   processStart: (pid: number) => string | null;
   now: () => string;
@@ -187,10 +187,15 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
 
   return tx(db, () => {
     sweep(db, deps);
-    const booted = platforms.size ? deps.booted(platforms) : new Set<string>();
-    const portsWanted = bare > 0;
-    const listening = portsWanted ? deps.listening() : new Set<number>();
     const get = db.prepare('SELECT * FROM leases WHERE resource = ?');
+    // A named device someone else holds is busy whatever the probes say: answer before running them, so a busy take
+    // (and each retry of take --wait) does not hold the write lock for simctl, adb and lsof.
+    const early = single.map((n) => get.get(n) as Lease | undefined).filter((l): l is Lease => !!l && !same(l, owner));
+    if (early.length) throw new MachineError('busy', `busy: ${early.map(holder).join(', ')}`, early);
+    const deadline = probeDeadline();
+    const booted = platforms.size ? deps.booted(platforms, deadline) : new Set<string>();
+    const portsWanted = bare > 0;
+    const listening = portsWanted ? deps.listening(deadline) : new Set<number>();
     const state = (n: string) => {
       const l = get.get(n) as Lease | undefined;
       if (l) return same(l, owner) ? 'mine' : 'held';
@@ -333,7 +338,7 @@ export function adopt(db: DatabaseSync, inv: Inventory, owner: Owner, id: string
     const l = db.prepare('SELECT * FROM leases WHERE resource = ?').get(id) as Lease | undefined;
     if (l && same(l, owner)) return l;
     if (l) throw new MachineError('busy', `busy: ${holder(l)}`, [l]);
-    if (!deps.booted(new Set([d.platform])).has(key)) throw new MachineError('not-booted', `${id} is not booted: take it instead`, { resource: id });
+    if (!deps.booted(new Set([d.platform]), probeDeadline()).has(key)) throw new MachineError('not-booted', `${id} is not booted: take it instead`, { resource: id });
     const now = deps.now();
     db.prepare('INSERT INTO leases (resource, owner_type, owner_id, note, taken_at, base_port) VALUES (?, ?, ?, ?, ?, NULL)').run(id, owner.type, owner.id, 'adopted', now);
     return { resource: id, owner_type: owner.type, owner_id: owner.id, note: 'adopted', taken_at: now, base_port: null };

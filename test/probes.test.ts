@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import { chmodSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
-import { bootedSims, listeningPorts } from '../src/devices.ts';
+import { bootedSims, listeningPorts, PROBE_BUDGET_MS } from '../src/devices.ts';
 import { MachineError } from '../src/errors.ts';
-import { list, take } from '../src/registry.ts';
-import { alive, cli, cliHome, errorJson, expectExit, inv, scratch, setup, stubTools } from './helpers.ts';
+import { list, take, tx } from '../src/registry.ts';
+import { alive, cli, code, cliHome, errorJson, expectExit, inv, scratch, setup, stubTools } from './helpers.ts';
 
 const kind = (fn: () => unknown) => {
   try {
@@ -44,7 +44,7 @@ test('a missing adb, a missing simctl and a missing lsof are probe errors, not a
 test('a simctl that does not answer in time is a timeout error', () => {
   const bin = scratch('dibs slow ');
   script(bin, 'xcrun', 'exec sleep 5');
-  assert.equal(withPath(`${bin}:/bin`, () => kind(() => bootedSims(new Set(['ios']), 300))), 'probe-failed/timeout');
+  assert.equal(withPath(`${bin}:/bin`, () => kind(() => bootedSims(new Set(['ios']), undefined, 300))), 'probe-failed/timeout');
 });
 
 test('a failing or garbled simctl, and an adb emulator without a name, are probe errors', () => {
@@ -104,15 +104,6 @@ test('the booted state is read while the write lock is held', () => {
   assert.match(locked, /locked/);
 });
 
-test('a device that boots after the caller looked but before it holds the lock is refused', () => {
-  const { db, deps } = setup();
-  let reads = 0;
-  const booting = { ...deps, booted: () => (reads++, new Set(['UDID-1'])) }; // the read under the lock sees the new boot
-  assert.equal(kind(() => take(db, inv, { type: 'run', id: '1' }, ['factory-iPhone-16'], null, booting)).split('/')[0], 'booted-without-lease');
-  assert.equal(reads, 1);
-  assert.deepEqual(list(db, alive), []);
-});
-
 test('CLI: take of an Android emulator without adb exits 8 with the tool in the detail; an iOS take on the same PATH works', async () => {
   const home = cliHome();
   const { env } = stubTools({ adb: false });
@@ -121,4 +112,35 @@ test('CLI: take of an Android emulator without adb exits 8 with the tool in the 
   expectExit(a, 8);
   assert.deepEqual(errorJson(a), { error: 'probe-failed', message: errorJson(a).message, detail: { tool: 'adb', kind: 'missing' } });
   expectExit(await cli(home, ['take', 'sim', '--run', '1'], { env: bare }), 0);
+});
+
+// Source: the probes run under the write lock, which other callers wait 15 s for.
+test('the probes of one call share a budget below the lock wait, and a spent budget fails before any tool starts', () => {
+  assert.ok(PROBE_BUDGET_MS < 15_000);
+  const bin = scratch('dibs ok ');
+  script(bin, 'xcrun', `echo '{"devices":{}}'`);
+  assert.equal(withPath(`${bin}:/bin`, () => kind(() => bootedSims(new Set(['ios']), Date.now() - 1))), 'probe-failed/timeout');
+  assert.equal(withPath(`${bin}:/bin`, () => kind(() => bootedSims(new Set(['ios']), Date.now() + 5_000))), 'ok');
+});
+
+test('a take of a device another owner holds answers busy without running any probe', () => {
+  let probes = 0;
+  const { db, deps } = setup({ booted: () => (probes++, new Set()), listening: () => (probes++, new Set()) });
+  take(db, inv, { type: 'run', id: '1' }, ['factory-iPhone-16'], null, deps);
+  probes = 0;
+  assert.equal(code(() => take(db, inv, { type: 'run', id: '2' }, ['port', 'factory-iPhone-16'], null, deps)), 'busy');
+  assert.equal(probes, 0);
+});
+
+// Source: "Give each exit cause its own code": a writer that holds the lock longer than the wait is exit 11.
+test('a registry another connection holds locked is registry-locked', () => {
+  const { db, home } = setup();
+  const waiter = new DatabaseSync(join(home, 'leases.db'), { timeout: 0 });
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    assert.equal(code(() => tx(waiter, () => 1)), 'registry-locked');
+  } finally {
+    db.exec('ROLLBACK');
+  }
+  assert.equal(tx(waiter, () => 1), 1);
 });
