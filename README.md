@@ -214,8 +214,9 @@ emulator -avd <avd-name>            # an AVD you named
 ```
 
 The fallback contract: the selector names stay the same, so a note such as `ios:iphone` or `android:phone` in a project
-still says what kind of device it wants, and the device is the one the developer names. Exit 2 means busy with `dibs`,
-and a script that has no `dibs` keeps that meaning: it exits 2 when the named device is already booted by someone else.
+still says what kind of device it wants, and the device is the one the developer names. Exit 2 means busy, and it
+comes from `dibs take`; the script below passes it on with `|| exit $?`. Without `dibs` nothing can tell who booted a
+simulator, so the script uses the device it was given.
 A project script that works with and without the tool:
 
 ```sh

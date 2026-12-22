@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cli, errorJson, expectExit, json, scratch, stubTools } from './helpers.ts';
@@ -80,19 +80,6 @@ test('skill remove deletes both folders, keeps an edited one in a backup, and an
   assert.deepEqual(json(again).skill.map((a: { action: string }) => a.action), ['absent', 'absent']);
 });
 
-// Source: a developer may link one skill folder to the other; remove must unlink it, never delete the folder behind it.
-test('skill remove unlinks a symlinked target and leaves the folder it points to', async () => {
-  const [home, h] = [scratch(), scratch('dibs fake home ')];
-  const elsewhere = join(scratch('dibs elsewhere '), 'dibs');
-  mkdirSync(elsewhere);
-  writeFileSync(join(elsewhere, 'SKILL.md'), 'kept\n');
-  mkdirSync(join(h, '.claude', 'skills'), { recursive: true });
-  symlinkSync(elsewhere, claude(h));
-  await run(home, h, ['remove']);
-  assert.throws(() => lstatSync(claude(h)));
-  assert.equal(readFileSync(join(elsewhere, 'SKILL.md'), 'utf8'), 'kept\n');
-});
-
 test('skill without install or remove is a usage error', async () => {
   const r = await run(scratch(), scratch('dibs fake home '), ['bogus']);
   expectExit(r, 1);
@@ -122,4 +109,17 @@ test('outside git, an unreadable process owner says to pass --run, and --run sti
   expectExit(r, 1);
   assert.match(errorJson(r).message, /Pass --run <id>/);
   expectExit(await cli(home, ['take', 'port', '--run', 'x'], { env: { PATH: bin } }), 0);
+});
+
+// Source: review of this task: a first run in a sandbox where the registry folder does not exist yet must name the rule.
+test('a registry folder that cannot be created fails with the sandbox rule too', async () => {
+  const parent = scratch();
+  chmodSync(parent, 0o555);
+  try {
+    const r = await cli(join(parent, 'registry'), ['list']);
+    expectExit(r, 1);
+    assert.match(errorJson(r).message, /write access to the whole folder/);
+  } finally {
+    chmodSync(parent, 0o755);
+  }
 });

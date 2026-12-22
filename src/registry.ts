@@ -89,9 +89,9 @@ function migrate(db: DatabaseSync): void {
 }
 
 export function openRegistry(home: string): DatabaseSync {
-  mkdirSync(home, { recursive: true });
   let db: DatabaseSync | undefined;
   try {
+    mkdirSync(home, { recursive: true });
     db = new DatabaseSync(join(home, 'leases.db'), { timeout: 15_000 });
     enableWal(db);
     const version = userVersion(db);

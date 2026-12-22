@@ -1,15 +1,15 @@
-import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync } from 'node:fs';
+import { cpSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const SKILL_NAME = 'dibs';
+const SKILL_NAME = 'dibs';
 
 // src/ and dist/ both sit one folder below the package root, where `skills/` ships.
-export const shippedSkill = fileURLToPath(new URL(`../skills/${SKILL_NAME}`, import.meta.url));
+const shippedSkill = fileURLToPath(new URL(`../skills/${SKILL_NAME}`, import.meta.url));
 
 // Codex, Gemini CLI, OpenCode, Copilot and Cursor read ~/.agents/skills; Claude Code reads only ~/.claude/skills.
-export const targets = (home: string = homedir()) => [
+const targets = (home: string = homedir()) => [
   { label: 'agents', dir: join(home, '.agents', 'skills', SKILL_NAME) },
   { label: 'claude', dir: join(home, '.claude', 'skills', SKILL_NAME) },
 ];
@@ -57,11 +57,11 @@ const backupPath = (backups: string, label: string, stamp: string): string => jo
 // shipped folder is moved to a backup first, so edits and unrelated folders of that name are never lost.
 export function skill(
   verb: 'install' | 'remove',
-  o: { dryRun: boolean; home?: string; backups: string; shipped?: string; stamp?: string },
+  o: { dryRun: boolean; backups: string },
 ): SkillAction[] {
-  const shipped = o.shipped ?? shippedSkill;
-  const stamp = o.stamp ?? new Date().toISOString().replace(/[:.]/g, '-');
-  return targets(o.home).map(({ label, dir }) => {
+  const shipped = shippedSkill;
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  return targets().map(({ label, dir }) => {
     const exists = present(dir);
     const backup = (): string => backupPath(o.backups, label, stamp);
     if (verb === 'remove') {
@@ -94,5 +94,3 @@ export function skill(
     return { target: dir, action: exists ? 'update' : 'install', backup: keep };
   });
 }
-
-export const skillShipped = (shipped: string = shippedSkill): boolean => existsSync(join(shipped, 'SKILL.md'));

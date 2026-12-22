@@ -38,7 +38,7 @@ const denied = (r: { out: string }) => (r.out ? JSON.parse(r.out).hookSpecificOu
 // names the take command".
 test('the hook denies a bare simctl boot, simctl create and emulator -avd and names dibs take', async () => {
   const w = world();
-  for (const c of ['xcrun simctl boot ABC-123', 'xcrun simctl create x iPhone-16 iOS27', 'emulator -avd Pixel_8', '~/Library/Android/sdk/emulator/emulator @Pixel_8 -no-window', 'cd app && xcrun simctl boot ABC-123 && open -a Simulator']) {
+  for (const c of ['xcrun simctl boot ABC-123', 'xcrun simctl create x iPhone-16 iOS27', 'emulator -avd Pixel_8', 'nohup emulator -avd Pixel_8 &', 'nohup xcrun simctl boot ABC-123', '~/Library/Android/sdk/emulator/emulator @Pixel_8 -no-window', 'cd app && xcrun simctl boot ABC-123 && open -a Simulator']) {
     const r = await hook(w.tools.env, w.tree, c);
     assert.equal(r.code, 0, c);
     assert.equal(denied(r), 'deny', c);
@@ -60,6 +60,7 @@ test('the hook allows booting a device the worktree holds and denies another', a
   assert.equal(denied(await hook(w.tools.env, w.tree, 'xcrun simctl boot SIM-UDID')), 'allow');
   assert.equal(denied(await hook(w.tools.env, w.tree, 'xcrun simctl boot OTHER-UDID')), 'deny');
   assert.equal(denied(await hook(w.tools.env, w.tree, 'xcrun simctl boot "$DIBS_DEVICE_SIM"')), 'allow');
+  assert.equal(denied(await hook(w.tools.env, w.tree, 'xcrun simctl boot "${DIBS_DEVICE_SIM}"')), 'allow');
   assert.equal(denied(await hook(w.tools.env, w.tree, 'xcrun simctl create x t r')), 'deny', 'a device is never created');
 });
 
@@ -69,8 +70,11 @@ test('the hook allows everything on a machine without dibs, and on input it cann
   const bare = { PATH: '/usr/bin:/bin' };
   assert.equal(denied(await hook(bare, w.tree, 'xcrun simctl boot ABC-123')), 'allow');
   const p = spawn(process.execPath, [guard], { env: w.tools.env, stdio: ['pipe', 'pipe', 'ignore'] });
+  let out = '';
+  p.stdout.on('data', (d) => (out += d));
   p.stdin.end('not json');
   assert.equal(await new Promise((r) => p.on('close', r)), 0);
+  assert.equal(out, '', 'a deny would print JSON');
 });
 
 test('the plugin manifests name the hook the hook file runs', () => {

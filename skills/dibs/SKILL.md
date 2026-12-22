@@ -25,7 +25,8 @@ what. Take what you need, use only what it returned, give it back.
    ```
 
 3. Work on the leased device. Pass its udid, AVD name or serial to `xcrun simctl`, `adb`, Xcode, Maestro and the
-   emulator. If the device is shut down, boot that udid or AVD and no other.
+   emulator. If the device is shut down, boot that udid or AVD and no other. Outside git, load the variables first, so the
+   command names the device by `$DIBS_DEVICE_<ID>`: `eval "$(dibs env --run <id> --format sh)" && xcrun simctl boot "$DIBS_DEVICE_<ID>"`.
 4. Give back when you are done, also after a failure:
 
    ```sh
@@ -41,7 +42,8 @@ Rules:
 - Exit 6 means a device runs without a lease and may be in use. Leave it alone.
 - Your owner is the git worktree you are in. Outside a git worktree the owner defaults to the parent shell of `dibs`,
   which a tool that starts a fresh shell for every command loses at once. Outside git, pass the same `--run <id>` to
-  every `take`, `env` and `give`, with an id that is yours alone, for example `--run agent-$(date +%s)`.
+  every `take`, `env` and `give`, with a literal id that is yours alone, chosen once, for example `--run agent-login-fix`. Never build the id from the clock
+  or a random number: each command would get a new one and the lease would never be given back.
 - `dibs devices` lists what exists with class, state and holder. `dibs doctor` shows stale leases.
 
 ## When `dibs` is missing
