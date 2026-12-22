@@ -279,7 +279,6 @@ test('run needs a pool or a take', async () => {
 });
 
 const STALE = '9198A12E-EE8D-4932-9EB8-71111D35855B';
-const READY = '0D328653-6E4B-4A5F-A802-D47E8D537DF2';
 // The recorded list has the Unusable entry on the same image file as the Ready runtime. This variant moves it to an image of its own.
 const ownImage = () => {
   const j = JSON.parse(fixture('simctl-runtime-list.json'));
@@ -307,7 +306,6 @@ test('an Unusable runtime entry on the image of a Ready runtime (the recorded li
   const m = machine('', { runtimes: JSON.parse(fixture('simctl-runtime-list.json')) });
   expectExit(await m.dibs(['doctor', '--delete-stale-runtimes']), 0);
   assert.equal(calls(m, /runtime delete/).length, 0);
-  assert.ok(READY);
 });
 
 test('doctor --delete-unavailable and --delete-stale-runtimes delete only what their flag names', async () => {
@@ -342,8 +340,10 @@ test('a failed boot under run exits 13, not 9: the teardown gives back only leas
 
 test('a command that gives its own lease keeps its exit code under run', async () => {
   const m = machine();
-  const self = `${process.execPath} --disable-warning=ExperimentalWarning ${fileURLToPath(new URL('../src/cli.ts', import.meta.url))}`;
-  const r = await m.dibs(['run', '--take', 'port', '--run', 'a', '--', 'sh', '-c', `DIBS_HOME="${m.home}" ${self} give --run a >/dev/null; exit 5`]);
+  // Paths are single-quoted: a checkout path may contain spaces. && makes the exit code 5 prove that the inner give ran.
+  const q = (v: string) => `'${v.replace(/'/g, `'\\''`)}'`;
+  const self = `${q(process.execPath)} --disable-warning=ExperimentalWarning ${q(fileURLToPath(new URL('../src/cli.ts', import.meta.url)))}`;
+  const r = await m.dibs(['run', '--take', 'port', '--run', 'a', '--', 'sh', '-c', `DIBS_HOME=${q(m.home)} ${self} give --run a >/dev/null && exit 5; exit 99`]);
   expectExit(r, 5);
 });
 
