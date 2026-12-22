@@ -89,16 +89,23 @@ function migrate(db: DatabaseSync): void {
 }
 
 export function openRegistry(home: string): DatabaseSync {
-  mkdirSync(home, { recursive: true });
-  const db = new DatabaseSync(join(home, 'leases.db'), { timeout: 15_000 });
-  enableWal(db);
-  const version = userVersion(db);
-  if (version > SCHEMA_VERSION) {
-    db.close();
-    throw new Error(`leases.db schema ${version} is newer than this version of dibs (${SCHEMA_VERSION})`);
+  let db: DatabaseSync | undefined;
+  try {
+    mkdirSync(home, { recursive: true });
+    db = new DatabaseSync(join(home, 'leases.db'), { timeout: 15_000 });
+    enableWal(db);
+    const version = userVersion(db);
+    if (version > SCHEMA_VERSION) throw new Error(`leases.db schema ${version} is newer than this version of dibs (${SCHEMA_VERSION})`);
+    if (version < SCHEMA_VERSION) migrate(db);
+    return db;
+  } catch (e) {
+    db?.close();
+    // A sandbox that lets the agent write leases.db but not its folder stops SQLite from creating -wal and -shm. The
+    // bare "unable to open database file" names neither the cause nor the fix.
+    if (/unable to open|readonly|read-only|disk I\/O|not permitted|permission/i.test((e as Error).message))
+      throw new Error(`cannot use the registry in ${home}: ${(e as Error).message}. SQLite writes leases.db-wal and leases.db-shm beside it, so a sandboxed agent needs write access to the whole folder (README: Sandboxes).`);
+    throw e;
   }
-  if (version < SCHEMA_VERSION) migrate(db);
-  return db;
 }
 
 export function tx<T>(db: DatabaseSync, fn: () => T): T {
@@ -137,7 +144,8 @@ export const realDeps = (booted: Deps['booted'], listening: Deps['listening']): 
 
 // Deletes the leases whose owner is gone, and returns them. Call it inside the write transaction of the caller, so a
 // lease is never judged dead by one process and handed out by another in between.
-// A process owner is dead when its pid is gone or the pid now runs a process that started at another time.
+// A process owner is dead when its pid is gone or the pid now runs a process that started at another time; a pid whose
+// start time cannot be read counts as alive.
 // A checkout owner dies with its path. Run and human leases never die by themselves.
 export function sweep(db: DatabaseSync, deps: Pick<Deps, 'pathExists' | 'processStart'>): Lease[] {
   const starts = new Map<number, string | null>();
@@ -148,7 +156,14 @@ export function sweep(db: DatabaseSync, deps: Pick<Deps, 'pathExists' | 'process
   const gone = (db.prepare("SELECT * FROM leases WHERE owner_type IN ('checkout', 'process')").all() as Lease[]).filter((l) => {
     if (l.owner_type === 'checkout') return !deps.pathExists(l.owner_id);
     const o = parseProcessOwner(l.owner_id);
-    return !o || startOf(o.pid) !== o.start;
+    if (!o) return true;
+    try {
+      return startOf(o.pid) !== o.start;
+    } catch {
+      // processStart throws only for a pid that exists but whose start time cannot be read (a sandbox that blocks ps).
+      // A live lease is never deleted, so the owner counts as alive; only pid-reuse detection is lost there.
+      return false;
+    }
   });
   const del = db.prepare('DELETE FROM leases WHERE resource = ?');
   for (const l of gone) del.run(l.resource);

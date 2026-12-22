@@ -5,7 +5,7 @@
   "license": "MIT",
   "type": "module",
   "bin": { "dibs": "dist/cli.js", "machine": "dist/cli.js" },
-  "files": ["dist", "inventory.example.yaml", "CHANGELOG.md"],
+  "files": ["dist", "skills", "inventory.example.yaml", "CHANGELOG.md"],
   "engines": { "node": ">=24" },
   "repository": { "type": "git", "url": "git+https://github.com/alexxbo/dibs.git" },
   "bugs": { "url": "https://github.com/alexxbo/dibs/issues" },

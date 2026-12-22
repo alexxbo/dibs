@@ -15,6 +15,7 @@ import { resolveOwner } from './owner.ts';
 import { doctor } from './doctor.ts';
 import { envSh, ownerEnv } from './env.ts';
 import { disk, runInPool, slots } from './pools.ts';
+import { skill } from './skill.ts';
 
 const USAGE = `dibs — leases and pools of this machine
 
@@ -28,6 +29,7 @@ const USAGE = `dibs — leases and pools of this machine
   dibs doctor [--fix]          sweep dead owners; flag old run and human leases and devices booted without a lease
   dibs prune
   dibs disk [--path <dir>]
+  dibs skill install|remove [--dry-run]   write or delete the agent skill in ~/.agents/skills/dibs and ~/.claude/skills/dibs
 
 owner is --run <id>, --checkout <path> or --human. With none, the owner is the root of the git worktree you are in,
 and outside git the process that called dibs (pid plus start time). A human needs --human.
@@ -41,6 +43,7 @@ Exit: 0 ok, 1 usage or error, 2 busy, 3 not a known device or a class with no ma
 7 no free port, 8 probe failed (simctl, adb or lsof missing, slow or broken), 9 give of an id that holds no lease,
 10 doctor has findings, 11 registry stayed locked, 12 adopt of a device that is not booted.
 \`run\` otherwise exits with the command's code.
+A skill folder that differs from the shipped one is moved to $DIBS_HOME/skill-backups first.
 Home: $DIBS_HOME, else $MACHINE_HOME, else ~/.machine (leases.db, inventory.yaml, optional).`;
 
 const num = (v: string, flag: string): number => {
@@ -64,6 +67,7 @@ async function main(argv: string[]): Promise<number> {
       format: { type: 'string', default: 'json' },
       path: { type: 'string' },
       force: { type: 'boolean', default: false },
+      'dry-run': { type: 'boolean', default: false },
       fix: { type: 'boolean', default: false },
       help: { type: 'boolean', short: 'h', default: false },
     },
@@ -99,6 +103,13 @@ async function main(argv: string[]): Promise<number> {
 
   if (cmd === 'disk') {
     out(disk(inventory(), values.path ?? homedir()));
+    return 0;
+  }
+
+  if (cmd === 'skill') {
+    const [verb, ...extra] = rest;
+    if ((verb !== 'install' && verb !== 'remove') || extra.length) throw new Error('skill needs install or remove');
+    out({ dry_run: values['dry-run'], skill: skill(verb, { dryRun: values['dry-run'], backups: join(home, 'skill-backups') }) });
     return 0;
   }
 
