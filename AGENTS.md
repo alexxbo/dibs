@@ -13,6 +13,8 @@ alias `machine`). It keeps exclusive leases of simulators, emulators, devices an
   and cabled phones with their class. `src/catalog.ts` — the device list after the overrides, and selectors (id, udid, AVD
   name, serial, class, tag). `src/devices.ts` — probes of booted simulators (`simctl`,
   `adb`) and listening ports (`lsof`); a probe that cannot answer is an error.
+- `src/skill.ts` — `dibs skill install|remove`. `skills/dibs/SKILL.md` — the agent skill it writes (ships in the npm
+  package). `.claude-plugin/marketplace.json` and `plugins/dibs-guard` — the optional Claude Code hook plugin.
 - `test/` — `node:test` files run directly from the sources; `scripts/` — release notes and the Homebrew formula bump;
   `packaging/dibs.rb` — the formula seed the release workflow copies into the tap.
 - `.github/workflows` — `ci.yml` (tests, typecheck, build, packed install) and `release.yml` (a `v*` tag publishes a

@@ -90,15 +90,22 @@ function migrate(db: DatabaseSync): void {
 
 export function openRegistry(home: string): DatabaseSync {
   mkdirSync(home, { recursive: true });
-  const db = new DatabaseSync(join(home, 'leases.db'), { timeout: 15_000 });
-  enableWal(db);
-  const version = userVersion(db);
-  if (version > SCHEMA_VERSION) {
-    db.close();
-    throw new Error(`leases.db schema ${version} is newer than this version of dibs (${SCHEMA_VERSION})`);
+  let db: DatabaseSync | undefined;
+  try {
+    db = new DatabaseSync(join(home, 'leases.db'), { timeout: 15_000 });
+    enableWal(db);
+    const version = userVersion(db);
+    if (version > SCHEMA_VERSION) throw new Error(`leases.db schema ${version} is newer than this version of dibs (${SCHEMA_VERSION})`);
+    if (version < SCHEMA_VERSION) migrate(db);
+    return db;
+  } catch (e) {
+    db?.close();
+    // A sandbox that lets the agent write leases.db but not its folder stops SQLite from creating -wal and -shm. The
+    // bare "unable to open database file" names neither the cause nor the fix.
+    if (/unable to open|readonly|read-only|disk I\/O|not permitted|permission/i.test((e as Error).message))
+      throw new Error(`cannot use the registry in ${home}: ${(e as Error).message}. SQLite writes leases.db-wal and leases.db-shm beside it, so a sandboxed agent needs write access to the whole folder (README: Sandboxes).`);
+    throw e;
   }
-  if (version < SCHEMA_VERSION) migrate(db);
-  return db;
 }
 
 export function tx<T>(db: DatabaseSync, fn: () => T): T {

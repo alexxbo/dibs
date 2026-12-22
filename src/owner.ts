@@ -72,7 +72,13 @@ export function resolveOwner(flags: OwnerFlags, cwd: string, ppid: number = proc
   if (flags.human) return { type: 'human', id: 'human' };
   const root = gitRoot(cwd);
   if (root) return { type: 'checkout', id: root };
-  const start = processStart(ppid);
+  let start: string | null;
+  try {
+    start = processStart(ppid);
+  } catch (e) {
+    // A sandbox that blocks `ps` makes the process owner unreadable; --run needs nothing from the machine.
+    throw new Error(`${(e as Error).message}. Pass --run <id>, or work inside a git worktree.`);
+  }
   if (!start) throw new Error(`calling process ${ppid} is gone`);
   return { type: 'process', id: processOwnerId(ppid, start) };
 }

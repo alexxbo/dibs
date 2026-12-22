@@ -25,6 +25,10 @@ All notable changes to this project are documented here. The format follows
 - `inventory.yaml` is optional and holds overrides only: `exclude`, `pin` (a stable id for a device), `tag` (select with
   `tag:<name>`), `ports`, `pools` and `disk`, each with a default (ports 19000-19999, disk 40 and 15 GB).
 
+- `dibs skill install|remove [--dry-run]` writes or deletes an Agent Skills folder in `~/.agents/skills/dibs` and `~/.claude/skills/dibs`, with a backup of a different folder. The skill is in `skills/dibs` and ships in the npm package.
+- A Claude Code plugin `dibs-guard`, in the marketplace `dibs` of this repository, denies a bare `simctl boot`, `simctl create`, `simctl clone` and `emulator -avd` and names `dibs take`.
+- A registry folder the process cannot write fails with a message that names the sandbox rule; outside git, an unreadable process owner says to pass `--run <id>`.
+
 ### Changed
 
 - An inventory that lists `devices:` keeps working as before: it is the allow-list, its ids stay the lease names, and a

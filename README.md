@@ -158,11 +158,76 @@ A failure prints one JSON line on stderr: `{ "error": "busy", "message": "...", 
 
 ## Use with agents
 
-Coming soon: one global skill that tells an agent to take a device before it uses one and to give it back.
+One skill tells an agent to take a device before it uses one and to give it back. It lives in your home folder, not in
+any project, and one command adds or removes it:
+
+```sh
+dibs skill install            # writes the skill; --dry-run shows what it would do
+dibs skill remove             # deletes it again; --dry-run works here too
+```
+
+It writes `~/.agents/skills/dibs` (read by Codex, Gemini CLI, OpenCode, GitHub Copilot and Cursor) and
+`~/.claude/skills/dibs` (Claude Code). A folder of that name that differs from the shipped skill is moved to
+`~/.machine/skill-backups` first (`$DIBS_HOME/skill-backups`), on install and on remove. Run `dibs skill install`
+again after an upgrade to refresh it. No file of any project changes.
+
+The skill tells the agent to run `dibs take`, to use only the udid, serial and ports it gets back from `dibs env`, never
+to boot or create a device it does not hold, and to run `dibs give` when it is done. The agent passes `--run <id>` when
+it works outside a git worktree, because the default owner there is the shell that called `dibs`, which a tool that
+starts a new shell for every command loses at once.
+
+### Claude Code hook (optional)
+
+The skill asks; this hook enforces. It is a Claude Code plugin in a marketplace in this repository. Before a Bash
+command runs, it denies a bare `xcrun simctl boot`, `simctl create`, `simctl clone` and `emulator -avd` and names
+`dibs take`. A boot of a device the working folder holds, and everything on a machine without `dibs`, goes through.
+
+```sh
+claude plugin marketplace add alexxbo/dibs
+claude plugin install dibs-guard@dibs
+claude plugin marketplace remove dibs     # removes the marketplace and the plugin
+```
+
+### Sandboxes
+
+`leases.db` is SQLite in WAL mode, so it also needs `leases.db-wal` and `leases.db-shm` beside it. An agent sandbox that
+allows writes to your project folder only cannot open the registry: the error says `unable to open database file`, and
+`dibs` adds the sandbox rule to it. Give the sandbox write access to the registry folder (`~/.machine`, or
+`$DIBS_HOME`):
+
+- Claude Code: add the folder to `sandbox.filesystem.allowWrite` in `~/.claude/settings.json`.
+- Codex: add it to `writable_roots` under `[sandbox_workspace_write]` in `~/.codex/config.toml`.
+
+Checked with the sandbox runtime Claude Code uses (macOS Seatbelt): without the folder the take fails, with it
+`take`, `list` and `give` work. That sandbox also blocks `ps`, so outside a git worktree the process owner cannot be
+read: pass `--run <id>`, as the skill says. Codex's own sandbox was not run.
 
 ## Without the tool
 
-Coming soon: how to work with the plain `xcrun simctl` and `emulator` commands when `dibs` is not installed.
+Nobody has to install `dibs` to work on a project that uses it. Without the command, an agent or a developer uses the
+device the developer names, with the plain tools, and never creates a new one:
+
+```sh
+xcrun simctl boot <udid>            # a simulator you named
+xcrun simctl bootstatus <udid>
+emulator -avd <avd-name>            # an AVD you named
+```
+
+The fallback contract: the selector names stay the same, so a note such as `ios:iphone` or `android:phone` in a project
+still says what kind of device it wants, and the device is the one the developer names. Exit 2 means busy with `dibs`,
+and a script that has no `dibs` keeps that meaning: it exits 2 when the named device is already booted by someone else.
+A project script that works with and without the tool:
+
+```sh
+if command -v dibs >/dev/null 2>&1; then
+  dibs take ios:iphone port || exit $?      # exit 2: busy, pick another device
+  trap 'dibs give' EXIT
+  SIM=$(dibs env | sed -n 's/.*"udid": "\(.*\)".*/\1/p' | head -1)   # the leased simulator
+else
+  SIM="${SIM:?set SIM to the simulator udid you were told to use}"
+  echo "tip: install dibs to avoid clashes with other agents: brew install alexxbo/tap/dibs" >&2
+fi
+```
 
 ## Build from source
 

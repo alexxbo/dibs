@@ -1,0 +1,57 @@
+---
+name: dibs
+description: Take an iOS Simulator, Android emulator, cabled phone or port with the dibs command before you use one, so agents on this Mac do not fight over devices. Use when a task runs an app, a test or a build on a simulator, an emulator or a device, or needs a free Metro or debug port.
+---
+
+# Devices and ports with dibs
+
+Several agents and people share this Mac's simulators, emulators and ports. `dibs` keeps one registry of who holds
+what. Take what you need, use only what it returned, give it back.
+
+## When `dibs` is installed (`command -v dibs`)
+
+1. Take. Ask for a class, not a name. The take is all or none and fails at once when busy (exit 2):
+
+   ```sh
+   dibs take ios:iphone port          # classes: ios:iphone, ios:iphone@27, ios:ipad, android:phone, android:tablet
+   dibs take ios:iphone android:phone port port+4000   # port+4000 is a second port 4000 above the first
+   ```
+
+2. Read what you hold. Use only these ids and ports, nothing else:
+
+   ```sh
+   dibs env                           # JSON: devices[].udid / avd / serial, ports[].port
+   eval "$(dibs env --format sh)"     # or DIBS_DEVICE_<ID>, DIBS_PORT, DIBS_PORT_PLUS_4000
+   ```
+
+3. Work on the leased device. Pass its udid, AVD name or serial to `xcrun simctl`, `adb`, Xcode, Maestro and the
+   emulator. If the device is shut down, boot that udid or AVD and no other.
+4. Give back when you are done, also after a failure:
+
+   ```sh
+   dibs give
+   ```
+
+Rules:
+
+- Never boot, create, clone, erase or shut down a simulator or emulator that `dibs` did not give you. Do not run
+  `xcrun simctl create`, and do not start `emulator -avd` for a device you do not hold.
+- Busy (exit 2) means someone holds it. Take another class or device, or retry with `--wait <seconds>`. Do not take
+  the device by other means and do not `dibs give --force` a lease that is not yours.
+- Exit 6 means a device runs without a lease and may be in use. Leave it alone.
+- Your owner is the git worktree you are in. Outside a git worktree the owner defaults to the parent shell of `dibs`,
+  which a tool that starts a fresh shell for every command loses at once. Outside git, pass the same `--run <id>` to
+  every `take`, `env` and `give`, with an id that is yours alone, for example `--run agent-$(date +%s)`.
+- `dibs devices` lists what exists with class, state and holder. `dibs doctor` shows stale leases.
+
+## When `dibs` is missing
+
+Do not create a device and do not install anything yourself. Ask the developer which simulator or emulator to use, or
+use the one they named in the task, and run it with plain `xcrun simctl` or `emulator`. Never create a new device.
+Tell the developer once that this project works better with the lease tool:
+
+```sh
+brew install alexxbo/tap/dibs && dibs skill install
+```
+
+Then go on with the device they named. The same commands work without `dibs`; only the lease is missing.
