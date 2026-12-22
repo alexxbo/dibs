@@ -26,10 +26,24 @@ export class MachineError extends Error {
 
 const SCHEMA_VERSION = 2;
 
+// Switching a new file to WAL needs a lock that SQLite refuses at once, ignoring the busy timeout, while another
+// process opens the same new file. Only the first open of a registry hits this, so it retries for a few seconds.
+function enableWal(db: DatabaseSync): void {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      db.exec('PRAGMA journal_mode = WAL');
+      return;
+    } catch (e) {
+      if (attempt >= 50 || !/locked|busy/i.test((e as Error).message)) throw e;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+    }
+  }
+}
+
 export function openRegistry(home: string): DatabaseSync {
   mkdirSync(home, { recursive: true });
   const db = new DatabaseSync(join(home, 'leases.db'), { timeout: 5_000 });
-  db.exec('PRAGMA journal_mode = WAL');
+  enableWal(db);
   const version = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
   if (version > SCHEMA_VERSION) {
     db.close();

@@ -203,3 +203,20 @@ test('DIBS_HOME wins over MACHINE_HOME; MACHINE_HOME alone still works', async (
   assert.equal(await exit({ MACHINE_HOME: oldHome }), 0);
   assert.ok(existsSync(join(oldHome, 'leases.db')));
 });
+
+// Source: a bug found porting: several processes opening a brand-new registry at once failed with "database is locked".
+test('concurrent first opens of a new registry all succeed', async () => {
+  const cli = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
+  for (let round = 0; round < 10; round++) {
+    const home = mkdtempSync(join(tmpdir(), 'dibs '));
+    const codes = await Promise.all(
+      Array.from({ length: 4 }, () =>
+        new Promise<number>((res) => {
+          const p = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', cli, 'list'], { env: { ...process.env, DIBS_HOME: home }, stdio: 'ignore' });
+          p.on('exit', (c) => res(c ?? -1));
+        }),
+      ),
+    );
+    assert.deepEqual(codes, [0, 0, 0, 0], `round ${round}`);
+  }
+});

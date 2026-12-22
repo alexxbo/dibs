@@ -20,4 +20,5 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Several processes opening a new registry at the same time no longer fail with "database is locked".
 - The tests no longer fail when the checkout path contains a space.
