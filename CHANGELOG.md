@@ -14,7 +14,22 @@ All notable changes to this project are documented here. The format follows
 - `$DIBS_HOME` chooses the registry folder; `$MACHINE_HOME` and `~/.machine` still work.
 - A release tarball and a Homebrew formula for each tag.
 
+- `dibs take --wait <sec>`, `dibs adopt <device>`, `dibs env [--format json|sh]` and `dibs doctor [--fix]`.
+- `port+N` next to `port` leases a derived port such as `port+4000`; `take port` by an owner that already holds a port returns it again.
+- `give` of an id that holds no lease is an error (exit 9) and releases nothing.
+
 ### Changed
+
+- **Breaking:** the default owner is no longer the human. Inside git it is the real path of the worktree root; elsewhere it is
+  the calling process (pid plus start time). A person passes `--human`.
+- **Breaking:** exit 3 now means only "not in the inventory". Booted without a lease is 6, no free port 7, a failed probe 8,
+  and the new causes are 9 to 12. Callers that tested for 3 must test for 3, 6 or 7.
+- **Breaking:** a missing or silent `simctl`, `adb` or `lsof` is an error (exit 8) and no longer reads as "nothing booted".
+  Only the platforms a take needs are probed. The booted state is read again under the write lock.
+- Leases of a dead process or a removed worktree are dropped inside the write transaction of every take, list and doctor.
+  Run leases live until `give --run`; `doctor` flags run and human leases older than 24 h.
+- The registry is schema 3. A registry of an earlier version is upgraded in place on first use and keeps its leases and pool
+  slots. An older dibs refuses the upgraded file.
 
 - The tool is compiled to `dist/cli.js` and needs Node.js 24 or later.
 

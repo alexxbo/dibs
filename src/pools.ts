@@ -4,7 +4,8 @@ import { statfsSync } from 'node:fs';
 import { constants } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Inventory } from './inventory.ts';
-import { MachineError, tx, type Owner } from './registry.ts';
+import { tx, type Owner } from './registry.ts';
+import { MachineError } from './errors.ts';
 
 // Pools this process tree already holds. A nested `dibs run` of the same pool runs at once,
 // otherwise a pool of 1 waits for itself forever (idea from mokevnin/heavy).

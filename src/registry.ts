@@ -2,29 +2,23 @@ import { DatabaseSync } from 'node:sqlite';
 import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Device, Inventory } from './inventory.ts';
-import { simKey } from './devices.ts';
+import { simKey, type Platform } from './devices.ts';
+import { MachineError } from './errors.ts';
+import { parseProcessOwner, processStart, type Owner, type OwnerType } from './owner.ts';
 
-export type OwnerType = 'run' | 'checkout' | 'human';
-export type Owner = { type: OwnerType; id: string };
+export { MachineError } from './errors.ts';
+export type { Owner, OwnerType } from './owner.ts';
+
 export type Lease = {
   resource: string;
   owner_type: OwnerType;
   owner_id: string;
   note: string | null;
   taken_at: string;
+  base_port: number | null; // set on a derived port such as port+4000: the port it was derived from
 };
 
-export class MachineError extends Error {
-  code: 'busy' | 'unknown-resource' | 'booted-without-lease' | 'not-owner' | 'no-free-port' | 'pool-timeout';
-  detail: unknown;
-  constructor(code: MachineError['code'], message: string, detail?: unknown) {
-    super(message);
-    this.code = code;
-    this.detail = detail;
-  }
-}
-
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 
 // Switching a new file to WAL needs a lock that SQLite refuses at once, ignoring the busy timeout, while another
 // process opens the same new file. Only the first open of a registry hits this, so it retries for a few seconds.
@@ -40,46 +34,79 @@ function enableWal(db: DatabaseSync): void {
   }
 }
 
+const OWNER_TYPES = "('process', 'checkout', 'run', 'human')";
+const LEASES = `(
+  resource   TEXT PRIMARY KEY,
+  owner_type TEXT NOT NULL CHECK (owner_type IN ${OWNER_TYPES}),
+  owner_id   TEXT NOT NULL,
+  note       TEXT,
+  taken_at   TEXT NOT NULL,
+  base_port  INTEGER
+)`;
+const SLOTS = `(
+  pool       TEXT NOT NULL,
+  pid        INTEGER NOT NULL,
+  owner_type TEXT NOT NULL CHECK (owner_type IN ${OWNER_TYPES}),
+  owner_id   TEXT NOT NULL,
+  command    TEXT NOT NULL,
+  started_at TEXT NOT NULL,
+  PRIMARY KEY (pool, pid)
+)`;
+
+const userVersion = (db: DatabaseSync) => (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
+
+// v1 and v2 files hold live leases of CI runs, worktrees and people. A CHECK cannot be altered in SQLite, so the tables
+// are rebuilt and the rows copied, all in one transaction: a crash leaves the old file whole. The version is read again
+// under the lock because another process may have migrated the file since the first read.
+function migrate(db: DatabaseSync): void {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const from = userVersion(db);
+    if (from < SCHEMA_VERSION) {
+      if (from === 0) {
+        db.exec(`CREATE TABLE IF NOT EXISTS leases ${LEASES}; CREATE TABLE IF NOT EXISTS pool_slots ${SLOTS};`);
+      } else {
+        db.exec(`CREATE TABLE leases_v3 ${LEASES};
+          INSERT INTO leases_v3 (resource, owner_type, owner_id, note, taken_at)
+            SELECT resource, owner_type, owner_id, note, taken_at FROM leases;
+          DROP TABLE leases; ALTER TABLE leases_v3 RENAME TO leases;`);
+        if (from >= 2) {
+          db.exec(`CREATE TABLE pool_slots_v3 ${SLOTS};
+            INSERT INTO pool_slots_v3 SELECT pool, pid, owner_type, owner_id, command, started_at FROM pool_slots;
+            DROP TABLE pool_slots; ALTER TABLE pool_slots_v3 RENAME TO pool_slots;`);
+        } else {
+          db.exec(`CREATE TABLE pool_slots ${SLOTS}`);
+        }
+      }
+      db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+    }
+    db.exec('COMMIT');
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
+}
+
 export function openRegistry(home: string): DatabaseSync {
   mkdirSync(home, { recursive: true });
-  const db = new DatabaseSync(join(home, 'leases.db'), { timeout: 5_000 });
+  const db = new DatabaseSync(join(home, 'leases.db'), { timeout: 15_000 });
   enableWal(db);
-  const version = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
+  const version = userVersion(db);
   if (version > SCHEMA_VERSION) {
     db.close();
     throw new Error(`leases.db schema ${version} is newer than this version of dibs (${SCHEMA_VERSION})`);
   }
-  if (version < 1) {
-    db.exec(`BEGIN IMMEDIATE;
-      CREATE TABLE IF NOT EXISTS leases (
-        resource   TEXT PRIMARY KEY,
-        owner_type TEXT NOT NULL CHECK (owner_type IN ('run', 'checkout', 'human')),
-        owner_id   TEXT NOT NULL,
-        note       TEXT,
-        taken_at   TEXT NOT NULL
-      );
-      PRAGMA user_version = 1;
-      COMMIT;`);
-  }
-  if (version < 2) {
-    db.exec(`BEGIN IMMEDIATE;
-      CREATE TABLE IF NOT EXISTS pool_slots (
-        pool       TEXT NOT NULL,
-        pid        INTEGER NOT NULL,
-        owner_type TEXT NOT NULL CHECK (owner_type IN ('run', 'checkout', 'human')),
-        owner_id   TEXT NOT NULL,
-        command    TEXT NOT NULL,
-        started_at TEXT NOT NULL,
-        PRIMARY KEY (pool, pid)
-      );
-      PRAGMA user_version = 2;
-      COMMIT;`);
-  }
+  if (version < SCHEMA_VERSION) migrate(db);
   return db;
 }
 
 export function tx<T>(db: DatabaseSync, fn: () => T): T {
-  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.exec('BEGIN IMMEDIATE');
+  } catch (e) {
+    if (/locked|busy/i.test((e as Error).message)) throw new MachineError('registry-locked', 'the registry stayed locked by another process for 15 s');
+    throw e;
+  }
   try {
     const out = fn();
     db.exec('COMMIT');
@@ -90,48 +117,83 @@ export function tx<T>(db: DatabaseSync, fn: () => T): T {
   }
 }
 
-// Checkout owners are dev worktrees outside any CI run: the lease dies with the path.
-function pruneCheckouts(db: DatabaseSync, pathExists: (p: string) => boolean): Lease[] {
-  const gone = (db.prepare("SELECT * FROM leases WHERE owner_type = 'checkout'").all() as Lease[]).filter(
-    (l) => !pathExists(l.owner_id),
-  );
+export type Deps = {
+  booted: (platforms: Set<Platform>) => Set<string>;
+  listening: () => Set<number>;
+  pathExists: (p: string) => boolean;
+  processStart: (pid: number) => string | null;
+  now: () => string;
+};
+export const realDeps = (booted: Deps['booted'], listening: Deps['listening']): Deps => ({
+  booted,
+  listening,
+  pathExists: existsSync,
+  processStart,
+  now: () => new Date().toISOString(),
+});
+
+// Deletes the leases whose owner is gone, and returns them. Call it inside the write transaction of the caller, so a
+// lease is never judged dead by one process and handed out by another in between.
+// A process owner is dead when its pid is gone or the pid now runs a process that started at another time.
+// A checkout owner dies with its path. Run and human leases never die by themselves.
+export function sweep(db: DatabaseSync, deps: Pick<Deps, 'pathExists' | 'processStart'>): Lease[] {
+  const starts = new Map<number, string | null>();
+  const startOf = (pid: number) => {
+    if (!starts.has(pid)) starts.set(pid, deps.processStart(pid));
+    return starts.get(pid)!;
+  };
+  const gone = (db.prepare("SELECT * FROM leases WHERE owner_type IN ('checkout', 'process')").all() as Lease[]).filter((l) => {
+    if (l.owner_type === 'checkout') return !deps.pathExists(l.owner_id);
+    const o = parseProcessOwner(l.owner_id);
+    return !o || startOf(o.pid) !== o.start;
+  });
   const del = db.prepare('DELETE FROM leases WHERE resource = ?');
   for (const l of gone) del.run(l.resource);
   return gone;
 }
 
-export type Deps = { booted: () => Set<string>; listening: () => Set<number>; pathExists: (p: string) => boolean; now: () => string };
-export const realDeps = (booted: () => Set<string>, listening: () => Set<number>): Deps => ({
-  booted,
-  listening,
-  pathExists: existsSync,
-  now: () => new Date().toISOString(),
-});
+const same = (l: Lease, o: Owner) => l.owner_type === o.type && l.owner_id === o.id;
+const holder = (l: Lease) => `${l.resource} (${l.owner_type} ${l.owner_id})`;
+const PORT_PLUS = /^port\+(\d+)$/;
 
-// Takes all wanted resources or none. A busy resource is never waited for.
-// `port` in wanted means "the first free port of the inventory range"; `a|b` means "the first free of a and b": not
-// leased by another owner and not booted without a lease, an own lease first (two runs share a device kind).
+// Takes all wanted resources or none. A busy resource is never waited for here (`take --wait` retries the whole call).
+// `port` in wanted means "the first free port of the inventory range"; `port+N` means "the port N above that one",
+// which must be free too (Maestro next to Metro); `a|b` means "the first free of a and b": not leased by another owner
+// and not booted without a lease, an own lease first (two runs share a device kind).
+// An owner that already holds ports gets them again, so a retried take never grows the lease set.
+// The probes run under the write lock: a device booted between a probe and the insert would be leased twice.
 export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: string[], note: string | null, deps: Deps): Lease[] {
   if (wanted.length === 0) throw new MachineError('unknown-resource', 'nothing to take');
   const devices = new Map(inv.devices.map((d) => [d.id, d]));
-  const asked = wanted.filter((w) => w !== 'port');
+  const bare = wanted.filter((w) => w === 'port').length;
+  const offsets: number[] = [];
+  for (const w of wanted) {
+    const m = PORT_PLUS.exec(w);
+    if (!m) continue;
+    const k = Number(m[1]);
+    if (k < 1 || k > 65535 || offsets.includes(k)) throw new MachineError('unknown-resource', `"${w}" is not a valid or is a repeated derived port`, { resource: w });
+    offsets.push(k);
+  }
+  if (offsets.length && bare === 0) throw new MachineError('unknown-resource', 'port+N needs a "port" in the same take', { resource: `port+${offsets[0]}` });
+  const asked = wanted.filter((w) => w !== 'port' && !PORT_PLUS.test(w));
   for (const n of asked.flatMap((w) => w.split('|'))) {
     if (!devices.has(n)) throw new MachineError('unknown-resource', `"${n}" is not in the inventory`, { resource: n });
   }
   const single = asked.filter((w) => !w.includes('|'));
   if (new Set(single).size !== single.length) throw new MachineError('unknown-resource', 'a resource is listed twice');
 
-  // External tools run before the write lock, so a slow simctl does not block other takers.
   const candidates = [...new Set(asked.flatMap((w) => w.split('|')))].map((n) => devices.get(n)!);
-  const booted = candidates.some((d) => simKey(d)) ? deps.booted() : new Set<string>();
-  const listening = asked.length < wanted.length ? deps.listening() : new Set<number>();
+  const platforms = new Set(candidates.filter((d) => simKey(d)).map((d) => d.platform));
 
   return tx(db, () => {
-    pruneCheckouts(db, deps.pathExists);
+    sweep(db, deps);
+    const booted = platforms.size ? deps.booted(platforms) : new Set<string>();
+    const portsWanted = bare > 0;
+    const listening = portsWanted ? deps.listening() : new Set<number>();
     const get = db.prepare('SELECT * FROM leases WHERE resource = ?');
     const state = (n: string) => {
       const l = get.get(n) as Lease | undefined;
-      if (l) return l.owner_type === owner.type && l.owner_id === owner.id ? 'mine' : 'held';
+      if (l) return same(l, owner) ? 'mine' : 'held';
       const k = simKey(devices.get(n)!);
       return k && booted.has(k) ? 'held' : 'free';
     };
@@ -150,10 +212,10 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
     for (const n of named) {
       const l = get.get(n) as Lease | undefined;
       if (!l) continue;
-      if (l.owner_type === owner.type && l.owner_id === owner.id) mine.push(n);
+      if (same(l, owner)) mine.push(n);
       else held.push(l);
     }
-    if (held.length) throw new MachineError('busy', `busy: ${held.map((l) => `${l.resource} (${l.owner_type} ${l.owner_id})`).join(', ')}`, held);
+    if (held.length) throw new MachineError('busy', `busy: ${held.map(holder).join(', ')}`, held);
 
     for (const d of sims) {
       if (!mine.includes(d.id) && booted.has(simKey(d)!)) {
@@ -161,38 +223,65 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
       }
     }
 
-    const ins = db.prepare('INSERT INTO leases (resource, owner_type, owner_id, note, taken_at) VALUES (?, ?, ?, ?, ?)');
+    const ins = db.prepare('INSERT INTO leases (resource, owner_type, owner_id, note, taken_at, base_port) VALUES (?, ?, ?, ?, ?, ?)');
     const now = deps.now();
     const out: Lease[] = [];
+    const add = (resource: string, base: number | null) => {
+      ins.run(resource, owner.type, owner.id, note, now, base);
+      out.push({ resource, owner_type: owner.type, owner_id: owner.id, note, taken_at: now, base_port: base });
+    };
     for (const n of named) {
       if (mine.includes(n)) out.push(get.get(n) as Lease);
-      else {
-        ins.run(n, owner.type, owner.id, note, now);
-        out.push({ resource: n, owner_type: owner.type, owner_id: owner.id, note, taken_at: now });
-      }
+      else add(n, null);
     }
 
-    const portsWanted = wanted.length - named.length;
     if (portsWanted) {
-      const used = new Set(
-        (db.prepare("SELECT resource FROM leases WHERE resource LIKE 'port:%'").all() as { resource: string }[]).map((r) => r.resource),
-      );
-      let got = 0;
-      for (let p = inv.ports.from; p <= inv.ports.to && got < portsWanted; p++) {
-        const r = `port:${p}`;
-        if (used.has(r) || listening.has(p)) continue;
-        ins.run(r, owner.type, owner.id, note, now);
-        out.push({ resource: r, owner_type: owner.type, owner_id: owner.id, note, taken_at: now });
-        got++;
+      const used = (p: number) => !!get.get(`port:${p}`) || listening.has(p);
+      const mineBases = (
+        db.prepare("SELECT * FROM leases WHERE resource LIKE 'port:%' AND base_port IS NULL AND owner_type = ? AND owner_id = ? ORDER BY CAST(substr(resource, 6) AS INTEGER)")
+          .all(owner.type, owner.id) as Lease[]
+      ).slice(0, bare);
+      out.push(...mineBases);
+      const bases = mineBases.map((l) => Number(l.resource.slice(5)));
+      const mustFit = bases.length === 0 ? offsets : []; // a new first base must leave room for its derived ports
+      for (let p = inv.ports.from; p <= inv.ports.to && bases.length < bare; p++) {
+        if (used(p) || mustFit.some((k) => p + k > 65535 || used(p + k))) continue;
+        add(`port:${p}`, null);
+        bases.push(p);
       }
-      if (got < portsWanted) throw new MachineError('no-free-port', `no free port in ${inv.ports.from}-${inv.ports.to}`);
+      if (bases.length < bare) throw new MachineError('no-free-port', `no free port in ${inv.ports.from}-${inv.ports.to}${offsets.length ? ` with ${offsets.map((k) => `+${k}`).join(', ')} free too` : ''}`);
+      for (const k of offsets) {
+        const r = `port:${bases[0]! + k}`;
+        const l = get.get(r) as Lease | undefined;
+        if (l && same(l, owner)) out.push(l);
+        else if (l) throw new MachineError('busy', `busy: ${holder(l)}`, [l]);
+        else if (listening.has(bases[0]! + k)) throw new MachineError('no-free-port', `port ${bases[0]! + k} is in use by a process outside dibs`);
+        else add(r, bases[0]!);
+      }
     }
     return out;
   });
 }
 
+// `take --wait`: the same call again until it stops being busy or the time is up. No queue: whoever calls first after
+// a give wins, as with a plain take. Only a busy answer is retried; a probe error or a refusal is final.
+export async function takeWaiting(
+  attempt: () => Lease[], waitSec: number, sleepMs: (ms: number) => Promise<void>, nowMs: () => number = Date.now,
+): Promise<Lease[]> {
+  const deadline = nowMs() + waitSec * 1000;
+  for (;;) {
+    try {
+      return attempt();
+    } catch (e) {
+      if (!(e instanceof MachineError) || e.code !== 'busy' || nowMs() >= deadline) throw e;
+    }
+    await sleepMs(Math.min(1000, Math.max(0, deadline - nowMs())));
+  }
+}
+
 // Owner gives back its own leases; no resources means all of them (the `if: always()` step of a run).
 // `force` is the human releasing a lease of an unknown owner when its owner cannot give it back.
+// An id that holds no lease is an error and nothing is released: a typo must not pass for success.
 export function give(db: DatabaseSync, owner: Owner | null, resources: string[], force: boolean): Lease[] {
   return tx(db, () => {
     const get = db.prepare('SELECT * FROM leases WHERE resource = ?');
@@ -202,10 +291,13 @@ export function give(db: DatabaseSync, owner: Owner | null, resources: string[],
       if (!owner || force) throw new MachineError('unknown-resource', 'name the resources, or an owner without --force');
       targets = db.prepare('SELECT * FROM leases WHERE owner_type = ? AND owner_id = ?').all(owner.type, owner.id) as Lease[];
     } else {
-      targets = resources.map((r) => get.get(r) as Lease | undefined).filter((l): l is Lease => !!l);
+      const found = resources.map((r) => get.get(r) as Lease | undefined);
+      const unknown = resources.filter((_, i) => !found[i]);
+      if (unknown.length) throw new MachineError('unknown-lease', `no lease on: ${unknown.join(', ')}`, { resources: unknown });
+      targets = found as Lease[];
       if (!force) {
-        const foreign = targets.filter((l) => !owner || l.owner_type !== owner.type || l.owner_id !== owner.id);
-        if (foreign.length) throw new MachineError('not-owner', `not yours: ${foreign.map((l) => `${l.resource} (${l.owner_type} ${l.owner_id})`).join(', ')}`, foreign);
+        const foreign = targets.filter((l) => !owner || !same(l, owner));
+        if (foreign.length) throw new MachineError('not-owner', `not yours: ${foreign.map(holder).join(', ')}`, foreign);
       }
     }
     for (const l of targets) del.run(l.resource);
@@ -213,19 +305,37 @@ export function give(db: DatabaseSync, owner: Owner | null, resources: string[],
   });
 }
 
-export function list(db: DatabaseSync, pathExists: (p: string) => boolean): Lease[] {
+export function list(db: DatabaseSync, deps: Pick<Deps, 'pathExists' | 'processStart'>): Lease[] {
   return tx(db, () => {
-    pruneCheckouts(db, pathExists);
+    sweep(db, deps);
     return db.prepare('SELECT * FROM leases ORDER BY resource').all() as Lease[];
   });
 }
 
 // Inventory devices with their lease, null when free: a caller picks free ids of a platform, then takes one.
-export function devices(db: DatabaseSync, inv: Inventory, pathExists: (p: string) => boolean): (Device & { lease: Lease | null })[] {
-  const held = new Map(list(db, pathExists).map((l) => [l.resource, l]));
+export function devices(db: DatabaseSync, inv: Inventory, deps: Pick<Deps, 'pathExists' | 'processStart'>): (Device & { lease: Lease | null })[] {
+  const held = new Map(list(db, deps).map((l) => [l.resource, l]));
   return inv.devices.map((d) => ({ ...d, lease: held.get(d.id) ?? null }));
 }
 
-export function prune(db: DatabaseSync, pathExists: (p: string) => boolean): Lease[] {
-  return tx(db, () => pruneCheckouts(db, pathExists));
+export function prune(db: DatabaseSync, deps: Pick<Deps, 'pathExists' | 'processStart'>): Lease[] {
+  return tx(db, () => sweep(db, deps));
+}
+
+// Leases a simulator or emulator that is already running without one, for the owner: the device is not touched.
+export function adopt(db: DatabaseSync, inv: Inventory, owner: Owner, id: string, deps: Deps): Lease {
+  const d = inv.devices.find((x) => x.id === id);
+  if (!d) throw new MachineError('unknown-resource', `"${id}" is not in the inventory`, { resource: id });
+  const key = simKey(d);
+  if (!key) throw new MachineError('not-booted', `${id} is a physical device: take it, there is nothing to adopt`, { resource: id });
+  return tx(db, () => {
+    sweep(db, deps);
+    const l = db.prepare('SELECT * FROM leases WHERE resource = ?').get(id) as Lease | undefined;
+    if (l && same(l, owner)) return l;
+    if (l) throw new MachineError('busy', `busy: ${holder(l)}`, [l]);
+    if (!deps.booted(new Set([d.platform])).has(key)) throw new MachineError('not-booted', `${id} is not booted: take it instead`, { resource: id });
+    const now = deps.now();
+    db.prepare('INSERT INTO leases (resource, owner_type, owner_id, note, taken_at, base_port) VALUES (?, ?, ?, ?, ?, NULL)').run(id, owner.type, owner.id, 'adopted', now);
+    return { resource: id, owner_type: owner.type, owner_id: owner.id, note: 'adopted', taken_at: now, base_port: null };
+  });
 }

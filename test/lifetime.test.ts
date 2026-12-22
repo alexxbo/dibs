@@ -1,0 +1,113 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { join } from 'node:path';
+import { spawn } from 'node:child_process';
+import { doctor } from '../src/doctor.ts';
+import { list, sweep, take, type Owner } from '../src/registry.ts';
+import { cli, cliHome, cliPath, expectExit, inv, json, setup, stubTools } from './helpers.ts';
+
+const START = 'Tue Dec 22 10:00:00 2026';
+const proc = (pid: number, start = START): Owner => ({ type: 'process', id: `${pid}:${start}` });
+const insert = (db: DatabaseSync, resource: string, o: Owner, takenAt = '2026-12-22T10:00:00Z') =>
+  db.prepare('INSERT INTO leases (resource, owner_type, owner_id, note, taken_at) VALUES (?, ?, ?, NULL, ?)').run(resource, o.type, o.id, takenAt);
+
+// Source: "A process owner's leases die with its process, checkout leases die with their path, run leases live until give --run".
+test('sweep drops dead process and removed checkout leases and never run or human leases', () => {
+  const { db } = setup();
+  insert(db, 'pixel-emu', proc(10)); // alive
+  insert(db, 'pixel-emu-2', proc(11)); // pid gone
+  insert(db, 'factory-iPhone-16', proc(12)); // pid reused by a process that started later
+  insert(db, 'port:19000', proc(13)); // pid with the same start time
+  insert(db, 'port:19001', { type: 'checkout', id: '/gone/wt' });
+  insert(db, 'port:19002', { type: 'run', id: '5' }, '2020-01-01T00:00:00Z');
+  insert(db, 'iphone-real', { type: 'human', id: 'human' }, '2020-01-01T00:00:00Z');
+  const starts: Record<number, string | null> = { 10: START, 11: null, 12: 'Tue Dec 22 11:30:00 2026', 13: START };
+  const dead = sweep(db, { pathExists: (p) => p !== '/gone/wt', processStart: (pid) => starts[pid] ?? null });
+  assert.deepEqual(dead.map((l) => l.resource).sort(), ['factory-iPhone-16', 'pixel-emu-2', 'port:19001']);
+  assert.deepEqual((db.prepare('SELECT resource FROM leases ORDER BY resource').all() as { resource: string }[]).map((r) => r.resource), ['iphone-real', 'pixel-emu', 'port:19000', 'port:19002']);
+});
+
+// Source: "Every take, list and doctor sweeps dead owners inside the write transaction."
+test('take, list and doctor each free the lease of a dead owner', () => {
+  const dead = { processStart: () => null as string | null };
+  for (const via of ['take', 'list', 'doctor'] as const) {
+    const { db, deps } = setup(dead);
+    insert(db, 'pixel-emu', proc(10));
+    if (via === 'take') {
+      assert.deepEqual(take(db, inv, { type: 'run', id: '1' }, ['pixel-emu'], null, deps).map((l) => l.owner_id), ['1'], 'taken at once, not busy');
+    } else if (via === 'list') assert.deepEqual(list(db, deps), []);
+    else assert.equal(doctor(db, inv, deps, false).swept.length, 1);
+    if (via !== 'take') assert.equal((db.prepare('SELECT count(*) AS n FROM leases').get() as { n: number }).n, 0, via);
+  }
+});
+
+test('the sweep runs inside the write transaction: another writer is locked out while owners are checked', () => {
+  const { db, deps, home } = setup();
+  insert(db, 'pixel-emu', proc(10));
+  const other = new DatabaseSync(join(home, 'leases.db'), { timeout: 0 });
+  let locked = '';
+  list(db, {
+    ...deps,
+    processStart: () => {
+      try {
+        other.exec('BEGIN IMMEDIATE');
+        other.exec('ROLLBACK');
+      } catch (e) {
+        locked = (e as Error).message;
+      }
+      return START;
+    },
+  });
+  assert.match(locked, /locked/);
+});
+
+// Source: "A process owner's leases die with its process" - a real process, a real ps.
+test('CLI: a lease of a process that exits is gone on the next list', async () => {
+  const home = cliHome();
+  const child = spawn(
+    process.execPath,
+    ['--input-type=module', '-e', `import { execFileSync } from 'node:child_process';
+      const out = execFileSync(process.execPath, ['--disable-warning=ExperimentalWarning', ${JSON.stringify(cliPath)}, 'take', 'port'], { env: process.env, cwd: process.env.TMPDIR });
+      console.log(out.toString().replace(/\\s+/g, ' '));
+      process.stdin.resume();`],
+    { env: { ...process.env, DIBS_HOME: home, MACHINE_HOME: home }, stdio: ['pipe', 'pipe', 'inherit'] },
+  );
+  const line = await new Promise<string>((res) => child.stdout.once('data', (d) => res(String(d))));
+  assert.match(line, new RegExp(`"owner_type": "process", "owner_id": "${child.pid}:`));
+  const during = json(await cli(home, ['list']));
+  assert.match(during.leases[0].resource, /^port:\d+$/);
+  assert.equal(during.leases.length, 1);
+  child.stdin.end();
+  await new Promise((res) => child.on('exit', res));
+  assert.deepEqual(json(await cli(home, ['list'])).leases, []);
+});
+
+// Source: "run leases live until give --run and doctor flags old ones, and doctor flags human leases older than 24 h".
+test('doctor flags run and human leases of 24 h or more, leaves younger ones, and --fix frees old run leases only', () => {
+  const now = '2026-12-22T12:00:00Z';
+  const { db, deps } = setup({ now: () => now });
+  insert(db, 'pixel-emu', { type: 'run', id: '7' }, '2026-12-21T11:00:00Z'); // 25 h
+  insert(db, 'pixel-emu-2', { type: 'run', id: '8' }, '2026-12-21T13:00:00Z'); // 23 h
+  insert(db, 'iphone-real', { type: 'human', id: 'human' }, '2026-12-21T11:00:00Z'); // 25 h
+  insert(db, 'factory-iPhone-16', { type: 'human', id: 'human' }, '2026-12-21T13:00:00Z'); // 23 h
+  const kinds = (r: ReturnType<typeof doctor>) => r.findings.map((f) => [f.kind, f.resource]);
+  assert.deepEqual(kinds(doctor(db, inv, deps, false)), [['old-human-lease', 'iphone-real'], ['old-run-lease', 'pixel-emu']]);
+  const fixed = doctor(db, inv, deps, true);
+  assert.deepEqual(fixed.fixed.map((l) => l.resource), ['pixel-emu']);
+  assert.deepEqual(kinds(fixed), [['old-human-lease', 'iphone-real']]);
+  assert.deepEqual(list(db, deps).map((l) => l.resource), ['factory-iPhone-16', 'iphone-real', 'pixel-emu-2']);
+});
+
+test('CLI: doctor exits 10 while it has findings and 0 when clean', async () => {
+  const home = cliHome();
+  const { env } = stubTools({});
+  expectExit(await cli(home, ['doctor'], { env }), 0);
+  const db = new DatabaseSync(join(home, 'leases.db'));
+  insert(db, 'phone', { type: 'run', id: '7' }, '2020-01-01T00:00:00Z');
+  db.close();
+  const r = await cli(home, ['doctor'], { env });
+  expectExit(r, 10);
+  assert.equal(json(r).findings[0].kind, 'old-run-lease');
+  expectExit(await cli(home, ['doctor', '--fix'], { env }), 0);
+});
