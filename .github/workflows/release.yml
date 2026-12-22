@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   release:
-    runs-on: macos-26
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -44,7 +44,7 @@ jobs:
   # A separate job so "Re-run failed jobs" repeats only the formula bump: the release above already exists.
   formula:
     needs: release
-    runs-on: macos-26
+    runs-on: macos-15
     permissions:
       contents: read
     steps:
