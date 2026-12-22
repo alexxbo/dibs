@@ -10,23 +10,30 @@ import { discover, realIo } from './discover.ts';
 import { probeDeadline, type Platform } from './devices.ts';
 import { bootedSims, listeningPorts } from './devices.ts';
 import { EXIT, MachineError } from './errors.ts';
-import { adopt, devices, give, list, openRegistry, prune, realDeps, take, takeWaiting } from './registry.ts';
+import { adopt, devices, give, list, openRegistry, prune, realDeps, take, takeWaiting, type BootPlan } from './registry.ts';
+import { bootDevice, realBootIo, shutdownDevice, type BootIo } from './boot.ts';
+import { afterGive, bootRows, emulatorLog, reap, rowOf, shutdownRows } from './lifecycle.ts';
+import { simulatorHygiene } from './hygiene.ts';
+import { run as runTool } from './devices.ts';
 import { resolveOwner } from './owner.ts';
 import { doctor } from './doctor.ts';
-import { envSh, ownerEnv } from './env.ts';
+import { envSh, envVars, ownerEnv } from './env.ts';
 import { disk, runInPool, slots } from './pools.ts';
 import { skill } from './skill.ts';
 
 const USAGE = `dibs — leases and pools of this machine
 
-  dibs take <device|class|port|port+N>... [owner] [--note <text>] [--wait <sec>]
-  dibs give [<resource>...] [owner] [--force]
+  dibs take <device|class|port|port+N>... [owner] [--note <text>] [--wait <sec>] [--boot [--headless]]
+  dibs give [<resource>...] [owner] [--force] [--keep-booted]
   dibs adopt <device> [owner]  lease a simulator or emulator that is booted without a lease
   dibs env [owner] [--format json|sh]   the devices and ports one owner holds
-  dibs run --pool <name> [--timeout <sec>] [owner] -- <command>...
+  dibs run [--take <selector>]... [--pool <name>] [--boot [--headless]] [--keep-booted] [--timeout <sec>] [owner] -- <command>...
+  dibs reap                    shut down what dibs booted and nobody has held for limits.idle_minutes
   dibs list
   dibs devices                 discovered devices, each with class, boot state, serial and its lease or null
-  dibs doctor [--fix]          sweep dead owners; flag old run and human leases and devices booted without a lease
+  dibs doctor [--fix] [--delete-unavailable] [--delete-stale-runtimes]
+                               sweep dead owners; flag old run and human leases, devices booted without a lease,
+                               unavailable simulators and unusable runtime images (deleted only with their flag)
   dibs prune
   dibs disk [--path <dir>]
   dibs skill install|remove [--dry-run]   write or delete the agent skill in ~/.agents/skills/dibs and ~/.claude/skills/dibs
@@ -36,12 +43,16 @@ and outside git the process that called dibs (pid plus start time). A human need
 A device is named by id, udid, avd name or serial; a class is ios:iphone, ios:iphone@27 (runtime major), ios:ipad,
 android:phone or android:tablet; tag:<name> uses a tag of inventory.yaml. A class takes the first free device: your own
 lease, then one dibs booted, then a shut-down one, newest runtime first. dibs never creates, clones or erases a device.
+take --boot boots the simulators and emulators it leases (simctl boot and bootstatus; an emulator on a free even console
+port from 5554, headless with --headless or outside a graphical session) and answers when they are ready; it refuses a boot
+past limits.max_booted or limits.memory_budget_gb (exit 14). give shuts down only what dibs booted, unless --keep-booted.
+run holds its --take leases and pool slot while the command runs and kills the command's whole process group at the end.
 Output is JSON on stdout. A resource a|b takes the first free of a and b; busy when none is. port+N is the port N above
 the port taken in the same call. Leases never wait unless you pass --wait; pools wait up to --timeout (default 1800 s).
 A lease of a dead process or a removed worktree is dropped on the next take, list or doctor.
 Exit: 0 ok, 1 usage or error, 2 busy, 3 not a known device or a class with no match, 4 not owner, 5 pool timeout, 6 booted without a lease,
 7 no free port, 8 probe failed (simctl, adb or lsof missing, slow or broken), 9 give of an id that holds no lease,
-10 doctor has findings, 11 registry stayed locked, 12 adopt of a device that is not booted.
+10 doctor has findings, 11 registry stayed locked, 12 adopt of a device that is not booted, 13 boot failed, 14 over the cap or the memory budget.
 \`run\` otherwise exits with the command's code.
 A skill folder that differs from the shipped one is moved to $DIBS_HOME/skill-backups first.
 Home: $DIBS_HOME, else $MACHINE_HOME, else ~/.machine (leases.db, inventory.yaml, optional).`;
@@ -69,6 +80,12 @@ async function main(argv: string[]): Promise<number> {
       force: { type: 'boolean', default: false },
       'dry-run': { type: 'boolean', default: false },
       fix: { type: 'boolean', default: false },
+      boot: { type: 'boolean', default: false },
+      headless: { type: 'boolean', default: false },
+      'keep-booted': { type: 'boolean', default: false },
+      take: { type: 'string', multiple: true },
+      'delete-unavailable': { type: 'boolean', default: false },
+      'delete-stale-runtimes': { type: 'boolean', default: false },
       help: { type: 'boolean', short: 'h', default: false },
     },
   });
@@ -100,6 +117,42 @@ async function main(argv: string[]): Promise<number> {
 
   const out = (v: unknown) => console.log(JSON.stringify(v, null, 2));
   const deps = realDeps(bootedSims, listeningPorts);
+  if (values.headless && !values.boot) throw new Error('--headless needs --boot');
+  let bootIo: BootIo | null = null;
+  const io = () => (bootIo ??= realBootIo(realIo().emulatorBin));
+
+  // Shuts down what dibs booted and nobody has held for limits.idle_minutes. Run before a take, a give and a doctor, so
+  // an idle device does not outlive its time because no daemon watches the clock. A probe that cannot answer skips it there.
+  const reapIdle = (strict: boolean) => {
+    const rows = bootRows(db);
+    if (rows.length === 0) return [];
+    const platforms = new Set<Platform>(rows.map((r) => r.platform));
+    try {
+      return reap(db, inventory().limits, deps.booted(platforms, probeDeadline()), platforms, io(), deps.now());
+    } catch (e) {
+      if (strict || !(e instanceof MachineError) || e.code !== 'probe-failed') throw e;
+      return [];
+    }
+  };
+  // Boots what a take planned. A failed boot shuts down what this call started and gives back what it leased, so a
+  // refused take leaves nothing behind.
+  const bootPlanned = async (plan: BootPlan, o: ReturnType<typeof owner>) => {
+    const started: typeof plan.targets = [];
+    try {
+      for (const t of plan.targets) {
+        started.push(t);
+        await bootDevice(t, io(), { headless: values.headless, timeoutSec: plan.limits.boot_timeout_sec, logPath: emulatorLog(home, t.key) });
+      }
+    } catch (e) {
+      for (const t of started) {
+        shutdownDevice(t, io());
+        db.prepare('DELETE FROM booted WHERE key = ?').run(t.key);
+      }
+      give(db, o, plan.created, false);
+      throw e;
+    }
+  };
+  const newPlan = (): BootPlan => ({ limits: inventory().limits, boot: values.boot, targets: [], created: [] });
 
   if (cmd === 'disk') {
     out(disk(inventory(), values.path ?? homedir()));
@@ -115,18 +168,29 @@ async function main(argv: string[]): Promise<number> {
 
   const db = openRegistry(home);
   try {
+    if (cmd === 'take' || cmd === 'give' || cmd === 'doctor') reapIdle(false);
     switch (cmd) {
       case 'take': {
         const inv = withDevices(rest);
         const o = owner();
-        const attempt = () => take(db, inv, o, rest, values.note ?? null, deps);
+        const plan = newPlan();
+        const attempt = () => {
+          plan.targets.length = plan.created.length = 0; // a retry of --wait plans again
+          return take(db, inv, o, rest, values.note ?? null, deps, plan);
+        };
         const wait = values.wait === undefined ? 0 : num(values.wait, '--wait');
-        out({ leases: await takeWaiting(attempt, wait, (ms) => sleep(ms).then(() => undefined)) });
+        const leases = await takeWaiting(attempt, wait, (ms) => sleep(ms).then(() => undefined));
+        await bootPlanned(plan, o);
+        out({ leases, ...(values.boot && { booted: bootRows(db).filter((r) => plan.targets.some((t) => t.key === r.key)).map((r) => ({ resource: r.resource, platform: r.platform, serial: r.serial })) }) });
         return 0;
       }
       case 'give': {
         const explicit = values.run || values.checkout || values.human;
-        out({ leases: give(db, values.force && !explicit ? null : owner(), rest, values.force) });
+        const given = give(db, values.force && !explicit ? null : owner(), rest, values.force);
+        const claimed = afterGive(db, given, values['keep-booted'], deps.now());
+        const shut = claimed.length ? shutdownRows(db, claimed, io(), deps.now()) : [];
+        out({ leases: given, ...(shut.length && { shutdown: shut }) });
+        if (shut.some((r) => !r.ok)) throw new MachineError('probe-failed', `could not shut down: ${shut.filter((r) => !r.ok).map((r) => `${r.resource} (${r.error})`).join('; ')}`, shut);
         return 0;
       }
       case 'adopt': {
@@ -141,9 +205,38 @@ async function main(argv: string[]): Promise<number> {
         else out(e);
         return 0;
       }
+      case 'reap':
+        out({ shutdown: reapIdle(true) });
+        return 0;
       case 'run': {
-        if (!values.pool) throw new Error('run needs --pool <name>');
-        return await runInPool(db, inventory(), values.pool, owner(), rest, num(values.timeout, '--timeout'));
+        const takes = values.take ?? [];
+        if (!values.pool && takes.length === 0) throw new Error('run needs --pool <name> or --take <selector>');
+        const o = owner();
+        let plan: BootPlan | null = null;
+        let given: string[] = [];
+        const hooks = takes.length === 0 ? {} : {
+          setup: async () => {
+            const inv = withDevices(takes);
+            const p = (plan = newPlan());
+            const wait = values.wait === undefined ? 0 : num(values.wait, '--wait');
+            const attempt = () => {
+              p.targets.length = p.created.length = 0;
+              return take(db, inv, o, takes, values.note ?? null, deps, p);
+            };
+            await takeWaiting(attempt, wait, (ms) => sleep(ms).then(() => undefined));
+            given = p.created;
+            await bootPlanned(p, o);
+            return Object.fromEntries(envVars(ownerEnv(db, inv, o)));
+          },
+          // Only what this run took is given back, and only a device this run booted is shut down.
+          teardown: async () => {
+            if (given.length === 0) return;
+            const leases = give(db, o, given, false);
+            const claimed = afterGive(db, leases, values['keep-booted'], deps.now());
+            if (claimed.length) shutdownRows(db, claimed, io(), deps.now());
+          },
+        };
+        return await runInPool(db, inventory(), values.pool ?? null, o, rest, num(values.timeout, '--timeout'), hooks);
       }
       case 'list':
         out({ leases: list(db, deps), pools: slots(db) });
@@ -167,6 +260,19 @@ async function main(argv: string[]): Promise<number> {
           discovery = e;
         }
         const report = doctor(db, inv, deps, values.fix);
+        try {
+          const simctl = (args: string[]) => runTool('simctl', 'xcrun', ['simctl', ...args], [0], 10_000, probeDeadline());
+          const hygiene = simulatorHygiene(simctl);
+          const wanted = (k: string) => (k === 'unavailable-simulator' ? values['delete-unavailable'] : values['delete-stale-runtimes']);
+          report.findings.push(...hygiene.findings.filter((f) => !wanted(f.kind)));
+          const deleted = hygiene.remove.filter((r) => wanted(r.kind));
+          for (const r of deleted) simctl(r.args);
+          if (deleted.length) report.deleted = deleted.map(({ kind, id }) => ({ kind, id }));
+        } catch (e) {
+          // A Mac without Xcode has no simulators to check; any other failed probe is a finding like the others.
+          if (!(e instanceof MachineError) || e.code !== 'probe-failed') throw e;
+          if ((e.detail as { kind?: string } | undefined)?.kind !== 'missing') report.findings.push({ kind: 'probe-failed', message: e.message, detail: e.detail });
+        }
         if (discovery) report.findings.push({ kind: 'probe-failed', message: discovery.message, detail: discovery.detail });
         out(report);
         return report.findings.length ? EXIT['doctor-findings'] : 0;

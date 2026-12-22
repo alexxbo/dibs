@@ -14,6 +14,7 @@
   "scripts": {
     "build": "rm -rf dist && tsc -p tsconfig.build.json && chmod +x dist/cli.js",
     "test": "node --disable-warning=ExperimentalWarning --test 'test/*.test.ts'",
+    "test:real": "DIBS_REAL_DEVICES=1 node --disable-warning=ExperimentalWarning --test --test-concurrency=1 'test/real/*.test.ts'",
     "typecheck": "tsc",
     "prepack": "npm run build"
   },

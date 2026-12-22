@@ -15,6 +15,12 @@ pools: # how many heavy commands at once; `dibs run --pool <name> -- <cmd>`
 disk: # GB free: a scheduler should not dispatch below the first, a run stops below the second
   dispatch_min_gb: 40
   run_min_gb: 15
+limits: # what `dibs take --boot` may start; devices others booted count too
+  max_booted: 4 # simulators and emulators running at once
+  memory_budget_gb: 18 # default: half of the memory of this Mac (hw.memsize)
+  cost_gb: {ios: 3, android: 4} # what one booted device counts for; measured on an Apple silicon Mac
+  idle_minutes: 30 # shut down a device dibs booted after this long without a lease; 0 never
+  boot_timeout_sec: 300
 # The old form still works: a `devices:` list makes the file an allow-list, and each entry's id is the lease name.
 # devices:
 #   - {id: ios-sim, platform: ios, type: sim, udid: 00000000-0000-0000-0000-000000000000}

@@ -21,9 +21,11 @@ back. Nobody else gets it meanwhile, and nobody waits in a hidden queue.
 - **No waiting by default.** A busy resource fails at once with the holder named, so an agent can pick another device. `--wait <sec>` retries the same take for you, with no queue.
 - **Refuses a device someone booted without a lease.** A simulator or emulator that runs without a lease is not handed out; `dibs adopt` leases it. If `simctl`, `adb` or `lsof` is missing or does not answer, the take fails with its own error instead of guessing that nothing runs.
 - **Finds your devices.** No list to keep: `dibs devices` discovers iOS simulators, Android AVDs and cabled phones, and `dibs take ios:iphone` or `android:tablet` picks a free one by class. dibs never creates, clones or erases a device.
+- **Boots what it leases.** `dibs take ios:iphone --boot` runs `simctl boot` and `simctl bootstatus -b`; `dibs take android:phone --boot [--headless]` starts the emulator on a free even console port from 5554 with `-no-snapshot-save`, waits for `sys.boot_completed` and checks the serial's AVD name before it answers. `dibs give` shuts down only what dibs booted (`--keep-booted` keeps it), and a device dibs booted that nobody holds is shut down after `limits.idle_minutes` (default 30).
+- **A cap on what runs.** `limits.max_booted` (default 4) and a memory budget (default half of `hw.memsize`) count every booted simulator and emulator, whoever booted it, at a cost per device you can set. A boot past either is refused with exit 14.
 - **Free ports.** `port` returns the first port of your range that no lease and no listening process holds, and the same port again to the same owner. `port+4000` adds the port 4000 above it (Maestro next to Metro).
 - **Owners that clean up after themselves.** No timeouts: a lease lives as long as its owner. A worktree's lease ends when its folder is gone, a process's when the process exits.
-- **Pools.** `dibs run --pool native-build -- <command>` limits heavy commands to a number of slots and waits for one.
+- **Pools and runs.** `dibs run [--take <selector>] [--pool <name>] -- <command>` holds the leases and the pool slot for as long as the command runs, then kills the command's whole process group, so a build tool's leftover children cannot keep a device or port busy.
 - **JSON out.** Every command prints JSON, with a stable exit code per failure.
 
 ## Requirements
@@ -68,7 +70,13 @@ dibs give --force ios-sim                 # you, after a lease of an unknown own
 dibs adopt ios-sim                        # lease a simulator that someone booted without a lease
 eval "$(dibs env --format sh)"            # DIBS_DEVICE_<ID>, DIBS_PORT, DIBS_PORT_PLUS_4000 ...
 dibs env                                  # the same as JSON
-dibs doctor [--fix]                       # sweep dead owners, flag old leases and unleased devices
+dibs take ios:iphone --boot               # lease a simulator and boot it; give shuts it down again
+dibs take android:phone --boot --headless # an emulator without a window
+dibs give --keep-booted                   # give back, leave what dibs booted running
+dibs reap                                 # shut down what dibs booted and nobody held for limits.idle_minutes
+dibs run --take ios:iphone --boot -- npm run e2e   # leases and boots for the command, ends them after it
+dibs doctor [--fix]                       # sweep dead owners, flag old leases, unleased devices, unavailable simulators, unusable runtime images
+dibs doctor --delete-unavailable --delete-stale-runtimes   # delete what doctor flagged (each flag deletes one kind)
 dibs list                                 # leases and pool holders
 dibs devices                              # discovered devices with class, boot state, serial and lease
 dibs run --pool native-build --timeout 1200 -- xcodebuild ...   # waits for a slot, then runs
@@ -114,6 +122,36 @@ Leases never wait unless you pass `--wait`. `dibs run` waits for a free pool slo
 command's own code. A nested `dibs run` of a pool the process tree already holds runs at once. A slot of a dead holder
 is freed.
 
+### Booting, limits and idle shutdown
+
+`--boot` boots a device only when it is shut down. A device someone else booted is still refused with exit 6, and a
+device you hold that already runs is left alone. dibs records each device it boots in the registry before the boot starts,
+with the emulator's console port and serial (`dibs env` prints it as `DIBS_SERIAL_<ID>`). If a boot fails, dibs shuts down
+what that call started, gives back what it leased and exits 13. `--headless` starts an emulator with `-no-window -gpu
+swiftshader_indirect`; it is also the default outside a graphical session (over ssh, from a daemon). A simulator has no window of its own, so
+`--headless` changes nothing for iOS: dibs never opens Simulator.app.
+
+No daemon watches the clock: `take`, `give`, `doctor` and `reap` shut down idle devices first. An emulator is
+killed by its recorded serial only when `adb -s <serial> emu avd name` still answers with the AVD dibs started.
+
+Limits go in `inventory.yaml`:
+
+```yaml
+limits:
+  max_booted: 4          # simulators and emulators running at once, whoever booted them
+  memory_budget_gb: 18   # default: half of hw.memsize
+  cost_gb: {ios: 3, android: 4}   # what one booted device counts for
+  idle_minutes: 30       # 0 never shuts down
+  boot_timeout_sec: 300
+```
+
+The default costs are measured, not guessed: on a 36 GiB Apple silicon Mac with iOS 27.3 and Android 16 images, system memory in use rose by about 3.5 GB for an iPhone SE
+simulator and 3.8 GB for a Pixel 10 emulator booted headless. A device that has run for a while uses more.
+
+`doctor` also reads `simctl`: it flags simulators whose runtime is gone (`unavailable-simulator`) and runtime disk images in
+state Unusable (`stale-runtime-volume`, with their size). It deletes nothing unless you pass `--delete-unavailable`
+(`simctl delete <udid>`) or `--delete-stale-runtimes` (`simctl runtime delete <id>`).
+
 ### Exit codes
 
 | Code | Meaning |
@@ -131,6 +169,8 @@ is freed.
 | 10 | `doctor` has findings |
 | 11 | The registry stayed locked for 15 s |
 | 12 | `adopt` of a device that is not booted |
+| 13 | `take --boot`: the device did not boot; nothing it started or leased is left |
+| 14 | `take --boot`: the boot would pass `limits.max_booted` or the memory budget |
 
 `dibs run` otherwise exits with the command's code, or 128 plus the signal number when a signal ended it.
 
@@ -142,16 +182,17 @@ Success prints JSON on stdout:
 { "leases": [ { "resource": "ios-sim", "owner_type": "run", "owner_id": "123456", "note": null, "taken_at": "2026-01-01T10:00:00.000Z", "base_port": null } ] }
 ```
 
-- `take` and `give` print `{ "leases": [...] }` with the leases taken or given. A port lease has `resource` `port:<number>`.
+- `take` and `give` print `{ "leases": [...] }` with the leases taken or given. `take --boot` adds `"booted": [ { "resource", "platform", "serial" } ]` for the devices it booted (`serial` is null for iOS); `give` adds `"shutdown": [ { "resource", "ok", "error"? } ]` when it shut down a device. A shutdown that failed exits 8 and is retried by the next `reap`. A port lease has `resource` `port:<number>`.
 - `list` prints `{ "leases": [...], "pools": [ { "pool", "pid", "owner_type", "owner_id", "command", "started_at" } ] }`.
 - `devices` prints `{ "devices": [ { "id", "platform", "type", "class", "name", "runtime"?, "state", "udid"?, "avd"?, "serial"?, "tags"?, "lease": <lease or null> } ], "warnings": [...] }`. `class` is null when the device fits no class; `state` is `booted`, `shutdown` or `transitional`; a platform whose tool is not installed is left out with a warning.
 - `adopt` prints `{ "leases": [<lease>] }`.
 - `env` prints `{ "owner", "devices": [ { "id", "platform", "type", "udid"?, "avd"?, "serial"? } ], "ports": [ { "port", "derived_from" } ] }`; with `--format sh` it prints `export` lines.
-- `doctor` prints `{ "swept": [...], "fixed": [...], "findings": [ { "kind", "resource"?, "message" } ] }` and exits 10 while there are findings.
+- `reap` prints `{ "shutdown": [ { "resource", "ok" } ] }`.
+- `doctor` prints `{ "swept": [...], "fixed": [...], "deleted"?: [ { "kind", "id" } ], "findings": [ { "kind", "resource"?, "message" } ] }` and exits 10 while there are findings.
 - `disk` prints `{ "path", "free_gb", "dispatch_min_gb", "run_min_gb", "dispatch_ok", "run_ok" }`.
 
 A failure prints one JSON line on stderr: `{ "error": "busy", "message": "...", "detail": ... }`, where `error` is
-`busy`, `unknown-resource`, `booted-without-lease`, `no-free-port`, `not-owner`, `pool-timeout`, `probe-failed`, `unknown-lease`, `registry-locked`, `not-booted` or `error`, and
+`busy`, `unknown-resource`, `booted-without-lease`, `no-free-port`, `not-owner`, `pool-timeout`, `probe-failed`, `unknown-lease`, `registry-locked`, `not-booted`, `boot-failed`, `capacity` or `error`, and
 `detail` depends on the error: the holder leases (a list) for `busy` on named resources and for `not-owner`; `{ resource }` for
 `busy` on an `a|b` choice, `unknown-resource` on a resource name and `booted-without-lease`; `{ pool, holders }` for
 `pool-timeout`, `{ tool, kind }` (kind `missing`, `timeout` or `failed`) for `probe-failed`, `{ resources }` for `unknown-lease` and `{ pool }` for an unknown pool; absent otherwise.

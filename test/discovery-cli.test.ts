@@ -134,7 +134,6 @@ test('CLI: probes run only for what the call needs', async () => {
   const listed = machine(`devices:\n  - {id: phone, platform: ios, type: physical, udid: PHONE-UDID}\n`);
   expectExit(await listed.dibs(['take', 'phone', '--run', 'a']), 0);
   expectExit(await listed.dibs(['env', '--run', 'a']), 0);
-  expectExit(await listed.dibs(['doctor']), 0);
   assert.equal(calls(listed.tools.log), ''); // a listed inventory already holds every field these read
 });
 

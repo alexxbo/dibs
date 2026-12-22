@@ -58,13 +58,39 @@ export function release(db: DatabaseSync, pool: string, pid: number): void {
   tx(db, () => db.prepare('DELETE FROM pool_slots WHERE pool = ? AND pid = ?').run(pool, pid));
 }
 
-// Waits for a slot within timeout (pools wait, leases do not), runs cmd, frees the slot, returns cmd's exit code.
+// Kills the whole process group of a finished command: a build tool or test runner leaves children (Metro, adb
+// servers, emulator helpers) that would otherwise keep the leases' devices and ports busy. TERM first, KILL after a grace.
+export async function killGroup(pgid: number, graceMs = 3000): Promise<void> {
+  const signal = (sig: NodeJS.Signals | 0): boolean => {
+    try {
+      process.kill(-pgid, sig);
+      return true;
+    } catch {
+      return false; // ESRCH: nothing left in the group
+    }
+  };
+  if (!signal('SIGTERM')) return;
+  for (const end = Date.now() + graceMs; Date.now() < end; await sleep(50)) {
+    if (!signal(0)) return;
+  }
+  signal('SIGKILL');
+}
+
+export type RunHooks = {
+  // Runs once the pool slot is held, before the command; the variables it returns are added to the command's environment.
+  setup?: () => Promise<Record<string, string>>;
+  // Runs after the command and its process group are gone, whatever the command did.
+  teardown?: () => Promise<void>;
+};
+
+// Waits for a slot within timeout (pools wait, leases do not), runs cmd in its own process group, kills that group when
+// cmd ends, frees the slot, returns cmd's exit code. Without a pool there is no slot to wait for.
 export async function runInPool(
-  db: DatabaseSync, inv: Inventory, pool: string, owner: Owner, cmd: string[], timeoutSec: number,
+  db: DatabaseSync, inv: Inventory, pool: string | null, owner: Owner, cmd: string[], timeoutSec: number, hooks: RunHooks = {},
 ): Promise<number> {
   if (cmd.length === 0) throw new Error('run needs a command after --');
   const held = (process.env[HELD_ENV] ?? '').split(',').filter(Boolean);
-  const nested = held.includes(pool);
+  const nested = pool === null || held.includes(pool);
   // The slot belongs to dibs while it waits, then to the child: if dibs is killed, the slot stays busy until the command really ends.
   let holder = process.pid;
   if (!nested) {
@@ -80,27 +106,48 @@ export async function runInPool(
     const waited = Date.now() - started;
     if (waited > 1000) console.error(JSON.stringify({ pool, waited_ms: waited }));
   }
+  let tornDown = false;
+  const teardown = async () => {
+    if (!tornDown) await hooks.teardown?.();
+    tornDown = true;
+  };
   try {
+    const extra = (await hooks.setup?.()) ?? {};
     return await new Promise<number>((resolve, reject) => {
       const child = spawn(cmd[0]!, cmd.slice(1), {
         stdio: 'inherit',
-        env: { ...process.env, [HELD_ENV]: nested ? held.join(',') : [...held, pool].join(',') },
+        detached: true,
+        env: { ...process.env, ...extra, ...(pool !== null && { [HELD_ENV]: nested ? held.join(',') : [...held, pool].join(',') }) },
       });
       if (!nested && child.pid) {
         tx(db, () => db.prepare('UPDATE pool_slots SET pid = ? WHERE pool = ? AND pid = ?').run(child.pid!, pool, holder));
         holder = child.pid;
       }
+      // detached makes the child its own group leader, so the terminal's signals no longer reach it: pass them on to the group.
       const sigs = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
-      const forward = (sig: NodeJS.Signals) => child.kill(sig);
+      const forward = (sig: NodeJS.Signals) => {
+        try {
+          process.kill(-child.pid!, sig);
+        } catch {
+          // the group is already gone
+        }
+      };
       for (const s of sigs) process.on(s, forward);
-      child.on('error', reject);
+      child.on('error', (e) => {
+        for (const s of sigs) process.off(s, forward);
+        reject(e);
+      });
       child.on('exit', (code, signal) => {
         for (const s of sigs) process.off(s, forward);
-        resolve(code ?? (signal ? 128 + constants.signals[signal] : 1));
+        killGroup(child.pid!).then(() => resolve(code ?? (signal ? 128 + constants.signals[signal] : 1)), reject);
       });
     });
   } finally {
-    if (!nested) release(db, pool, holder);
+    try {
+      await teardown();
+    } finally {
+      if (!nested) release(db, pool!, holder);
+    }
   }
 }
 

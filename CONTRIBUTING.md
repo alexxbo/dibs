@@ -22,6 +22,9 @@ npm run typecheck
 npm run build
 ```
 
+`npm run test:real` is the marked suite of real devices: it boots one real simulator and one real emulator and shuts each down
+again. It runs only when you ask for it; `npm test` never selects it.
+
 Tests run the TypeScript sources directly. A test states the intent it protects and fails on a describable bug.
 Tests never touch real simulators, emulators or devices: they inject booted devices or use physical-device entries in
 a scratch home folder. Never point a test at your real `~/.machine`. `AGENTS.md` has the rules for agents.

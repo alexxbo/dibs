@@ -3,6 +3,7 @@ import type { Inventory } from './inventory.ts';
 import { MachineError } from './errors.ts';
 import { probeDeadline, simKey, type Platform } from './devices.ts';
 import { deviceKeys } from './catalog.ts';
+import { bootRows } from './lifecycle.ts';
 import { sweep, tx, type Deps, type Lease } from './registry.ts';
 
 // A run lease should end with its run's `give --run`; a human lease with the human's give. Neither has a timeout,
@@ -10,8 +11,8 @@ import { sweep, tx, type Deps, type Lease } from './registry.ts';
 export const RUN_MAX_HOURS = 24;
 export const HUMAN_MAX_HOURS = 24;
 
-export type Finding = { kind: 'old-run-lease' | 'old-human-lease' | 'booted-without-lease' | 'probe-failed'; resource?: string; message: string; detail?: unknown };
-export type Report = { swept: Lease[]; fixed: Lease[]; findings: Finding[] };
+export type Finding = { kind: 'old-run-lease' | 'old-human-lease' | 'booted-without-lease' | 'probe-failed' | 'unavailable-simulator' | 'stale-runtime-volume'; resource?: string; message: string; detail?: unknown };
+export type Report = { swept: Lease[]; fixed: Lease[]; findings: Finding[]; deleted?: { kind: string; id: string }[] };
 
 export function doctor(db: DatabaseSync, inv: Inventory, deps: Deps, fix: boolean): Report {
   return tx(db, () => {
@@ -39,8 +40,9 @@ export function doctor(db: DatabaseSync, inv: Inventory, deps: Deps, fix: boolea
       try {
         const booted = deps.booted(platforms, probeDeadline());
         const leased = new Set((db.prepare('SELECT resource FROM leases').all() as { resource: string }[]).map((r) => r.resource));
+        const ours = new Set(bootRows(db).map((r) => r.key)); // booted by dibs and idle: `reap` shuts it down
         for (const d of sims) {
-          if (booted.has(simKey(d)!) && !deviceKeys(d).some((k) => leased.has(k))) {
+          if (booted.has(simKey(d)!) && !ours.has(simKey(d)!) && !deviceKeys(d).some((k) => leased.has(k))) {
             findings.push({ kind: 'booted-without-lease', resource: d.id, message: `${d.id} is booted without a lease; dibs adopt ${d.id} leases it` });
           }
         }

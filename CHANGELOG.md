@@ -28,8 +28,28 @@ All notable changes to this project are documented here. The format follows
 - `dibs skill install|remove [--dry-run]` writes or deletes an Agent Skills folder in `~/.agents/skills/dibs` and `~/.claude/skills/dibs`, with a backup of a different folder. The skill is in `skills/dibs` and ships in the npm package.
 - A Claude Code plugin `dibs-guard`, in the marketplace `dibs` of this repository, denies a bare `simctl boot`, `simctl create`, `simctl clone` and `emulator -avd` and names `dibs take`.
 - A registry folder the process cannot write fails with a message that names the sandbox rule; outside git, an unreadable process owner says to pass `--run <id>`. A sweep keeps a process-owned lease whose process exists but whose start time `ps` cannot be read (a sandbox that blocks `ps`).
+- `dibs take --boot [--headless]` boots what it leases and answers when it is ready: `simctl boot` and `bootstatus -b` for
+  a simulator; for an emulator an explicit free even console port from 5554 to 5682, `-no-snapshot-save`, headless
+  (`-no-window -gpu swiftshader_indirect`) with `--headless` or outside a graphical session, a wait for `sys.boot_completed`
+  and a check of `adb -s <serial> emu avd name`. The registry records each booted device and its serial; `dibs env` prints
+  `DIBS_SERIAL_<ID>`. A failed boot exits 13 and leaves nothing leased or running.
+- `dibs give` shuts down only a device dibs booted (`--keep-booted` keeps it running); a device dibs booted and nobody holds
+  is shut down after `limits.idle_minutes` (default 30) by the next `take`, `give`, `doctor` or `dibs reap`.
+- `limits` in `inventory.yaml`: `max_booted` (default 4), `memory_budget_gb` (default half of `hw.memsize`), `cost_gb` per
+  platform (defaults 3 and 4, measured), `idle_minutes` and `boot_timeout_sec`. A boot past the cap or the budget exits 14.
+- `dibs run [--take <selector>] [--pool <name>] -- <command>` holds the leases (booting them with `--boot`) and the pool
+  slot while the command runs, sets `DIBS_*` variables for it, and kills its whole process group when it ends.
+- `dibs doctor` flags unavailable simulators and unusable runtime disk images; `--delete-unavailable` and
+  `--delete-stale-runtimes` delete them. Nothing is deleted without a flag.
+- `npm run test:real` runs a marked suite that boots one real simulator and one real emulator; it never runs in `npm test`.
 
 ### Changed
+
+- **Breaking:** `dibs run` starts its command in its own process group and ends the group with it: a command that left
+  background children behind no longer keeps them, and a command that reads the terminal no longer owns it.
+- The registry is schema 4 (a table of the devices dibs booted). A registry of an earlier version is upgraded in place and
+  keeps its leases; an older dibs refuses the upgraded file. `dibs doctor` no longer flags a booted device that dibs booted itself.
+- `dibs doctor` also runs `xcrun simctl` (`list devices`, `runtime list`) when Xcode is installed.
 
 - An inventory that lists `devices:` keeps working as before: it is the allow-list, its ids stay the lease names, and a
   take of plain ids probes nothing new. Without a `devices:` list, every discovered device can be leased and `dibs doctor`
@@ -53,7 +73,7 @@ All notable changes to this project are documented here. The format follows
   Only the platforms a take needs are probed. The booted state is read under the write lock, and a take of a device another owner holds answers busy before any probe runs.
 - Leases of a dead process or a removed worktree are dropped inside the write transaction of every take, list and doctor.
   Run leases live until `give --run`; `doctor` flags run and human leases older than 24 h.
-- The registry is schema 3. A registry of an earlier version is upgraded in place on first use and keeps its leases and pool
+- The registry is schema 4 (earlier: 3). A registry of an earlier version is upgraded in place on first use and keeps its leases and pool
   slots. An older dibs refuses the upgraded file.
 
 - The tool is compiled to `dist/cli.js` and needs Node.js 24 or later.

@@ -1,0 +1,99 @@
+import type { DatabaseSync } from 'node:sqlite';
+import { totalmem } from 'node:os';
+import { join } from 'node:path';
+import type { Limits } from './inventory.ts';
+import type { Platform } from './devices.ts';
+import { MachineError } from './errors.ts';
+import { tx, type Lease } from './registry.ts';
+import { shutdownDevice, type BootIo, type BootTarget, type ShutdownResult } from './boot.ts';
+
+// A device dibs booted. The row is written before the boot starts, so a crash in between leaves a trace that `reap` and
+// `doctor` read instead of a simulator nobody can account for. `idle_since` is null while someone holds the lease.
+export type BootRow = { key: string; resource: string; platform: Platform; serial: string | null; port: number | null; booted_at: string; idle_since: string | null };
+
+export const rowOf = (r: BootRow): BootTarget => ({ resource: r.resource, platform: r.platform, key: r.key, serial: r.serial, port: r.port });
+
+// A row of a device that is not running is dropped, but not while its boot may still be in progress.
+export const BOOT_GRACE_MS = 10 * 60_000;
+
+export const bootRows = (db: DatabaseSync): BootRow[] => db.prepare('SELECT * FROM booted ORDER BY booted_at').all() as BootRow[];
+
+// hw.memsize, which is what Node reports as total memory on macOS.
+export const memoryBudgetGb = (l: Limits, totalBytes = totalmem()): number => l.memory_budget_gb ?? totalBytes / 2 ** 30 / 2;
+
+export type Running = { ios: number; android: number };
+
+// Refuses a boot that would pass the cap or the memory budget. Running devices count whoever booted them.
+export function checkCapacity(l: Limits, running: Running, adding: Running, totalBytes = totalmem()): void {
+  const after = { ios: running.ios + adding.ios, android: running.android + adding.android };
+  const count = after.ios + after.android;
+  const gb = after.ios * l.cost_gb.ios + after.android * l.cost_gb.android;
+  const budget = memoryBudgetGb(l, totalBytes);
+  const detail = { running, adding, max_booted: l.max_booted, memory_gb: gb, memory_budget_gb: budget };
+  if (count > l.max_booted) throw new MachineError('capacity', `booting would run ${count} simulators and emulators; the cap is ${l.max_booted}`, detail);
+  if (gb > budget) throw new MachineError('capacity', `booting would count ${gb} GB of devices; the memory budget is ${budget} GB`, detail);
+}
+
+export const markIdle = (db: DatabaseSync, resources: string[], now: string): void => {
+  const mark = db.prepare('UPDATE booted SET idle_since = ? WHERE resource = ? AND idle_since IS NULL');
+  for (const r of resources) mark.run(now, r);
+};
+
+// After a give: a device dibs booted that nobody holds now. With keep it stays running and starts its idle time;
+// otherwise its row is claimed (so no take counts it as free) and it is returned for shutdown. A lease taken again in
+// between keeps its device.
+export function afterGive(db: DatabaseSync, given: Lease[], keep: boolean, now: string): BootRow[] {
+  return tx(db, () => {
+    const out: BootRow[] = [];
+    const lease = db.prepare('SELECT 1 FROM leases WHERE resource = ?');
+    const row = db.prepare('SELECT * FROM booted WHERE resource = ?');
+    for (const l of given) {
+      const r = row.get(l.resource) as BootRow | undefined;
+      if (!r || lease.get(l.resource)) continue;
+      if (keep) markIdle(db, [l.resource], now);
+      else {
+        db.prepare('DELETE FROM booted WHERE key = ?').run(r.key);
+        out.push(r);
+      }
+    }
+    return out;
+  });
+}
+
+// A shutdown that failed keeps its row, idle now, so the next reap tries again instead of losing the device.
+export function shutdownRows(db: DatabaseSync, rows: BootRow[], io: BootIo, now: string): ShutdownResult[] {
+  return rows.map((r) => {
+    const res = shutdownDevice(rowOf(r), io);
+    if (!res.ok) {
+      db.prepare('INSERT OR REPLACE INTO booted (key, resource, platform, serial, port, booted_at, idle_since) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+        r.key, r.resource, r.platform, r.serial, r.port, r.booted_at, now,
+      );
+    }
+    return res;
+  });
+}
+
+// Shuts down what dibs booted and nobody has held for idle_minutes; drops rows of devices that no longer run.
+// `running` is the set of keys the platform tools report; a platform not in `probed` is not judged.
+export function reap(db: DatabaseSync, l: Limits, running: Set<string>, probed: Set<Platform>, io: BootIo, now: string): ShutdownResult[] {
+  const claimed = tx(db, () => {
+    const out: BootRow[] = [];
+    const lease = db.prepare('SELECT 1 FROM leases WHERE resource = ?');
+    for (const r of bootRows(db)) {
+      if (!probed.has(r.platform)) continue;
+      const age = Date.parse(now) - Date.parse(r.booted_at);
+      const gone = !running.has(r.key) && age > BOOT_GRACE_MS;
+      const idle = r.idle_since !== null && l.idle_minutes > 0 && Date.parse(now) - Date.parse(r.idle_since) >= l.idle_minutes * 60_000;
+      if (lease.get(r.resource)) continue;
+      if (gone) db.prepare('DELETE FROM booted WHERE key = ?').run(r.key);
+      else if (idle) {
+        db.prepare('DELETE FROM booted WHERE key = ?').run(r.key);
+        out.push(r);
+      }
+    }
+    return out;
+  });
+  return shutdownRows(db, claimed, io, now);
+}
+
+export const emulatorLog = (home: string, avd: string) => join(home, `emulator-${avd}.log`);
