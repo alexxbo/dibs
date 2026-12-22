@@ -120,14 +120,14 @@ export function stubDiscovery(o: { simctl: unknown; capabilities: Record<string,
   mkdirSync(dir);
   writeFileSync(join(dir, 'simctl.json'), JSON.stringify(o.simctl));
   const all = (o.simctl as { devices: Record<string, { state: string }[]> }).devices;
-  const booted = Object.fromEntries(Object.entries(all).map(([rt, ds]) => [rt, ds.filter((d) => d.state === 'Booted')]));
+  const booted = Object.fromEntries(Object.entries(all).map(([rt, ds]) => [rt, ds.filter((d) => d.state !== 'Shutdown')]));
   writeFileSync(join(dir, 'booted.json'), JSON.stringify({ devices: booted }));
   writeFileSync(join(dir, 'xctrace.txt'), o.xctrace);
   writeFileSync(join(dir, 'avds.txt'), o.avds.join('\n') + '\n');
   writeFileSync(join(dir, 'adb.txt'), o.adb ?? 'List of devices attached\n');
   for (const [name, caps] of Object.entries(o.capabilities)) writeFileSync(join(dir, `caps-${name}.json`), JSON.stringify(caps));
   const log = join(bin, 'calls.log');
-  sh('xcrun', `echo "xcrun $*" >> "${log}"\ncase "$*" in\n  "simctl list -j") cat "${dir}/simctl.json" ;;\n  "simctl list devices booted -j") cat "${dir}/booted.json" ;;\n  "xctrace list devices") cat "${dir}/xctrace.txt" ;;\n  *) echo "stand-in xcrun: unexpected $*" >&2; exit 2 ;;\nesac\n`);
+  sh('xcrun', `echo "xcrun $*" >> "${log}"\ncase "$*" in\n  "simctl list -j") cat "${dir}/simctl.json" ;;\n  "simctl list devices -j") cat "${dir}/booted.json" ;;\n  "xctrace list devices") cat "${dir}/xctrace.txt" ;;\n  *) echo "stand-in xcrun: unexpected $*" >&2; exit 2 ;;\nesac\n`);
   sh('plutil', `name=$(basename "$(dirname "$(dirname "$(dirname "$5")")")" .simdevicetype)\ncat "${dir}/caps-$name.json"\n`);
   sh('adb', `echo "adb $*" >> "${log}"\nif [ "$1" = devices ]; then cat "${dir}/adb.txt"; exit 0; fi\nexit 1\n`);
   sh('emulator', `echo "emulator $*" >> "${log}"\n[ "$1" = "-list-avds" ] && cat "${dir}/avds.txt"\n`);

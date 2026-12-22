@@ -1,8 +1,8 @@
-// Intent (task "discover devices by class"): with no inventory.yaml, `dibs devices` lists discovered devices and
+// Intent: with no inventory.yaml, `dibs devices` lists discovered devices and
 // `dibs take <class>` leases one by the pick rules, without ever creating, booting, cloning or erasing a device.
 // The tools are stand-ins that answer with recorded output (see discovery.test.ts for the fixtures).
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -13,21 +13,27 @@ const SE = '7DFC7024-088F-46B6-80D2-15216D206FA6';
 const PRO_MAX = '0F2816C9-13A9-4464-8CA0-C37A1E18013B';
 const PRO_MAX_2 = 'C70AC810-E807-4904-851E-0BDBC7884C9B'; // booted in the recording
 
-function machine(inventory?: string) {
+function machine(inventory?: string, edit: (simctl: any) => void = () => {}) {
   const home = scratch();
   if (inventory !== undefined) writeFileSync(join(home, 'inventory.yaml'), inventory);
   for (const n of ['Pixel_10', 'Medium_Tablet']) {
     mkdirSync(join(home, 'avd', `${n}.avd`), { recursive: true });
     writeFileSync(join(home, 'avd', `${n}.avd`, 'config.ini'), fixture(`avd/${n}.config.ini`));
   }
+  const simctl = JSON.parse(fixture('simctl-list.json'));
+  edit(simctl);
   const tools = stubDiscovery({
-    simctl: JSON.parse(fixture('simctl-list.json')),
+    simctl,
     capabilities: JSON.parse(fixture('capabilities.json')),
     xctrace: fixture('xctrace-devices.txt'),
     avds: ['Pixel_10', 'Medium_Tablet'],
   });
+  const script = (name: string, body: string) => {
+    writeFileSync(join(tools.bin, name), `#!/bin/sh\n${body}\n`);
+    chmodSync(join(tools.bin, name), 0o755);
+  };
   const dibs = (args: string[]) => cli(home, args, { env: { ...tools.env, ANDROID_AVD_HOME: join(home, 'avd') } });
-  return { home, tools, dibs };
+  return { home, tools, dibs, script };
 }
 
 const calls = (log: string) => {
@@ -88,4 +94,76 @@ test('CLI: inventory.yaml overrides pin an id, exclude a device and keep the old
   assert.equal(json(await old.dibs(['take', 'sim', '--run', 'a'])).leases[0].resource, 'sim');
   expectExit(await old.dibs(['take', 'ios:iphone', '--run', 'b']), 2); // only the listed simulator is leasable, and a holds it
   expectExit(await old.dibs(['take', PRO_MAX, '--run', 'b']), 3); // not in the old list
+});
+
+const NO_XCODE = 'echo \'xcrun: error: unable to find utility "simctl", not a developer tool or in PATH\' >&2; exit 72';
+
+test('CLI: a Mac without Xcode (xcrun exits 72) lists Android devices and warns; a class take for iOS is exit 8', async () => {
+  const m = machine();
+  m.script('xcrun', NO_XCODE);
+  const r = await m.dibs(['devices']);
+  expectExit(r, 0);
+  assert.deepEqual((json(r).devices as { platform: string }[]).map((d) => d.platform), ['android', 'android']);
+  assert.match(json(r).warnings[0], /ios not listed/);
+  assert.equal(json(await m.dibs(['take', 'Pixel_10', '--run', 'a'])).leases[0].resource, 'Pixel_10');
+  const c = await m.dibs(['take', 'ios:iphone', '--run', 'a']);
+  expectExit(c, 8);
+  assert.equal(errorJson(c).error, 'probe-failed');
+});
+
+test('CLI: without the emulator binary adb still lists cabled phones, and android:phone is exit 8', async () => {
+  const m = machine();
+  rmSync(join(m.tools.bin, 'emulator'));
+  writeFileSync(join(m.tools.bin, 'data', 'adb.txt'), 'List of devices attached\nR58M123ABC\tdevice\n');
+  const r = await m.dibs(['devices']);
+  expectExit(r, 0);
+  assert.ok((json(r).devices as { id: string }[]).some((d) => d.id === 'R58M123ABC'));
+  assert.match(json(r).warnings.join(), /AVDs not listed/);
+  expectExit(await m.dibs(['take', 'android:phone', '--run', 'a']), 8);
+});
+
+test('CLI: probes run only for what the call needs', async () => {
+  const none = machine();
+  expectExit(await none.dibs(['take', 'port', 'port+4000', '--run', 'a']), 0);
+  assert.equal(calls(none.tools.log), ''); // a port names no device
+
+  const classTake = machine();
+  expectExit(await classTake.dibs(['take', 'ios:iphone', '--run', 'a']), 0);
+  assert.doesNotMatch(calls(classTake.tools.log), /xctrace|adb|emulator/); // a class never matches a cabled device
+
+  const listed = machine(`devices:\n  - {id: phone, platform: ios, type: physical, udid: PHONE-UDID}\n`);
+  expectExit(await listed.dibs(['take', 'phone', '--run', 'a']), 0);
+  expectExit(await listed.dibs(['env', '--run', 'a']), 0);
+  expectExit(await listed.dibs(['doctor']), 0);
+  assert.equal(calls(listed.tools.log), ''); // a listed inventory already holds every field these read
+});
+
+test('CLI: doctor reports a failing discovery probe as a finding with exit 10, not exit 8', async () => {
+  const m = machine();
+  m.script('xcrun', 'exit 1');
+  const r = await m.dibs(['doctor']);
+  expectExit(r, 10);
+  assert.equal(json(r).findings[0].kind, 'probe-failed');
+});
+
+test('CLI: a lease taken before a pin or before the devices: list was dropped still holds the simulator', async () => {
+  const m = machine();
+  expectExit(await m.dibs(['take', SE, '--run', 'a']), 0);
+  writeFileSync(join(m.home, 'inventory.yaml'), `pin: {ci-phone: ${SE}}\n`);
+  const b = await m.dibs(['take', 'ci-phone', '--run', 'b']);
+  expectExit(b, 2);
+  assert.match(errorJson(b).message, /run a/);
+  const d = (json(await m.dibs(['devices'])).devices as { id: string; lease: { owner_id: string } | null }[]).find((x) => x.id === 'ci-phone')!;
+  assert.equal(d.lease?.owner_id, 'a');
+  expectExit(await m.dibs(['take', 'ios:iphone', '--run', 'b']), 0); // the other free iPhone, not the held one
+  assert.equal(json(await m.dibs(['list'])).leases.length, 2);
+});
+
+test('CLI: a simulator that is booting or shutting down is not free for a class take', async () => {
+  const m = machine(undefined, (s) => {
+    for (const d of s.devices['com.apple.CoreSimulator.SimRuntime.iOS-27-3']) if (d.udid === PRO_MAX) d.state = 'Booting';
+  });
+  assert.equal(json(await m.dibs(['take', 'ios:iphone', '--run', 'a'])).leases[0].resource, SE);
+  expectExit(await m.dibs(['take', 'ios:iphone', '--run', 'b']), 2);
+  expectExit(await m.dibs(['take', PRO_MAX, '--run', 'b']), 6);
 });

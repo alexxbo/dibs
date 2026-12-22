@@ -26,7 +26,9 @@ Gate: `npm test`, `npm run typecheck`, `npm run build`.
   from a test. Inject `booted` and `listening` sets through `Deps`, or use `type: physical` inventory entries, which
   skip the simulator check.
 - A CLI test whose answer depends on what a probe sees puts stand-in `xcrun`, `adb` and `lsof` scripts first on `PATH`
-  (`stubTools` in `test/helpers.ts`), so no probe reads the real machine.
+  (`stubTools` in `test/helpers.ts`), so no probe reads the real machine. A test of discovery also needs `plutil` and
+  `emulator` stand-ins that answer with recorded output: use `stubDiscovery`, and keep `ANDROID_HOME` and
+  `ANDROID_AVD_HOME` in the scratch home (`cli()` does).
 - Tests and manual runs use a scratch home (`DIBS_HOME` or `MACHINE_HOME` under a temp folder), never `~/.machine`.
 - Behaviour is a contract that other projects call: exit codes, JSON shapes, `MACHINE_HOME` and `MACHINE_POOLS_HELD`
   stay as they are unless a change says otherwise in `CHANGELOG.md`.

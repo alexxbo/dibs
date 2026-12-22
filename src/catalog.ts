@@ -2,7 +2,7 @@ import type { Device, Inventory } from './inventory.ts';
 import type { Platform } from './devices.ts';
 
 const keyOf = (d: Device): string | undefined => d.udid ?? d.avd ?? d.serial;
-const keys = (d: Device): string[] => [d.id, d.udid, d.avd, d.serial].filter((k): k is string => !!k);
+export const keys = (d: Device): string[] => [d.id, d.udid, d.avd, d.serial].filter((k): k is string => !!k);
 
 const CLASS = /^(ios|android):([a-z]+)(?:@(\d+))?$/;
 const TAG = /^tag:(.+)$/;
@@ -10,10 +10,19 @@ const TAG = /^tag:(.+)$/;
 // A selector that names many devices; a lease takes one of them, like `a|b`.
 export const isGroupSelector = (s: string): boolean => s.includes('|') || CLASS.test(s) || TAG.test(s);
 
+const PORT = /^port(\+\d+)?$/;
+// Selectors that name a device; `port` and `port+N` name none.
+export const deviceSelectors = (selectors: string[]): string[] => selectors.filter((s) => !PORT.test(s));
+export const isClassSelector = (s: string): boolean => s.split('|').every((p) => CLASS.test(p));
+
+// A lease is stored under the id the device had when it was taken; a pin or a dropped devices: list renames the
+// id later, so every name of the device can hold its lease.
+export const leaseKeys = keys;
+
 // The platforms a take must discover for these selectors; a plain id could be on either, so it asks for both.
 export function platformsOf(selectors: string[]): Set<Platform> {
   const out = new Set<Platform>();
-  for (const part of selectors.flatMap((s) => s.split('|'))) {
+  for (const part of deviceSelectors(selectors).flatMap((s) => s.split('|'))) {
     const m = CLASS.exec(part);
     if (m) out.add(m[1] as Platform);
     else {

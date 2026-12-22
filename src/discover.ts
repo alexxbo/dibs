@@ -5,7 +5,7 @@ import type { Device } from './inventory.ts';
 import { MachineError } from './errors.ts';
 import { run, runningEmulators, type Platform } from './devices.ts';
 
-// Discovery only reads: it never creates, clones, boots or erases a device (factory ADR 0022).
+// Discovery only reads: it never creates, clones, boots or erases a device.
 export type Discovered = { devices: Device[]; warnings: string[] };
 
 type SimType = { identifier: string; name?: string; productFamily?: string; bundlePath?: string };
@@ -96,7 +96,7 @@ export function androidSdk(env: NodeJS.ProcessEnv = process.env): string {
 }
 
 export type Io = {
-  tool: (tool: string, cmd: string, args: string[]) => string;
+  tool: (tool: string, cmd: string, args: string[], limitMs?: number) => string;
   readFile: (path: string) => string | null;
   avdHome: string;
   emulatorBin: string;
@@ -106,7 +106,7 @@ export type Io = {
 export function realIo(deadline?: number, env: NodeJS.ProcessEnv = process.env): Io {
   const bin = join(androidSdk(env), 'emulator/emulator');
   return {
-    tool: (tool, cmd, args) => run(tool, cmd, args, [0], 10_000, deadline),
+    tool: (tool, cmd, args, limitMs = 10_000) => run(tool, cmd, args, [0], limitMs, deadline),
     readFile: (p) => {
       try {
         return readFileSync(p, 'utf8');
@@ -120,7 +120,9 @@ export function realIo(deadline?: number, env: NodeJS.ProcessEnv = process.env):
   };
 }
 
-function discoverIos(io: Io, warnings: string[]): Device[] {
+type Opts = { tolerateMissing: boolean; cabled: boolean };
+
+function discoverIos(io: Io, warnings: string[], o: Opts): Device[] {
   let catalog: SimctlCatalog;
   try {
     catalog = JSON.parse(io.tool('simctl', 'xcrun', ['simctl', 'list', '-j']));
@@ -136,9 +138,11 @@ function discoverIos(io: Io, warnings: string[]): Device[] {
       return null; // corrupt or missing metadata makes this type unsuitable; other phone types stay
     }
   });
+  if (!o.cabled) return sims;
   let cabled: Device[] = [];
   try {
-    cabled = parseXctrace(io.tool('xctrace', 'xcrun', ['xctrace', 'list', 'devices']));
+    // A short limit of its own: a slow xctrace must not use up the time the Android probes after it need.
+    cabled = parseXctrace(io.tool('xctrace', 'xcrun', ['xctrace', 'list', 'devices'], XCTRACE_LIMIT_MS));
   } catch (e) {
     if (!(e instanceof MachineError)) throw e;
     warnings.push(`cabled iOS devices not listed: ${e.message}`);
@@ -161,17 +165,27 @@ const physicalAndroid = (io: Io, serial: string): Device => {
   return { id: serial, platform: 'android', type: 'physical', serial, name: get('getprop', 'ro.product.model') || serial, class: androidClass(sw), state: 'booted' };
 };
 
-function discoverAndroid(io: Io, warnings: string[]): Device[] {
+const XCTRACE_LIMIT_MS = 4000;
+
+function discoverAndroid(io: Io, warnings: string[], o: Opts): Device[] {
   // adb answers the boot state, so a missing adb fails the platform even though `emulator -list-avds` works.
   const running = io.running();
-  const names = io.tool('emulator', io.emulatorBin, ['-list-avds']).split('\n').map((l) => l.trim()).filter((l) => /^[\w.-]+$/.test(l));
+  let listed = '';
+  try {
+    listed = io.tool('emulator', io.emulatorBin, ['-list-avds']);
+  } catch (e) {
+    // platform-tools alone (adb, no emulator) is a normal setup for cabled phones.
+    if (!(e instanceof MachineError) || !o.tolerateMissing || (e.detail as { kind?: string } | undefined)?.kind !== 'missing') throw e;
+    warnings.push(`AVDs not listed: ${e.message}`);
+  }
+  const names = listed.split('\n').map((l) => l.trim()).filter((l) => /^[\w.-]+$/.test(l));
   const avds: Device[] = names.map((name) => {
     const serial = running.get(name);
     const info = parseAvdConfig(name, io.readFile(join(io.avdHome, `${name}.avd`, 'config.ini')));
     return { id: name, platform: 'android', type: 'sim', avd: name, ...info, state: serial ? 'booted' : 'shutdown', ...(serial && { serial }) };
   });
   const cabled: Device[] = [];
-  for (const line of io.tool('adb', 'adb', ['devices']).split('\n')) {
+  for (const line of o.cabled ? io.tool('adb', 'adb', ['devices']).split('\n') : []) {
     const [serial, state] = line.split('\t');
     if (!serial || !state || serial.startsWith('emulator-')) continue;
     if (state.trim() !== 'device') warnings.push(`android device ${serial} is ${state.trim()}, not listed`);
@@ -182,13 +196,13 @@ function discoverAndroid(io: Io, warnings: string[]): Device[] {
 
 // A platform whose tool is not installed is left out with a warning when `tolerateMissing`: a Mac without the Android
 // tools still lists iOS devices. Any other probe failure is an error, as everywhere else.
-export function discover(platforms: Set<Platform>, io: Io, tolerateMissing: boolean): Discovered {
+export function discover(platforms: Set<Platform>, io: Io, tolerateMissing: boolean, cabled = true): Discovered {
   const warnings: string[] = [];
   const devices: Device[] = [];
   for (const [platform, find] of [['ios', discoverIos], ['android', discoverAndroid]] as const) {
     if (!platforms.has(platform)) continue;
     try {
-      devices.push(...find(io, warnings));
+      devices.push(...find(io, warnings, { tolerateMissing, cabled }));
     } catch (e) {
       const d = (e as MachineError).detail as { kind?: string } | undefined;
       if (!tolerateMissing || !(e instanceof MachineError) || d?.kind !== 'missing') throw e;

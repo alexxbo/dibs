@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { existsSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { loadInventory, type Inventory } from './inventory.ts';
-import { buildCatalog, isGroupSelector, platformsOf } from './catalog.ts';
+import { buildCatalog, deviceSelectors, isClassSelector, isGroupSelector, platformsOf } from './catalog.ts';
 import { discover, realIo } from './discover.ts';
 import { probeDeadline, type Platform } from './devices.ts';
 import { bootedSims, listeningPorts } from './devices.ts';
@@ -37,7 +37,7 @@ lease, then one dibs booted, then a shut-down one, newest runtime first. dibs ne
 Output is JSON on stdout. A resource a|b takes the first free of a and b; busy when none is. port+N is the port N above
 the port taken in the same call. Leases never wait unless you pass --wait; pools wait up to --timeout (default 1800 s).
 A lease of a dead process or a removed worktree is dropped on the next take, list or doctor.
-Exit: 0 ok, 1 usage or error, 2 busy, 3 not in inventory, 4 not owner, 5 pool timeout, 6 booted without a lease,
+Exit: 0 ok, 1 usage or error, 2 busy, 3 not a known device or a class with no match, 4 not owner, 5 pool timeout, 6 booted without a lease,
 7 no free port, 8 probe failed (simctl, adb or lsof missing, slow or broken), 9 give of an id that holds no lease,
 10 doctor has findings, 11 registry stayed locked, 12 adopt of a device that is not booted.
 \`run\` otherwise exits with the command's code.
@@ -78,17 +78,22 @@ async function main(argv: string[]): Promise<number> {
 
   const home = process.env.DIBS_HOME ?? process.env.MACHINE_HOME ?? join(homedir(), '.machine');
   const inventory = () => loadInventory(join(home, 'inventory.yaml'));
-  // The inventory with its device list filled by discovery. An old-style inventory that lists its devices and a take
-  // of plain ids needs no discovery: the answer is what the file says, as before.
+  // The inventory with its device list filled by discovery. Discovery runs only when the answer needs it: not for
+  // `port`, not for a listed (old-style) inventory unless a selector is a class or a tag, and a class-only call
+  // neither lists cabled devices nor tolerates a missing tool (exit 8, not "no device matches").
   const warnings: string[] = [];
   const withDevices = (selectors: string[] | null): Inventory => {
     const inv = inventory();
-    if (selectors && inv.listed && !selectors.some((s) => s.split('|').some(isGroupSelector))) return inv;
-    const platforms: Set<Platform> = selectors ? platformsOf(selectors) : new Set(['ios', 'android']);
-    const found = discover(platforms, realIo(probeDeadline()), true);
+    const named = selectors && deviceSelectors(selectors);
+    if (named && named.length === 0) return inv;
+    if (inv.listed && !(named ?? []).some((s) => s.split('|').some(isGroupSelector))) return inv;
+    const classOnly = !!named && named.every(isClassSelector);
+    const platforms: Set<Platform> = named ? platformsOf(named) : new Set(['ios', 'android']);
+    const found = discover(platforms, realIo(probeDeadline()), !classOnly, !classOnly);
     warnings.push(...found.warnings);
     return { ...inv, devices: buildCatalog(inv, found.devices) };
   };
+
   const out = (v: unknown) => console.log(JSON.stringify(v, null, 2));
   const deps = realDeps(bootedSims, listeningPorts);
 
@@ -140,7 +145,18 @@ async function main(argv: string[]): Promise<number> {
         }
         return 0;
       case 'doctor': {
-        const report = doctor(db, withDevices(null), deps, values.fix);
+        // A discovery probe that fails is a finding, as a failing booted probe is.
+        let inv: Inventory;
+        let discovery: MachineError | null = null;
+        try {
+          inv = withDevices(null);
+        } catch (e) {
+          if (!(e instanceof MachineError) || e.code !== 'probe-failed') throw e;
+          inv = { ...inventory(), devices: [] };
+          discovery = e;
+        }
+        const report = doctor(db, inv, deps, values.fix);
+        if (discovery) report.findings.push({ kind: 'probe-failed', message: discovery.message, detail: discovery.detail });
         out(report);
         return report.findings.length ? EXIT['doctor-findings'] : 0;
       }

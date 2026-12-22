@@ -30,6 +30,7 @@ All notable changes to this project are documented here. The format follows
 - An inventory that lists `devices:` keeps working as before: it is the allow-list, its ids stay the lease names, and a
   take of plain ids probes nothing new. Without a `devices:` list, every discovered device can be leased and `dibs doctor`
   flags every booted simulator without a lease, so put a simulator you use yourself under `exclude:`.
+- A simulator that is booting or shutting down counts as running: it is not handed out, and `booted-without-lease` (exit 6) names it.
 - `ports` and `disk` are no longer required in `inventory.yaml`.
 - The message of exit 3 says "not a known device"; the code and exit number are the same. A class that matches no
   device is also exit 3.

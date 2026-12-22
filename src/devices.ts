@@ -20,6 +20,8 @@ export function run(tool: string, cmd: string, args: string[], okStatuses: numbe
   if (code === 'ENOENT') fail('missing', `${cmd} is not installed or not on PATH`);
   if (code === 'ETIMEDOUT' || r.signal === 'SIGTERM') fail('timeout', `${cmd} ${args.join(' ')} did not answer in ${timeoutMs / 1000}s`);
   if (r.error) fail('failed', r.error.message);
+  // /usr/bin/xcrun exists on every Mac, so without Xcode it answers 72 "unable to find utility" instead of ENOENT.
+  if (cmd === 'xcrun' && r.status === 72) fail('missing', `${cmd} ${args.join(' ')}: ${r.stderr.trim().slice(0, 200)}`);
   if (!okStatuses.includes(r.status ?? -1)) fail('failed', `${cmd} exited ${r.status}: ${r.stderr.trim().slice(0, 200)}`);
   return r.stdout;
 }
@@ -39,19 +41,19 @@ export function parseListening(lsof: string): Set<number> {
   return ports;
 }
 
-// Ids of simulators and emulators that are running now (ios udid, android avd name), for the platforms asked only:
+// Ids of simulators and emulators that are not shut down (ios udid, android avd name), for the platforms asked only:
 // a Mac without the Android tools can still lease iOS devices.
 export function bootedSims(platforms: Set<Platform>, deadline?: number, timeoutMs = TIMEOUT_MS): Set<string> {
   const booted = new Set<string>();
   if (platforms.has('ios')) {
     let parsed: { devices?: Record<string, { udid: string; state: string }[]> };
     try {
-      parsed = JSON.parse(run('simctl', 'xcrun', ['simctl', 'list', 'devices', 'booted', '-j'], [0], timeoutMs, deadline));
+      parsed = JSON.parse(run('simctl', 'xcrun', ['simctl', 'list', 'devices', '-j'], [0], timeoutMs, deadline));
     } catch (e) {
       if (e instanceof MachineError) throw e;
       throw new MachineError('probe-failed', 'simctl probe failed: unreadable JSON', { tool: 'simctl', kind: 'failed' });
     }
-    for (const list of Object.values(parsed.devices ?? {})) for (const d of list) if (d.state === 'Booted') booted.add(d.udid);
+    for (const list of Object.values(parsed.devices ?? {})) for (const d of list) if (d.state !== 'Shutdown') booted.add(d.udid); // Booting and Shutting Down are running too
   }
   if (platforms.has('android')) for (const avd of runningEmulators(deadline, timeoutMs).keys()) booted.add(avd);
   return booted;

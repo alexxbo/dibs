@@ -1,4 +1,4 @@
-// Intent (task "discover devices by class", part of the approved plan): list iOS simulators, Android AVDs and cabled
+// Intent: list iOS simulators, Android AVDs and cabled
 // phones with class, boot state and serial, from recorded `simctl`, `emulator`, `adb` and `xctrace` output.
 // Fixtures: test/fixtures hold real output of `xcrun simctl list -j` (devices trimmed to five, paths dropped) and
 // of `plutil` on the capabilities.plist of the device types (displays only), real AVD config.ini keys and the
@@ -65,7 +65,7 @@ test('Android: a smallest width under 600 dp is a phone, 600 is a tablet, an unr
   assert.equal(parseAvdConfig('Pixel_10', fixture('avd/Pixel_10.config.ini')).class, 'android:phone');
   assert.equal(parseAvdConfig('Medium_Tablet', fixture('avd/Medium_Tablet.config.ini')).class, 'android:tablet');
   assert.equal(parseAvdConfig('gone', null).class, null);
-  assert.equal(smallestWidthDp(1080, 2424, 420), 1080 * 160 / 420);
+  assert.ok(Math.abs(smallestWidthDp(1080, 2424, 420)! - 411.43) < 0.01);
   const edge = (w: number) => parseAvdConfig('e', `hw.lcd.width=${w}\nhw.lcd.height=2000\nhw.lcd.density=160\n`).class;
   assert.equal(edge(599), 'android:phone');
   assert.equal(edge(600), 'android:tablet');

@@ -16,8 +16,8 @@ reproduce. You can expect a first answer within a week. Fixes ship in a new rele
 ## Scope
 
 dibs keeps a registry file, `leases.db`, in its home folder (`$DIBS_HOME`, `$MACHINE_HOME` or `~/.machine`), and reads
-an `inventory.yaml` next to it. It runs `xcrun simctl`, `adb` and `lsof` to read state, and runs the command you give
-to `dibs run`. In scope:
+an `inventory.yaml` next to it. It runs `xcrun simctl`, `xcrun xctrace`, `plutil`, `emulator -list-avds`, `adb` and `lsof` to read state, reads the
+`config.ini` of your Android virtual devices, and runs the command you give to `dibs run`. In scope:
 
 - Another user or process changing leases or reading data through the registry file or its folder.
 - Command injection through resource names, owner ids, notes or inventory values into the commands dibs runs.

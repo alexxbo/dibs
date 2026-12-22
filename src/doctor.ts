@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { Inventory } from './inventory.ts';
 import { MachineError } from './errors.ts';
 import { probeDeadline, simKey, type Platform } from './devices.ts';
+import { leaseKeys } from './catalog.ts';
 import { sweep, tx, type Deps, type Lease } from './registry.ts';
 
 // A run lease should end with its run's `give --run`; a human lease with the human's give. Neither has a timeout,
@@ -39,7 +40,7 @@ export function doctor(db: DatabaseSync, inv: Inventory, deps: Deps, fix: boolea
         const booted = deps.booted(platforms, probeDeadline());
         const leased = new Set((db.prepare('SELECT resource FROM leases').all() as { resource: string }[]).map((r) => r.resource));
         for (const d of sims) {
-          if (booted.has(simKey(d)!) && !leased.has(d.id)) {
+          if (booted.has(simKey(d)!) && !leaseKeys(d).some((k) => leased.has(k))) {
             findings.push({ kind: 'booted-without-lease', resource: d.id, message: `${d.id} is booted without a lease; dibs adopt ${d.id} leases it` });
           }
         }

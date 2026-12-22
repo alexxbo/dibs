@@ -1,10 +1,10 @@
-// Intent (task "discover devices by class"): a class selector picks, in this order, the owner's own lease, a free
+// Intent: a class selector picks, in this order, the owner's own lease, a free
 // device dibs booted, then a shut-down device; a device booted by someone else is never picked.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { validateInventory, type Device } from '../src/inventory.ts';
-import { take, type Deps, type Owner } from '../src/registry.ts';
-import { code, setup } from './helpers.ts';
+import { list, take, type Deps, type Owner } from '../src/registry.ts';
+import { alive, code, setup } from './helpers.ts';
 
 const a: Owner = { type: 'run', id: 'a' };
 const b: Owner = { type: 'run', id: 'b' };
@@ -43,6 +43,7 @@ test('class pick: the runtime major narrows the choice, and a take is all or non
   const { db, deps } = setup();
   assert.deepEqual(resources(db, a, ['ios:iphone@26'], deps), ['OLD-1']);
   assert.equal(code(() => take(db, catalog, b, ['ios:iphone@26', 'port'], null, deps)), 'busy');
+  assert.deepEqual(list(db, alive).map((l) => l.resource), ['OLD-1']); // no port lease written for b
   assert.equal(code(() => take(db, catalog, b, ['ios:iphone@25'], null, deps)), 'unknown-resource');
 });
 
