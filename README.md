@@ -46,11 +46,11 @@ npm install -g https://github.com/alexxbo/dibs/releases/download/v<version>/dibs
 The npm name `dibs` belongs to another package; this one is `dibs-cli`. Both install the command `dibs` and the older
 name `machine` as an alias, which stays until the projects that called `machine` have moved to `dibs`.
 
-Then list the resources you want to share:
+Then list the resources you want to share. The command keeps an inventory you already have:
 
 ```sh
 mkdir -p ~/.machine
-curl -fsSL https://raw.githubusercontent.com/alexxbo/dibs/main/inventory.example.yaml -o ~/.machine/inventory.yaml   # then edit
+[ -e ~/.machine/inventory.yaml ] || curl -fsSL https://raw.githubusercontent.com/alexxbo/dibs/main/inventory.example.yaml -o ~/.machine/inventory.yaml   # then edit
 ```
 
 `disk:` is required in the inventory. Only the devices and pools you list exist. See
