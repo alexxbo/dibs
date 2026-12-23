@@ -8,8 +8,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
-- The Homebrew formula depends on `node@24`, not `node`. An install of dibs no longer pulls a newer Node whose shared
-  libraries stop other installed Node versions.
+- The Homebrew formula depends on `node@24`, not `node`. An install of dibs no longer pulls Node 26.
 
 ## [0.1.0] - 2026-12-23
 
