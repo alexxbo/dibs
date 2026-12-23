@@ -5,13 +5,13 @@ class Dibs < Formula
   sha256 "0000000000000000000000000000000000000000000000000000000000000000"
   license "MIT"
 
-  depends_on "node"
+  depends_on "node@24"
 
   def install
     system "npm", "install", *std_npm_args
     # The shebang runs whichever node is first on PATH; the command needs the Node this formula depends on.
     inreplace "#{libexec}/lib/node_modules/dibs-cli/dist/cli.js",
-              "#!/usr/bin/env -S node", "#!#{Formula["node"].opt_bin}/node"
+              "#!/usr/bin/env -S node", "#!#{Formula["node@24"].opt_bin}/node"
     bin.install_symlink Dir["#{libexec}/bin/*"]
   end
 
