@@ -9,6 +9,9 @@ class Dibs < Formula
 
   def install
     system "npm", "install", *std_npm_args
+    # The shebang runs whichever node is first on PATH; the command needs the Node this formula depends on.
+    inreplace "#{libexec}/lib/node_modules/dibs-cli/dist/cli.js",
+              "#!/usr/bin/env -S node", "#!#{Formula["node"].opt_bin}/node"
     bin.install_symlink Dir["#{libexec}/bin/*"]
   end
 
