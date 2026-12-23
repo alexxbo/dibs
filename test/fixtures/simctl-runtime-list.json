@@ -1,0 +1,45 @@
+{
+  "0D328653-6E4B-4A5F-A802-D47E8D537DF2" : {
+    "build" : "24C64",
+    "deletable" : true,
+    "identifier" : "0D328653-6E4B-4A5F-A802-D47E8D537DF2",
+    "kind" : "Patchable Cryptex Disk Image",
+    "lastUsedAt" : "2026-12-22T16:00:03Z",
+    "mountPath" : "\/private\/var\/run\/com.apple.security.cryptexd\/mnt\/com.apple.iPhoneOS.SimulatorRuntime-v24.3.64.0.lVZg04",
+    "parentMountPath" : "\/System\/Library\/AssetsV2\/com_apple_MobileAsset_iOSSimulatorRuntime\/047d05a8f509e5c1878fc9ed6a8983fb283e77c5.asset\/AssetData",
+    "path" : "\/System\/Library\/AssetsV2\/com_apple_MobileAsset_iOSSimulatorRuntime\/047d05a8f509e5c1878fc9ed6a8983fb283e77c5.asset\/AssetData",
+    "platformIdentifier" : "com.apple.platform.iphonesimulator",
+    "runtimeBundlePath" : "\/private\/var\/run\/com.apple.security.cryptexd\/mnt\/com.apple.iPhoneOS.SimulatorRuntime-v24.3.64.0.lVZg04\/Library\/Developer\/CoreSimulator\/Profiles\/Runtimes\/iOS 27.3.simruntime",
+    "runtimeIdentifier" : "com.apple.CoreSimulator.SimRuntime.iOS-27-3",
+    "signatureState" : "Personalized",
+    "sizeBytes" : 8931977716,
+    "state" : "Ready",
+    "supportedArchitectures" : [
+      "arm64"
+    ],
+    "version" : "27.3"
+  },
+  "9198A12E-EE8D-4932-9EB8-71111D35855B" : {
+    "build" : "24C64",
+    "deletable" : true,
+    "identifier" : "9198A12E-EE8D-4932-9EB8-71111D35855B",
+    "kind" : "Patchable Cryptex Disk Image",
+    "lastUsedAt" : "2026-12-22T16:00:03Z",
+    "mountPath" : "\/private\/var\/run\/com.apple.security.cryptexd\/mnt\/com.apple.iPhoneOS.SimulatorRuntime-v24.3.64.0.lVZg04",
+    "parentMountPath" : "\/System\/Library\/AssetsV2\/com_apple_MobileAsset_iOSSimulatorRuntime\/047d05a8f509e5c1878fc9ed6a8983fb283e77c5.asset\/AssetData",
+    "path" : "\/System\/Library\/AssetsV2\/com_apple_MobileAsset_iOSSimulatorRuntime\/047d05a8f509e5c1878fc9ed6a8983fb283e77c5.asset\/AssetData",
+    "platformIdentifier" : "com.apple.platform.iphonesimulator",
+    "runtimeBundlePath" : "\/private\/var\/run\/com.apple.security.cryptexd\/mnt\/com.apple.iPhoneOS.SimulatorRuntime-v24.3.64.0.lVZg04\/Library\/Developer\/CoreSimulator\/Profiles\/Runtimes\/iOS 27.3.simruntime",
+    "runtimeIdentifier" : "com.apple.CoreSimulator.SimRuntime.iOS-27-3",
+    "signatureState" : "Personalized",
+    "sizeBytes" : 8931977716,
+    "state" : "Unusable",
+    "supportedArchitectures" : [
+      "arm64"
+    ],
+    "unusableErrorDetail" : "Error Domain=SimDiskImageErrorDomain Code=7 \"Cryptex Mount Preferred\" UserInfo={NSLocalizedDescription=Cryptex Mount Preferred, unusableErrorDetail=}",
+    "unusableErrorMessage" : "Cryptex Mount Preferred",
+    "unusableSubstate" : "Cryptex Mount Preferred",
+    "version" : "27.3"
+  }
+}

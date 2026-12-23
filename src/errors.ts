@@ -9,7 +9,9 @@ export type ErrorCode =
   | 'unknown-lease'
   | 'doctor-findings'
   | 'registry-locked'
-  | 'not-booted';
+  | 'not-booted'
+  | 'boot-failed'
+  | 'capacity';
 
 export class MachineError extends Error {
   code: ErrorCode;
@@ -34,4 +36,6 @@ export const EXIT: Record<ErrorCode, number> = {
   'doctor-findings': 10,
   'registry-locked': 11,
   'not-booted': 12,
+  'boot-failed': 13,
+  capacity: 14,
 };

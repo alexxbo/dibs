@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
@@ -127,10 +127,92 @@ export function stubDiscovery(o: { simctl: unknown; capabilities: Record<string,
   writeFileSync(join(dir, 'adb.txt'), o.adb ?? 'List of devices attached\n');
   for (const [name, caps] of Object.entries(o.capabilities)) writeFileSync(join(dir, `caps-${name}.json`), JSON.stringify(caps));
   const log = join(bin, 'calls.log');
-  sh('xcrun', `echo "xcrun $*" >> "${log}"\ncase "$*" in\n  "simctl list -j") cat "${dir}/simctl.json" ;;\n  "simctl list devices -j") cat "${dir}/booted.json" ;;\n  "xctrace list devices") cat "${dir}/xctrace.txt" ;;\n  *) echo "stand-in xcrun: unexpected $*" >&2; exit 2 ;;\nesac\n`);
+  sh('xcrun', `echo "xcrun $*" >> "${log}"\ncase "$*" in\n  "simctl list -j") cat "${dir}/simctl.json" ;;\n  "simctl list devices -j") cat "${dir}/booted.json" ;;\n  "simctl runtime list -j") echo '{}' ;;\n  "xctrace list devices") cat "${dir}/xctrace.txt" ;;\n  *) echo "stand-in xcrun: unexpected $*" >&2; exit 2 ;;\nesac\n`);
   sh('plutil', `name=$(basename "$(dirname "$(dirname "$(dirname "$5")")")" .simdevicetype)\ncat "${dir}/caps-$name.json"\n`);
   sh('adb', `echo "adb $*" >> "${log}"\nif [ "$1" = devices ]; then cat "${dir}/adb.txt"; exit 0; fi\nexit 1\n`);
   sh('emulator', `echo "emulator $*" >> "${log}"\n[ "$1" = "-list-avds" ] && cat "${dir}/avds.txt"\n`);
   sh('lsof', 'exit 1\n');
   return { bin, log, env: { PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin`, ANDROID_HOME: join(bin, 'no-sdk'), ANDROID_SDK_ROOT: join(bin, 'no-sdk') } };
+}
+
+// Stand-ins that keep state, so a boot and a shutdown change what the next probe answers. State lives in <bin>/state:
+// ios-booted.txt (udids), emus.json (serial -> avd name), listening.txt (ports), session.txt (launchctl managername),
+// and the switches fail-boot.txt, hang-bootstatus.txt and name-of-<serial>.txt. Every call is appended to calls.log.
+// The stand-in emulator stays alive until `adb emu kill` ends it, as a real one does.
+export function stubLifecycle(o: Parameters<typeof stubDiscovery>[0] & { runtimes?: unknown; aqua?: boolean }) {
+  const t = stubDiscovery(o);
+  const state = join(t.bin, 'state');
+  mkdirSync(state);
+  writeFileSync(join(state, 'ios-booted.txt'), '');
+  writeFileSync(join(state, 'emus.json'), '{}');
+  writeFileSync(join(state, 'listening.txt'), '');
+  writeFileSync(join(state, 'session.txt'), o.aqua === false ? 'Background' : 'Aqua');
+  writeFileSync(join(t.bin, 'data', 'runtimes.json'), JSON.stringify(o.runtimes ?? {}));
+  const node = (name: string, body: string) => {
+    writeFileSync(join(t.bin, name), `#!${process.execPath}\nconst fs = require('node:fs');\nconst bin = ${JSON.stringify(t.bin)};\nconst state = bin + '/state';\nconst data = bin + '/data';\nconst log = (s) => fs.appendFileSync(bin + '/calls.log', s + '\\n');\nconst args = process.argv.slice(2);\nconst read = (f, d = '') => { try { return fs.readFileSync(state + '/' + f, 'utf8'); } catch { return d; } };\nconst has = (f) => fs.existsSync(state + '/' + f);\nconst emus = () => JSON.parse(read('emus.json', '{}'));\nconst saveEmus = (e) => fs.writeFileSync(state + '/emus.json', JSON.stringify(e));\nconst booted = () => read('ios-booted.txt').split('\\n').filter(Boolean);\nconst saveBooted = (b) => fs.writeFileSync(state + '/ios-booted.txt', b.join('\\n'));\n${body}`);
+    chmodSync(join(t.bin, name), 0o755);
+  };
+  node('xcrun', `
+log('xcrun ' + args.join(' '));
+const cmd = args.join(' ');
+const patched = (file) => { const j = JSON.parse(fs.readFileSync(data + '/' + file, 'utf8')); for (const ds of Object.values(j.devices)) for (const d of ds) d.state = booted().includes(d.udid) ? 'Booted' : 'Shutdown'; return j; };
+if (cmd === 'simctl list -j') { const j = patched('simctl.json'); console.log(JSON.stringify(j)); }
+else if (cmd === 'simctl list devices -j') console.log(JSON.stringify(patched('simctl.json')));
+else if (cmd === 'simctl runtime list -j') console.log(fs.readFileSync(data + '/runtimes.json', 'utf8'));
+else if (cmd === 'xctrace list devices') console.log(fs.readFileSync(data + '/xctrace.txt', 'utf8'));
+else if (args[1] === 'boot') { if (has('fail-boot.txt')) { console.error('Unable to boot device'); process.exit(1); } saveBooted([...booted(), args[2]]); }
+else if (args[1] === 'bootstatus') { if (has('hang-bootstatus.txt')) setTimeout(() => {}, 60000); else process.exit(0); }
+else if (args[1] === 'shutdown') saveBooted(booted().filter((u) => u !== args[2]));
+else if (args[1] === 'delete' || (args[1] === 'runtime' && args[2] === 'delete')) { /* only logged */ }
+else { console.error('stand-in xcrun: unexpected ' + cmd); process.exit(2); }
+`);
+  node('adb', `
+log('adb ' + args.join(' '));
+const e = emus();
+if (args[0] === 'devices') { console.log('List of devices attached'); for (const s of Object.keys(e)) console.log(s + '\\tdevice'); }
+else if (args[0] === '-s') {
+  const serial = args[1];
+  const name = read('name-of-' + serial + '.txt').trim() || e[serial];
+  if (!(serial in e)) { console.error('adb: device \\'' + serial + '\\' not found'); process.exit(1); }
+  if (args[2] === 'shell') console.log('1');
+  else if (args[2] === 'emu' && args[3] === 'avd') console.log(name + '\\nOK');
+  else if (args[2] === 'emu' && args[3] === 'kill') { try { process.kill(Number(read('pid-' + serial + '.txt')), 'SIGTERM'); } catch {} delete e[serial]; saveEmus(e); console.log('OK: killing emulator, bye bye'); }
+  else process.exit(1);
+} else process.exit(1);
+`);
+  node('emulator', `
+log('emulator ' + args.join(' '));
+if (args[0] === '-list-avds') { process.stdout.write(fs.readFileSync(data + '/avds.txt', 'utf8')); process.exit(0); }
+const avd = args[args.indexOf('-avd') + 1];
+const port = args[args.indexOf('-port') + 1];
+if (has('fail-emulator.txt')) process.exit(1);
+saveEmus({ ...emus(), ['emulator-' + port]: avd });
+fs.writeFileSync(state + '/pid-emulator-' + port + '.txt', String(process.pid));
+setInterval(() => {}, 1000);
+`);
+  node('lsof', `
+const ports = read('listening.txt').split('\\n').filter(Boolean);
+if (ports.length === 0) process.exit(1);
+for (const p of ports) console.log('n*:' + p);
+`);
+  node('launchctl', `console.log(read('session.txt'));`);
+  const set = (file: string, text = '') => writeFileSync(join(state, file), text);
+  const callLog = () => {
+    try {
+      return readFileSync(t.log, 'utf8');
+    } catch {
+      return '';
+    }
+  };
+  // Ends the stand-in emulators a test left running.
+  const cleanup = () => {
+    for (const f of readdirSync(state).filter((n) => n.startsWith('pid-'))) {
+      try {
+        process.kill(Number(readFileSync(join(state, f), 'utf8')), 'SIGKILL');
+      } catch {
+        // already gone
+      }
+    }
+  };
+  return { ...t, state, set, callLog, cleanup, booted: () => readFileSync(join(state, 'ios-booted.txt'), 'utf8').split('\n').filter(Boolean), emus: () => JSON.parse(readFileSync(join(state, 'emus.json'), 'utf8')) as Record<string, string> };
 }

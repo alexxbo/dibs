@@ -33,12 +33,12 @@ const leaseRows = (home: string) => {
   return { rows, slots, version };
 };
 
-// Source: "migrate the registry to schema v3 without losing live leases".
-test('a v2 registry opens as v3 with every lease and pool slot intact', () => {
+// Source: "migrate the registry to the current schema without losing live leases".
+test('a v2 registry opens as v4 with every lease and pool slot intact', () => {
   const home = scratch();
   writeV2(home);
   const { rows, slots, version } = leaseRows(home);
-  assert.equal(version, 3);
+  assert.equal(version, 4);
   assert.deepEqual(rows.map((r) => ({ ...r })), [
     { resource: 'android-emu', owner_type: 'checkout', owner_id: '/Users/x/wt 1', note: 'dev', taken_at: '2026-12-20T11:00:00Z', base_port: null },
     { resource: 'ios-sim', owner_type: 'run', owner_id: '4711', note: null, taken_at: '2026-12-20T10:00:00Z', base_port: null },
@@ -47,11 +47,11 @@ test('a v2 registry opens as v3 with every lease and pool slot intact', () => {
   assert.deepEqual(slots.map((r) => ({ ...r })), [{ pool: 'test', pid: 4242, owner_type: 'run', owner_id: '4711', command: 'npm test', started_at: '2026-12-20T10:00:00Z' }]);
 });
 
-test('a v1 registry opens as v3 with its leases and an empty pool table', () => {
+test('a v1 registry opens as v4 with its leases and an empty pool table', () => {
   const home = scratch();
   writeV2(home, false);
   const { rows, slots, version } = leaseRows(home);
-  assert.equal(version, 3);
+  assert.equal(version, 4);
   assert.equal(rows.length, 3);
   assert.deepEqual(slots, []);
 });

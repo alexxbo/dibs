@@ -27,7 +27,20 @@ export type Inventory = {
   ports: { from: number; to: number };
   pools: Record<string, number>; // name -> how many commands at once
   disk: { dispatch_min_gb: number; run_min_gb: number };
+  limits: Limits;
 };
+
+// Limits of the devices dibs boots. Booted by someone else still counts against them, since they use the same memory.
+export type Limits = {
+  max_booted: number; // simulators and emulators running at once, whoever booted them
+  memory_budget_gb: number | null; // null: half of the memory of this Mac (hw.memsize)
+  cost_gb: { ios: number; android: number }; // memory one booted device is counted at
+  idle_minutes: number; // a device dibs booted and nobody holds is shut down after this long; 0 never
+  boot_timeout_sec: number;
+};
+// Measured on a 36 GiB Apple silicon Mac, system memory in use before and after a boot (3.5 GB for an iPhone SE
+// simulator on iOS 27.3, 3.8 GB for the Pixel_10 emulator booted headless), rounded to the nearest GB.
+export const DEFAULT_LIMITS: Limits = { max_booted: 4, memory_budget_gb: null, cost_gb: { ios: 3, android: 4 }, idle_minutes: 30, boot_timeout_sec: 300 };
 
 export const DEFAULT_PORTS = { from: 19000, to: 19999 };
 export const DEFAULT_DISK = { dispatch_min_gb: 40, run_min_gb: 15 };
@@ -100,7 +113,25 @@ export function validateInventory(raw: unknown, where = 'inventory'): Inventory 
     if (!Array.isArray(tags) || !tags.every((t) => typeof t === 'string' && t)) fail(`tag ${key}: must be a list of names`);
   }
 
+  const lim = (r.limits ?? {}) as Record<string, unknown>;
+  if (typeof lim !== 'object' || Array.isArray(lim) || lim === null) fail('limits must be a mapping');
+  const cost = (lim.cost_gb ?? {}) as Record<string, unknown>;
+  const num = (v: unknown, def: number, name: string, min: number, int = false): number => {
+    if (v === undefined) return def;
+    if (typeof v !== 'number' || !Number.isFinite(v) || v < min || (int && !Number.isInteger(v))) fail(`limits.${name} must be ${int ? 'an integer' : 'a number'} >= ${min}`);
+    return v as number;
+  };
+  const budget = lim.memory_budget_gb === undefined ? null : num(lim.memory_budget_gb, 0, 'memory_budget_gb', 0.1);
+  const limits: Limits = {
+    max_booted: num(lim.max_booted, DEFAULT_LIMITS.max_booted, 'max_booted', 1, true),
+    memory_budget_gb: budget,
+    cost_gb: { ios: num(cost.ios, DEFAULT_LIMITS.cost_gb.ios, 'cost_gb.ios', 0.1), android: num(cost.android, DEFAULT_LIMITS.cost_gb.android, 'cost_gb.android', 0.1) },
+    idle_minutes: num(lim.idle_minutes, DEFAULT_LIMITS.idle_minutes, 'idle_minutes', 0),
+    boot_timeout_sec: num(lim.boot_timeout_sec, DEFAULT_LIMITS.boot_timeout_sec, 'boot_timeout_sec', 10),
+  };
+
   return {
+    limits,
     devices: devices as Device[],
     listed: devices.length > 0,
     exclude: exclude as string[],

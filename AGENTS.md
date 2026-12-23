@@ -15,6 +15,9 @@ alias `machine`). It keeps exclusive leases of simulators, emulators, devices an
   `adb`) and listening ports (`lsof`); a probe that cannot answer is an error.
 - `src/skill.ts` — `dibs skill install|remove`. `skills/dibs/SKILL.md` — the agent skill it writes (ships in the npm
   package). `.claude-plugin/marketplace.json` and `plugins/dibs-guard` — the optional Claude Code hook plugin.
+- `src/boot.ts` — boot and shutdown of a device, console ports. `src/lifecycle.ts` — the table of devices dibs booted,
+  the cap and memory budget, idle `reap`. `src/hygiene.ts` — `doctor`'s read of unavailable simulators and unusable
+  runtime images.
 - `test/` — `node:test` files run directly from the sources; `scripts/` — release notes and the Homebrew formula bump;
   `packaging/dibs.rb` — the formula seed the release workflow copies into the tap.
 - `.github/workflows` — `ci.yml` (tests, typecheck, build, packed install) and `release.yml` (a `v*` tag publishes a
@@ -31,6 +34,8 @@ Gate: `npm test`, `npm run typecheck`, `npm run build`.
   (`stubTools` in `test/helpers.ts`), so no probe reads the real machine. A test of discovery also needs `plutil` and
   `emulator` stand-ins that answer with recorded output: use `stubDiscovery`, and keep `ANDROID_HOME` and
   `ANDROID_AVD_HOME` in the scratch home (`cli()` does).
+- `test/real/` is the only place a test may boot a real simulator or emulator, and only under `npm run test:real`. It
+  boots devices dibs itself leases and shuts down only those. `test/*.test.ts` use `stubLifecycle` for boot and shutdown.
 - Tests and manual runs use a scratch home (`DIBS_HOME` or `MACHINE_HOME` under a temp folder), never `~/.machine`.
 - Behaviour is a contract that other projects call: exit codes, JSON shapes, `MACHINE_HOME` and `MACHINE_POOLS_HELD`
   stay as they are unless a change says otherwise in `CHANGELOG.md`.
