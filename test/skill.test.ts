@@ -155,13 +155,14 @@ test('the launch commands of the skill reach each tool with the leased device an
       'npx expo run:android --device avd_one --port 19000',
       'npx react-native start --port 19000',
       'npx react-native run-ios --udid SIM-UDID --port 19000 --no-packager',
+      'xcrun simctl launch --terminate-running-process SIM-UDID com.example.demo -RCT_jsLocation localhost:19000',
       'npx react-native run-android --deviceId emulator-5554 --port 19000 --no-packager',
       'maestro --udid SIM-UDID --driver-host-port 23000 test flow.yaml',
       'maestro --udid emulator-5554 --driver-host-port 23000 test flow.yaml',
       'adb -s emulator-5554 reverse tcp:19000 tcp:19000',
       `xcrun simctl openurl SIM-UDID ${link}`,
       `adb -s emulator-5554 shell am start -a android.intent.action.VIEW -d ${link}`,
-      'xcrun simctl launch SIM-UDID com.example.demo',
+      'xcrun simctl launch --terminate-running-process SIM-UDID com.example.demo -RCT_jsLocation localhost:19000',
       'adb -s emulator-5554 shell monkey -p com.example.demo 1',
     ]);
   } finally {
