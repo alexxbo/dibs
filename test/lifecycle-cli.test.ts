@@ -527,6 +527,26 @@ test('a take --boot that is still probing when another call of its holder fails 
   assert.deepEqual(m.tools.emus(), { 'emulator-5554': 'Pixel_10' });
 });
 
+// Source: the same review; the record of an emulator that could not be ended kept the lease with a boot nobody runs any more.
+test('a take --boot that fails gives back the lease of a device another call of its holder failed to boot and could not end', async () => {
+  const m = machine('limits: {boot_timeout_sec: 30}\n');
+  m.tools.set('still-booting.txt');
+  const first = m.dibs(['take', 'Medium_Tablet', 'Pixel_10', '--boot', '--run', 'b']);
+  await until('the first call boots the tablet', () => m.tools.emus()['emulator-5554'] === 'Medium_Tablet');
+  const second = m.dibs(['take', 'Pixel_10', '--boot', '--run', 'b']);
+  const phone = () => Object.entries(m.tools.emus()).find(([, avd]) => avd === 'Pixel_10')?.[0];
+  await until('the second call boots the phone', () => !!phone());
+  const serial = phone()!;
+  // The phone's process dies and its serial answers with another AVD, so the boot fails and dibs does not kill what has the serial.
+  m.tools.set(`name-of-${serial}.txt`, 'Someone_Elses_AVD');
+  process.kill(Number(readFileSync(join(m.tools.state, `pid-${serial}.txt`), 'utf8')), 'SIGKILL');
+  expectExit(await second, 13);
+  m.tools.set('name-of-emulator-5554.txt', 'Someone_Elses_AVD');
+  rmSync(join(m.tools.state, 'still-booting.txt'));
+  expectExit(await first, 13);
+  assert.deepEqual(json(await m.dibs(['list'])).leases, []);
+});
+
 const emulatorSteps = (m: ReturnType<typeof machine>) => calls(m, /^emulator -avd|emu kill/).map((l) => (l.startsWith('emulator') ? 'start' : 'kill'));
 const leftRunning = async (m: ReturnType<typeof machine>) => {
   expectExit(await m.dibs(['take', 'Pixel_10', '--boot', '--run', 'a']), 0);
