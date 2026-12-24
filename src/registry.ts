@@ -549,8 +549,8 @@ export function adopt(db: DatabaseSync, inv: Inventory, owner: Owner, id: string
     if (l) throw new MachineError('busy', `busy: ${holder(l)}`, [l]);
     if (!deps.booted(new Set([d.platform]), probeDeadline()).has(key)) throw new MachineError('not-booted', `${id} is not booted: take it instead`, { resource: id });
     const adopted = insertLease(db, { resource: id, owner_type: owner.type, owner_id: owner.id, note: 'adopted', taken_at: deps.now(), base_port: null }, deps.runs);
-    // Adopted as it runs: a restart or a shutdown left due would end the owner's work, and an old idle time would cut short the one that
-    // starts at its give. The record takes the lease's name: reap would find no lease on a device that was pinned after its boot.
+    // Adopted as it runs: a restart left due would end the owner's work, and a shutdown left due or an old idle time would cut short
+    // the idle time that starts at its give. The record takes the lease's name, or reap finds no lease on a device pinned after its boot.
     db.prepare('UPDATE booted SET idle_since = NULL, due = 0, resource = ? WHERE key = ?').run(id, key);
     return adopted;
   });
