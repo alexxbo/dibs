@@ -68,11 +68,12 @@ const BOOTED = `(
   due        INTEGER NOT NULL DEFAULT 0 -- 1: a shutdown began and has not succeeded, the next reap ends it; 2 and 3: RESTART_DUE and START_DUE in lifecycle.ts
 )`;
 
-// The `dibs run` calls a lease was taken inside of. The table does not raise SCHEMA_VERSION, which would lock older versions of
-// dibs out of the file: they can ignore it, since a row goes with its lease whoever deletes that (node:sqlite enforces foreign keys).
+// The takes and adopts of a lease that commands of a `dibs run` made. Only the end of a run tells whether the lease goes with it: a mark that no
+// run deletes at its end keeps the lease. The table does not raise SCHEMA_VERSION, which would lock older versions of dibs out of the
+// file: they can ignore it, since a row goes with its lease whoever deletes that (node:sqlite enforces foreign keys).
 const TAKEN_IN_RUNS = `(
   resource TEXT NOT NULL REFERENCES leases (resource) ON DELETE CASCADE,
-  run      TEXT NOT NULL, -- the dibs process, as in open_calls
+  run      TEXT NOT NULL, -- the runs around the call, outermost first, as in DIBS_RUNS
   PRIMARY KEY (resource, run)
 )`;
 
@@ -245,8 +246,7 @@ export const holds = (db: DatabaseSync, names: string[], own: Lease[]): boolean 
 };
 function insertLease(db: DatabaseSync, l: Lease, runs: string[] = []): Lease {
   db.prepare('INSERT INTO leases (resource, owner_type, owner_id, note, taken_at, base_port) VALUES (?, ?, ?, ?, ?, ?)').run(l.resource, l.owner_type, l.owner_id, l.note, l.taken_at, l.base_port);
-  const mark = db.prepare('INSERT INTO taken_in_runs (resource, run) VALUES (?, ?)');
-  for (const run of runs) mark.run(l.resource, run);
+  if (runs.length) db.prepare('INSERT INTO taken_in_runs (resource, run) VALUES (?, ?)').run(l.resource, runs.join());
   return l;
 }
 
@@ -255,34 +255,38 @@ const openCalls = (db: DatabaseSync, resource: string) => db.prepare('SELECT * F
 const otherCalls = (db: DatabaseSync, resource: string, call: string | undefined, deps: Pick<Deps, 'processStart'>) =>
   openCalls(db, resource).filter((c) => c.call !== call && !processGone(c.call, deps.processStart));
 const boots = (c: OpenCall) => c.since !== 'run';
+const marks = (db: DatabaseSync, resource: string) => (db.prepare('SELECT run FROM taken_in_runs WHERE resource = ?').all(resource) as { run: string }[]).map((m) => m.run);
 const dropCall = (db: DatabaseSync, resource: string, call: string) => db.prepare('DELETE FROM open_calls WHERE resource = ? AND call = ?').run(resource, call);
 
 // Notes a take on each lease it answers, so that no other call of the owner gives the lease back or ends the device under it. A call that may
 // still end without the lease joins the ones that do; any other take has its answer now.
 function noteCall(db: DatabaseSync, leases: Lease[], plan: BootPlan | undefined, now: string, deps: Pick<Deps, 'processStart' | 'runs'>): void {
   for (const l of leases) {
-    const others = otherCalls(db, l.resource, plan?.call, deps);
+    if (!plan?.call) {
+      answer(db, l.resource, deps);
+      continue;
+    }
+    const others = otherCalls(db, l.resource, plan.call, deps);
+    if (!others.length) db.prepare('DELETE FROM open_calls WHERE resource = ?').run(l.resource); // killed calls: their leases stand
     // `port port port+1` answers with one lease twice, as two objects: hence the comparison by name and OR REPLACE.
-    const gives = others[0]?.gives ?? (plan?.created.some((c) => c.resource === l.resource) ? 1 : 0);
-    if (plan?.call && (plan.boot || gives)) {
-      if (!others.length) db.prepare('DELETE FROM open_calls WHERE resource = ?').run(l.resource); // killed calls: their leases stand
-      db.prepare('INSERT OR REPLACE INTO open_calls (resource, call, since, gives) VALUES (?, ?, ?, ?)').run(l.resource, plan.call, others.find(boots)?.since ?? now, gives);
-    } else answer(db, l.resource, deps);
+    const gives = others[0]?.gives ?? (plan.created.some((c) => c.resource === l.resource) ? 1 : 0);
+    db.prepare('INSERT OR REPLACE INTO open_calls (resource, call, since, gives) VALUES (?, ?, ?, ?)').run(l.resource, plan.call, others.find(boots)?.since ?? now, gives);
   }
 }
 
-// A call has its answer: the lease stands, with what the open calls have booted under it and what they boot later. Those that boot stay noted,
-// so that each still sees that another one waits for the device. An answer to the command of a run leaves the lease to that run: it ends after
-// everything its command started.
+// A call has its answer: the lease stands, with what the open calls have booted under it and what they boot later. The calls stay noted, so
+// that each still sees that another one waits for the device. An answer to the command of a run changes nothing while the lease goes with that
+// run, which ends after everything its command started. Otherwise it leaves a mark, unless the lease stands without it.
 function answer(db: DatabaseSync, resource: string, deps: Pick<Deps, 'processStart' | 'runs'>): void {
   const runs = deps.runs ?? [];
-  if (otherCalls(db, resource, undefined, deps).some((c) => !boots(c) && runs.includes(c.call))) {
-    db.prepare("UPDATE open_calls SET since = 'never' WHERE resource = ? AND since <> 'run'").run(resource);
-    return;
-  }
-  db.prepare("DELETE FROM open_calls WHERE resource = ? AND since = 'run'").run(resource);
-  db.prepare("UPDATE open_calls SET since = 'never', gives = 0 WHERE resource = ?").run(resource);
-  db.prepare(`DELETE FROM taken_in_runs WHERE resource = ? AND run NOT IN (${runs.map(() => '?').join()})`).run(resource, ...runs);
+  const giving = otherCalls(db, resource, undefined, deps).filter((c) => c.gives);
+  db.prepare("UPDATE open_calls SET since = 'never' WHERE resource = ? AND since <> 'run'").run(resource);
+  if (giving.some((c) => !boots(c) && runs.includes(c.call))) return;
+  const marked = marks(db, resource).length > 0;
+  db.prepare('UPDATE open_calls SET gives = 0 WHERE resource = ?').run(resource);
+  // While calls still give the lease back, a mark is only of a call that has no answer yet.
+  if (giving.length || !runs.length) db.prepare('DELETE FROM taken_in_runs WHERE resource = ?').run(resource);
+  if (runs.length && (giving.length || marked)) db.prepare('INSERT OR IGNORE INTO taken_in_runs (resource, run) VALUES (?, ?)').run(resource, runs.join());
 }
 
 // What a call that fails now may undo under a lease. Null: nothing, the lease is gone. `last`: no other call boots under it any more.
@@ -295,10 +299,13 @@ export function openCall(db: DatabaseSync, l: Lease, call: string, deps: Pick<De
 }
 
 // A call answers with these leases. One without a row of this call is not its own any more.
-function answerAll(db: DatabaseSync, leases: Lease[], call: string, deps: Pick<Deps, 'processStart' | 'runs'>): void {
-  for (const { resource } of leases) if (dropCall(db, resource, call).changes) answer(db, resource, deps);
-}
-export const answerCall = (db: DatabaseSync, leases: Lease[], call: string, deps: Pick<Deps, 'processStart' | 'runs'>): void => tx(db, () => answerAll(db, leases, call, deps));
+export const answerCall = (db: DatabaseSync, leases: Lease[], call: string, deps: Pick<Deps, 'processStart' | 'runs'>): void => tx(db, () => {
+  for (const { resource } of leases) {
+    if (!openCalls(db, resource).some((c) => c.call === call)) continue;
+    answer(db, resource, deps); // while the row still tells whether the lease would have gone with this call
+    dropCall(db, resource, call);
+  }
+});
 
 // A call ends without them: gives back those that no other call needs. Inside a transaction of the caller.
 export function endCall(db: DatabaseSync, leases: Lease[], call: string, deps: Pick<Deps, 'processStart'>): Lease[] {
@@ -307,24 +314,29 @@ export function endCall(db: DatabaseSync, leases: Lease[], call: string, deps: P
   return drop(db, failed);
 }
 
-// The command of a dibs run starts. Returns the leases that go with the run; the others were held before it, or another call has its answer.
-export const startRun = (db: DatabaseSync, leases: Lease[], call: string, deps: Pick<Deps, 'processStart' | 'runs'>): Lease[] => tx(db, () => {
-  const own = leases.filter((l) => openCalls(db, l.resource).some((c) => c.call === call && c.gives));
-  for (const l of own) db.prepare("UPDATE open_calls SET since = CASE call WHEN ? THEN 'run' ELSE 'never' END WHERE resource = ? AND since <> 'run'").run(call, l.resource);
-  answerAll(db, leases.filter((l) => !own.includes(l)), call, deps);
-  return own;
-});
+// The command of a dibs run starts. Returns the leases that were taken for it, or for calls it shares them with.
+export const startRun = (db: DatabaseSync, leases: Lease[], call: string): Lease[] => tx(db, () => leases.filter((l) => {
+  const row = openCalls(db, l.resource).find((c) => c.call === call);
+  if (row) db.prepare("UPDATE open_calls SET since = CASE call WHEN ? THEN 'run' ELSE 'never' END WHERE resource = ? AND since <> 'run'").run(call, l.resource);
+  return row?.gives;
+}));
 
-// The command of a dibs run has ended. Gives back what goes with the run, also a lease that the command gave back and took again, but leaves it
-// to the other calls that still use it or wait for it. If they all fail, the last one also ends what this run has booted under it.
-export const endRun = (db: DatabaseSync, leases: Lease[], call: string, deps: Pick<Deps, 'processStart'>): Lease[] => tx(db, () => drop(db, leases.flatMap((l) => {
+// The command of a dibs run has ended. Gives back those of its `leases` that no other call of the owner uses, waits for or was answered with.
+// If only calls that boot are left and they all fail, the last one also ends what this run has booted. `own`: the answer of startRun. Such a
+// lease goes with the run also after the command gave it back and took it again; one that was held before the run does not.
+export const endRun = (db: DatabaseSync, leases: Lease[], own: Lease[], call: string, deps: Pick<Deps, 'processStart'>): Lease[] => tx(db, () => drop(db, leases.flatMap((l) => {
   const now = db.prepare('SELECT * FROM leases WHERE resource = ?').get(l.resource) as Lease | undefined;
   if (!now || !sameOwner(now, l)) return [];
-  const own = openCalls(db, l.resource).some((c) => c.call === call && c.gives);
-  if (!own && !db.prepare('SELECT 1 FROM taken_in_runs WHERE resource = ? AND run = ?').get(l.resource, call)) return [];
+  const row = openCalls(db, l.resource).find((c) => c.call === call);
   dropCall(db, l.resource, call);
+  if (!row?.gives) {
+    const mine = row || own.includes(l) ? marks(db, l.resource).filter((m) => m.split(',').includes(call)) : [];
+    for (const m of mine) db.prepare('DELETE FROM taken_in_runs WHERE resource = ? AND run = ?').run(l.resource, m);
+    if (!mine.length || marks(db, l.resource).length) return [];
+  }
   const others = otherCalls(db, l.resource, call, deps);
-  if (others.every(boots)) db.prepare('UPDATE open_calls SET since = ?, gives = 1 WHERE resource = ?').run(now.taken_at, l.resource);
+  db.prepare('UPDATE open_calls SET gives = 1 WHERE resource = ?').run(l.resource);
+  if (others.every(boots)) db.prepare('UPDATE open_calls SET since = ? WHERE resource = ?').run(now.taken_at, l.resource);
   return others.length ? [] : [now];
 })));
 

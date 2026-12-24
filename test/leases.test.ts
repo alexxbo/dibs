@@ -148,8 +148,9 @@ function shells() {
     adopt: (inside: string[] = []) => adopt(db, inv, run1, sim, { ...deps, runs: inside }),
     // Starts the command of a run and returns what ends it: the answer names what that gave back.
     run: (call: string, wanted = [sim], inside: string[] = []) => {
-      const own = startRun(db, noted(call, wanted, false, inside), call, { ...deps, runs: inside });
-      return () => endRun(db, own, call, deps).map((l) => l.resource);
+      const leases = noted(call, wanted, false, inside);
+      const own = startRun(db, leases, call);
+      return () => endRun(db, leases, own, call, deps).map((l) => l.resource);
     },
   };
 }
@@ -170,8 +171,8 @@ test('a dibs run leaves the device another shell got while the run itself still 
   const s = shells();
   const leases = s.noted('1:', [s.sim, 'port'], true, []);
   s.takeBoot();
-  const own = startRun(s.db, leases, '1:', s.deps);
-  assert.deepEqual(endRun(s.db, own, '1:', s.deps).map((l) => l.resource), ['port:19000']);
+  const own = startRun(s.db, leases, '1:');
+  assert.deepEqual(endRun(s.db, leases, own, '1:', s.deps).map((l) => l.resource), ['port:19000']);
   assert.deepEqual(s.held(), [s.sim]);
 });
 
@@ -182,6 +183,65 @@ test('a lease that two dibs runs share goes with the last of them, whichever tha
     assert.deepEqual((firstEndsFirst ? one : two)(), []);
     assert.deepEqual(s.held(), [s.sim]);
     assert.deepEqual((firstEndsFirst ? two : one)(), [s.sim]);
+  }
+});
+
+// Source: README, a device that another dibs run uses is left to that call; once it stayed leased after both runs had ended. The end of a run
+// alone tells whether its --take named the device: one that only the command leased stays.
+for (const again of ['before', 'while', 'after']) {
+  test(`a device the command of a dibs run took again ${again} a second run got it goes with the last of the two, or stays if --take of the first did not name it`, () => {
+    for (const named of [true, false]) for (const firstEndsFirst of [true, false]) for (const secondTakes of [true, false]) {
+      const s = shells();
+      const one = s.run('1:', named ? [s.sim] : ['port']);
+      if (named) give(s.db, run1, [], false);
+      if (again === 'before') s.take(['1:']);
+      const boots = again === 'while' ? s.noted('9:', [s.sim], true, ['1:']) : [];
+      const two = s.run('2:');
+      answerCall(s.db, boots, '9:', { ...s.deps, runs: ['1:'] });
+      if (again === 'after') s.take(['1:']);
+      if (secondTakes) s.take(['2:']);
+      const how = JSON.stringify({ named, firstEndsFirst, secondTakes });
+      assert.ok(!(firstEndsFirst ? one : two)().includes(s.sim), how);
+      assert.ok(s.held().includes(s.sim), how);
+      assert.equal((firstEndsFirst ? two : one)().includes(s.sim), named, how);
+      assert.equal(s.held().includes(s.sim), !named, how);
+    }
+  });
+}
+
+test('a device two dibs runs share goes with the run whose command gave it back and took it again', () => {
+  for (const inside of [[], ['9:']]) {
+    const s = shells();
+    const one = s.run('1:', [s.sim], inside);
+    s.take([...inside, '1:']);
+    const two = s.run('2:', [s.sim], inside);
+    give(s.db, run1, [], false);
+    s.take([...inside, '2:']);
+    assert.deepEqual(one(), []);
+    assert.deepEqual(two(), [s.sim]);
+  }
+});
+
+test('two dibs runs in the command of a third share a device that one of them took again for as long as they run', () => {
+  const s = shells();
+  const one = s.run('1:', [s.sim], ['9:']);
+  give(s.db, run1, [], false);
+  const two = s.run('2:', [s.sim], ['9:']);
+  s.take(['9:', '1:']);
+  assert.deepEqual(one(), []);
+  assert.deepEqual(two(), [s.sim]);
+});
+
+// Source: README, dibs run gives back what --take leased: not a device its owner held before.
+test('the end of a dibs run leaves a device its owner held before, also one the command gave back and took again', () => {
+  for (const again of [false, true]) {
+    const s = shells();
+    s.take();
+    const end = s.run('1:');
+    if (again) give(s.db, run1, [], false);
+    s.take(['1:']);
+    assert.deepEqual(end(), []);
+    assert.deepEqual(s.held(), [s.sim]);
   }
 });
 
@@ -196,11 +256,18 @@ test('what the command of a dibs run gets for itself goes with the run', () => {
       s.take(['1:', '2:']);
       assert.deepEqual(end(), []);
     },
+    'a take --boot that got its answer after a nested run, whose command had taken the device again, ended': (s) => {
+      const end = s.run('2:', [s.sim], ['1:']);
+      give(s.db, run1, [], false);
+      s.take(['1:', '2:']);
+      const leases = s.noted('9:', [s.sim], true, ['1:']);
+      assert.deepEqual(end(), []);
+      answerCall(s.db, leases, '9:', { ...s.deps, runs: ['1:'] });
+    },
   };
   for (const [how, call] of Object.entries(ways)) {
     const s = shells();
     const end = s.run('1:');
-    s.on();
     call(s);
     assert.deepEqual(end(), [s.sim], how);
   }

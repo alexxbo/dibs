@@ -299,7 +299,8 @@ async function main(argv: string[]): Promise<number> {
         const takes = values.take ?? [];
         if (!values.pool && takes.length === 0) throw new Error('run needs --pool <name> or --take <selector>');
         const o = owner();
-        let own: Lease[] = []; // the leases that go with this run
+        let leases: Lease[] = [];
+        let own: Lease[] = [];
         const call = thisProcess();
         const hooks = takes.length === 0 ? {} : {
           setup: async () => {
@@ -312,16 +313,16 @@ async function main(argv: string[]): Promise<number> {
               return take(db, inv, o, takes, values.note ?? null, deps, p);
             };
             if (values.boot) catchSignals(stop);
-            const leases = await takeUntilStop(attempt, wait);
-            await bootPlanned(p, leases); // gives back by itself what a failed boot leased, and only what no other call still uses
-            own = leases; // for the teardown, if startRun finds the registry locked
-            own = startRun(db, leases, call, deps);
+            const taken = await takeUntilStop(attempt, wait);
+            await bootPlanned(p, taken); // gives back by itself what a failed boot leased, and only what no other call still uses
+            leases = taken; // for the teardown, also if startRun finds the registry locked
+            own = startRun(db, leases, call);
             return { ...Object.fromEntries(envVars(ownerEnv(db, inv, o))), [RUNS_ENV]: [...(deps.runs ?? []), call].join(',') };
           },
           // Only a device dibs booted is shut down.
           teardown: async () => {
-            if (own.length === 0) return;
-            const claimed = afterGive(db, endRun(db, own, call, deps), values['keep-booted'], deps.now());
+            if (leases.length === 0) return;
+            const claimed = afterGive(db, endRun(db, leases, own, call, deps), values['keep-booted'], deps.now());
             if (claimed.length) shutdownRows(db, claimed, io(), deps.now());
           },
         };

@@ -78,10 +78,10 @@ test('a registry that 0.2.1 wrote tells what the command of one run took from wh
   const db = openRegistry(home);
   give(db, owner, [], false);
   take(db, inv, owner, ['iphone-real'], null, { ...deps, now: () => '2026-11-16T00:01:00Z', runs: ['outer', 'inner'] });
-  assert.deepEqual(endRun(db, first, 'other', deps), []);
-  assert.deepEqual(endRun(db, first, 'outer', deps).map((l) => l.taken_at), ['2026-11-16T00:01:00Z']);
+  assert.deepEqual(endRun(db, first, first, 'other', deps), []);
+  assert.deepEqual(endRun(db, first, first, 'outer', deps).map((l) => l.taken_at), ['2026-11-16T00:01:00Z']);
   take(db, inv, owner, ['iphone-real'], null, { ...deps, now: () => '2026-11-16T00:02:00Z' });
-  assert.deepEqual(endRun(db, first, 'outer', deps), []);
+  assert.deepEqual(endRun(db, first, first, 'outer', deps), []);
 });
 
 // Several dibs processes meeting a v2 file at once must migrate it once and all succeed.
