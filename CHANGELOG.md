@@ -53,6 +53,9 @@ All notable changes to this project are documented here. The format follows
 - A `take --boot` whose lease is gone, given back or leased by another owner, starts no more devices and exits 13. The next holder
   starts them itself; it no longer depends on that call. What the call had booted by then runs until the next take or
   `limits.idle_minutes`.
+- `dibs run` gives its leases back, and a `take --boot` or `run --boot` that a signal stopped exits, only when the processes it
+  ended are gone. Before, a process with some GB of memory could hold its port for tens of milliseconds after dibs had answered.
+  Another user's process that dibs may not end now delays the answer, for up to 15 seconds after `dibs run`.
 
 ## [0.2.1] - 2026-12-24
 

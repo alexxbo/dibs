@@ -131,10 +131,10 @@ command leased. dibs knows its command's calls by the variable `DIBS_RUNS`, whic
 clears its environment and then takes the device again, the device stays leased until someone gives it back.
 
 To stop a command early, send SIGTERM to `dibs`. It passes the signal to the command's process group and waits up to 10
-seconds. Then it ends what is left of the group with SIGKILL, gives back its leases and frees the slot. A command that
-cleans up in time keeps its exit code; a command that SIGKILL ended gives 137. What a finished command leaves behind gets
-the same 10 seconds. A nested `dibs run` waits half as long as the run around it, so it ends its own command first. SIGINT
-and SIGHUP are passed on with no time limit.
+seconds. Then it ends what is left of the group with SIGKILL and waits up to 5 seconds until that is gone. After that it
+gives back its leases and frees the slot. A command that cleans up in time keeps its exit code; a command that SIGKILL
+ended gives 137. What a finished command leaves behind gets the same 10 seconds. A nested `dibs run` waits half as long
+as the run around it, so it ends its own command first. SIGINT and SIGHUP are passed on with no time limit.
 
 If the registry stays locked for 15 seconds while `dibs run` records the command it just started in the pool, it ends the
 command in the same way, gives back its leases and exits 11, whatever the command's own code is.
@@ -143,7 +143,7 @@ SIGTERM, SIGINT (Ctrl-C) or SIGHUP while `take --boot` or `run --boot` waits for
 shuts down what the call started, gives back what it leased and exits 143, 130 or 129; `run` does not start its command. A
 device that another owner has leased since, or that a later call of the same owner took again after a give, stays with that
 holder. A device or port that another call of the same owner uses stays too (see "Overlapping calls" below). This takes a few
-seconds, so a caller that also sends SIGKILL should wait 10 seconds first.
+seconds, so a caller that also sends SIGKILL should wait 15 seconds first.
 
 ### Booting, limits and idle shutdown
 

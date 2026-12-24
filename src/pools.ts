@@ -68,21 +68,26 @@ export function release(db: DatabaseSync, pool: string, pid: number): void {
 
 // Kills the whole process group of a command that finished or was told to stop: a build tool or test runner leaves
 // children (Metro, adb servers, emulator helpers) that would otherwise keep the leases' devices and ports busy.
-// TERM first, KILL after a grace.
+// TERM first, KILL after a grace. Returns once the group is gone. A process that SIGKILL does not end, such as another
+// user's, gets half the grace more, so a nested run still gives up before the run around it kills it.
 export async function killGroup(pgid: number, graceMs: number): Promise<void> {
+  // Only ESRCH says that nothing is left. macOS answers EPERM while the last process is still exiting, and until it has
+  // ended it keeps its ports: 40 ms for one with 2 GB of memory (2026-12-24).
   const signal = (sig: NodeJS.Signals | 0): boolean => {
     try {
       process.kill(-pgid, sig);
       return true;
-    } catch {
-      return false; // ESRCH: nothing left in the group
+    } catch (e) {
+      return (e as NodeJS.ErrnoException).code !== 'ESRCH';
     }
   };
-  if (!signal('SIGTERM')) return;
-  for (const end = Date.now() + graceMs; Date.now() < end; await sleep(50)) {
-    if (!signal(0)) return;
-  }
+  const goneWithin = async (ms: number): Promise<boolean> => {
+    for (const end = Date.now() + ms; Date.now() < end; await sleep(50)) if (!signal(0)) return true;
+    return false;
+  };
+  if (!signal('SIGTERM') || (await goneWithin(graceMs))) return;
   signal('SIGKILL');
+  await goneWithin(graceMs / 2);
 }
 
 export type RunHooks = {
