@@ -331,14 +331,14 @@ test('a restart claims the new boot once adb no longer lists the old emulator an
   ];
   const restart = async (seen: typeof steps) => {
     const { db, deps } = leftRunning();
-    take(db, inv, { type: 'run', id: 'b' }, ['pixel-emu'], null, deps, plan());
+    const own = take(db, inv, { type: 'run', id: 'b' }, ['pixel-emu'], null, deps, plan());
     let poll = 0;
     const answer = () => seen[Math.min(poll, seen.length - 1)]!;
     const fake: BootIo = {
       ...io([]), now: () => poll * 1000, sleep: async () => void poll++,
       tool: (_t, cmd, args) => (cmd === 'lsof' ? answer().lsof : args.includes('emu') ? 'factory_pixel\nOK' : answer().adb),
     };
-    const claimed = await endLeftRunning(db, RESTART, { type: 'run', id: 'b' }, fake, () => '2026-11-16T00:02:00Z', 30);
+    const claimed = await endLeftRunning(db, RESTART, own, fake, () => '2026-11-16T00:02:00Z', 30);
     return { polls: poll, claimed, rows: bootRows(db) };
   };
   const done = await restart(steps);
@@ -351,7 +351,7 @@ test('a restart claims the new boot once adb no longer lists the old emulator an
 // Source: review of the restart; a retry while the first call still runs restarted the same emulator twice.
 test('of two calls restarting one emulator one claims the new boot, and the other neither starts nor kills it', async () => {
   const { db, deps } = leftRunning();
-  take(db, inv, { type: 'run', id: 'b' }, ['pixel-emu'], null, deps, plan());
+  const own = take(db, inv, { type: 'run', id: 'b' }, ['pixel-emu'], null, deps, plan());
   let running: 'old' | 'new' | null = 'old';
   const kills: string[] = [];
   let polls = 0;
@@ -368,7 +368,7 @@ test('of two calls restarting one emulator one claims the new boot, and the othe
     },
   };
   const call = async () => {
-    const claimed = await endLeftRunning(db, RESTART, { type: 'run', id: 'b' }, fake, () => '2026-11-16T00:02:00Z');
+    const claimed = await endLeftRunning(db, RESTART, own, fake, () => '2026-11-16T00:02:00Z');
     if (claimed) running = 'new';
     return claimed !== null;
   };

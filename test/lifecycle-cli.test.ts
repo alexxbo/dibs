@@ -349,13 +349,24 @@ test('a failed boot under run exits 13, not 9: the teardown gives back only leas
   assert.equal(existsSync(marker), false);
 });
 
+// A command line of this dibs for a shell that `dibs run` starts. Paths are single-quoted: a checkout path may contain spaces.
+const inner = (m: ReturnType<typeof machine>) => {
+  const q = (v: string) => `'${v.replace(/'/g, `'\\''`)}'`;
+  return `DIBS_HOME=${q(m.home)} ${q(process.execPath)} --disable-warning=ExperimentalWarning ${q(fileURLToPath(new URL('../src/cli.ts', import.meta.url)))}`;
+};
+
 test('a command that gives its own lease keeps its exit code under run', async () => {
   const m = machine();
-  // Paths are single-quoted: a checkout path may contain spaces. && makes the exit code 5 prove that the inner give ran.
-  const q = (v: string) => `'${v.replace(/'/g, `'\\''`)}'`;
-  const self = `${q(process.execPath)} --disable-warning=ExperimentalWarning ${q(fileURLToPath(new URL('../src/cli.ts', import.meta.url)))}`;
-  const r = await m.dibs(['run', '--take', 'port', '--run', 'a', '--', 'sh', '-c', `DIBS_HOME=${q(m.home)} ${self} give --run a >/dev/null && exit 5; exit 99`]);
+  // && makes the exit code 5 prove that the inner give ran.
+  const r = await m.dibs(['run', '--take', 'port', '--run', 'a', '--', 'sh', '-c', `${inner(m)} give --run a >/dev/null && exit 5; exit 99`]);
   expectExit(r, 5);
+});
+
+// Source: the same cleanup as a failed take --boot; the end of a run deleted the lease its owner had given back and taken again.
+test('the end of run leaves a lease its owner gave back and took again while the command ran', async () => {
+  const m = machine();
+  expectExit(await m.dibs(['run', '--take', 'port', '--run', 'a', '--', 'sh', '-c', `${inner(m)} give --run a && ${inner(m)} take port --run a`]), 0);
+  assert.equal(json(await m.dibs(['list'])).leases.length, 1);
 });
 
 test('a failed boot ends the emulator process dibs started, not only a serial adb lists', async () => {
@@ -561,48 +572,65 @@ test('a take --boot whose owner is gone and whose emulator the next holder resta
 
 const portWaiters = (m: ReturnType<typeof machine>) => new Set(readFileSync(join(m.tools.state, 'lsof-callers.txt'), 'utf8').trim().split('\n')).size;
 
-// Source: a failed release run; the first call failed before the next holder had claimed the restart, and its cleanup deleted that holder's
-// row. Its review found that the same cleanup shut down a simulator leased together with the emulator.
-test('a take --boot whose owner is gone and that fails before the next holder has restarted the emulator ends none of the devices that holder leased', async () => {
-  const m = machine();
-  m.tools.set('still-booting.txt');
-  const a = m.dibs(['take', SE, 'Pixel_10', '--boot', '--checkout', join(m.home, 'gone worktree')]);
-  await until('the first emulator is listed', () => 'emulator-5554' in m.tools.emus());
-  m.tools.set('listening.txt', '5554\n'); // the ended emulator keeps its port, so the next holder waits until the first call has failed
-  const b = m.dibs(['take', SE, 'Pixel_10', '--boot', '--run', 'b']);
-  expectExit(await a, 13);
-  assert.deepEqual(emulatorSteps(m), ['start', 'kill']);
-  rmSync(join(m.tools.state, 'still-booting.txt'));
-  m.tools.set('listening.txt');
-  expectExit(await b, 0);
-  assert.deepEqual(emulatorSteps(m), ['start', 'kill', 'start']);
-  assert.deepEqual(m.tools.booted(), [SE]);
-  const shut = json(await m.dibs(['give', '--run', 'b'])).shutdown as { resource: string; ok: boolean }[];
-  assert.deepEqual(shut.filter((r) => r.ok).map((r) => r.resource).sort(), [SE, 'Pixel_10']);
-});
+// How a take --boot loses its leases to a later call while it still runs. Source of the second way: a caller that cancelled a slow take and
+// tried again under the same owner; the first call's failure deleted the lease the second had just printed.
+const LOST = [
+  { how: 'whose owner is gone', first: (m: ReturnType<typeof machine>) => ['--checkout', join(m.home, 'gone worktree')], between: async () => {} },
+  {
+    how: 'whose owner gave the devices back and took them again',
+    first: () => ['--run', 'b'],
+    between: async (m: ReturnType<typeof machine>) => expectExit(await m.dibs(['give', '--run', 'b', '--keep-booted']), 0),
+  },
+];
+const holders = async (m: ReturnType<typeof machine>) => json(await m.dibs(['list'])).leases.map((l: { resource: string; owner_id: string }) => `${l.resource} ${l.owner_id}`).sort();
 
-// Source: review of the same failure; the first call could claim the restart, and when its boot then failed the next holder got no emulator.
-// Once it gave up instead, nobody started the tablet, whose boot it had recorded and the next holder waited for.
-test('a take --boot whose owner is gone leaves a restart to the next holder of the emulator, and still starts the other emulator that holder waits for', async () => {
-  const m = machine('limits: {boot_timeout_sec: 60}\n');
-  await leftRunning(m);
-  m.tools.set('listening.txt', '5554\n');
-  const before = portWaiters(m);
-  const devices = ['Pixel_10', 'Medium_Tablet', SE];
-  const a = m.dibs(['take', ...devices, '--boot', '--checkout', join(m.home, 'gone worktree')]);
-  await until('the first call waits for the port', () => portWaiters(m) === before + 1);
-  const b = m.dibs(['take', ...devices, '--boot', '--run', 'b']);
-  expectExit(await a, 13);
-  assert.match(errorJson(await a).message, /another owner has leased it/); // not a time-out on the port it still waits for
-  assert.deepEqual(m.tools.emus(), { 'emulator-5556': 'Medium_Tablet' });
-  assert.deepEqual(calls(m, /simctl boot /), []); // the next holder boots the simulator itself
-  m.tools.set('listening.txt');
-  expectExit(await b, 0);
-  assert.deepEqual(m.tools.emus(), { 'emulator-5554': 'Pixel_10', 'emulator-5556': 'Medium_Tablet' });
-  assert.equal(calls(m, /^emulator -avd Medium_Tablet/).length, 1);
-  assert.deepEqual(m.tools.booted(), [SE]);
-  assert.deepEqual(new Set(json(await m.dibs(['list'])).leases.map((l: { owner_id: string }) => l.owner_id)), new Set(['b']));
-});
+for (const lost of LOST) {
+  // Source: a failed release run; the first call failed before the next holder had claimed the restart, and its cleanup deleted that holder's
+  // row. Its review found that the same cleanup shut down a simulator leased together with the emulator.
+  test(`a take --boot ${lost.how} and that fails before the next holder has restarted the emulator ends none of the devices that holder leased`, async () => {
+    const m = machine();
+    m.tools.set('still-booting.txt');
+    const a = m.dibs(['take', SE, 'Pixel_10', '--boot', ...lost.first(m)]);
+    await until('the first emulator is listed', () => 'emulator-5554' in m.tools.emus());
+    await lost.between(m);
+    m.tools.set('listening.txt', '5554\n'); // the ended emulator keeps its port, so the next holder waits until the first call has failed
+    const b = m.dibs(['take', SE, 'Pixel_10', '--boot', '--run', 'b']);
+    expectExit(await a, 13);
+    assert.deepEqual(emulatorSteps(m), ['start', 'kill']);
+    rmSync(join(m.tools.state, 'still-booting.txt'));
+    m.tools.set('listening.txt');
+    expectExit(await b, 0);
+    assert.deepEqual(emulatorSteps(m), ['start', 'kill', 'start']);
+    assert.deepEqual(m.tools.booted(), [SE]);
+    assert.deepEqual(await holders(m), [`${SE} b`, 'Pixel_10 b']);
+    const shut = json(await m.dibs(['give', '--run', 'b'])).shutdown as { resource: string; ok: boolean }[];
+    assert.deepEqual(shut.filter((r) => r.ok).map((r) => r.resource).sort(), [SE, 'Pixel_10']);
+  });
+
+  // Source: review of the same failure; the first call could claim the restart, and when its boot then failed the next holder got no emulator.
+  // Once it gave up instead, nobody started the tablet, whose boot it had recorded and the next holder waited for.
+  test(`a take --boot ${lost.how} leaves a restart to the next holder of the emulator, and still starts the other emulator that holder waits for`, async () => {
+    const m = machine('limits: {boot_timeout_sec: 60}\n');
+    await leftRunning(m);
+    m.tools.set('listening.txt', '5554\n');
+    const before = portWaiters(m);
+    const devices = ['Pixel_10', 'Medium_Tablet', SE];
+    const a = m.dibs(['take', ...devices, '--boot', ...lost.first(m)]);
+    await until('the first call waits for the port', () => portWaiters(m) === before + 1);
+    await lost.between(m);
+    const b = m.dibs(['take', ...devices, '--boot', '--run', 'b']);
+    expectExit(await a, 13);
+    assert.match(errorJson(await a).message, /another call has leased it/); // not a time-out on the port it still waits for
+    assert.deepEqual(m.tools.emus(), { 'emulator-5556': 'Medium_Tablet' });
+    assert.deepEqual(calls(m, /simctl boot /), []); // the next holder boots the simulator itself
+    m.tools.set('listening.txt');
+    expectExit(await b, 0);
+    assert.deepEqual(m.tools.emus(), { 'emulator-5554': 'Pixel_10', 'emulator-5556': 'Medium_Tablet' });
+    assert.equal(calls(m, /^emulator -avd Medium_Tablet/).length, 1);
+    assert.deepEqual(m.tools.booted(), [SE]);
+    assert.deepEqual(await holders(m), [`${SE} b`, 'Medium_Tablet b', 'Pixel_10 b']);
+  });
+}
 
 // Source: review of the restart; a retry while the first call still ran restarted the emulator a second time and lost its lease.
 test('two overlapping take --boot calls of one holder restart a left-running emulator once, and both answer with it leased and accounted for', async () => {

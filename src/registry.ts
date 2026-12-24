@@ -194,11 +194,13 @@ export function sweep(db: DatabaseSync, deps: Pick<Deps, 'pathExists' | 'process
 }
 
 const same = (l: Lease, o: Owner) => l.owner_type === o.type && l.owner_id === o.id;
-// A call can outlive its owner: its lease is swept and the next holder leases the device while the call still runs. From then on
-// that call must neither restart the device nor end it.
-export const heldByOther = (db: DatabaseSync, resource: string, o: Owner): boolean => {
+// The owner does not tell one lease from another: it can give a device back and take it again. No update changes taken_at.
+const sameLease = (a: Lease, b: Lease) => a.resource === b.resource && a.owner_type === b.owner_type && a.owner_id === b.owner_id && a.taken_at === b.taken_at;
+// A call can outlive its leases (`own`): the owner dies or gives the device back, and another owner or a later call of the same one
+// leases it while the call still runs. From then on that call must not restart the device, end it or give it back.
+export const leasedSince = (db: DatabaseSync, resource: string, own: Lease[]): boolean => {
   const l = db.prepare('SELECT * FROM leases WHERE resource = ?').get(resource) as Lease | undefined;
-  return !!l && !same(l, o);
+  return !!l && !own.some((o) => sameLease(o, l));
 };
 const holder = (l: Lease) => `${l.resource} (${l.owner_type} ${l.owner_id})`;
 const PORT_PLUS = /^port\+(\d+)$/;
@@ -211,7 +213,7 @@ const PORT_PLUS = /^port\+(\d+)$/;
 // The probes run under the write lock: a device booted between a probe and the insert would be leased twice.
 // What a take created (`created`, for the caller to give back if a later step fails) and, with `boot`, what it must boot, both filled by take; the caller boots the targets after the lock
 // is released, since a boot takes minutes.
-export type BootPlan = { limits: Limits; boot: boolean; totalBytes?: number; targets: BootTarget[]; created: string[] };
+export type BootPlan = { limits: Limits; boot: boolean; totalBytes?: number; targets: BootTarget[]; created: Lease[] };
 
 const UUID = /^[0-9A-F]{8}-([0-9A-F]{4}-){3}[0-9A-F]{12}$/i;
 
@@ -317,8 +319,9 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
     const out: Lease[] = [];
     const add = (resource: string, base: number | null) => {
       ins.run(resource, owner.type, owner.id, note, now, base);
-      plan?.created.push(resource);
-      out.push({ resource, owner_type: owner.type, owner_id: owner.id, note, taken_at: now, base_port: base });
+      const l: Lease = { resource, owner_type: owner.type, owner_id: owner.id, note, taken_at: now, base_port: base };
+      plan?.created.push(l);
+      out.push(l);
     };
     for (const n of named) {
       if (mine.includes(n)) out.push(leaseOf(n)!);
@@ -459,13 +462,16 @@ export function give(db: DatabaseSync, owner: Owner | null, resources: string[],
   });
 }
 
-// Gives back those of `resources` the owner still holds, and ignores the rest: the caller may have given some already
-// (a command that ran `dibs give` itself, a failed boot that rolled back).
-export function giveOwn(db: DatabaseSync, owner: Owner, resources: string[]): Lease[] {
+// Gives back those of `leases` that still stand, and ignores the rest: the caller may have given some already
+// (a command that ran `dibs give` itself, a failed boot that rolled back), and its owner may have taken the device again since.
+export function giveOwn(db: DatabaseSync, leases: Lease[]): Lease[] {
   return tx(db, () => {
     const get = db.prepare('SELECT * FROM leases WHERE resource = ?');
     const del = db.prepare('DELETE FROM leases WHERE resource = ?');
-    const mine = resources.map((r) => get.get(r) as Lease | undefined).filter((l): l is Lease => !!l && same(l, owner));
+    const mine = leases.filter((l) => {
+      const now = get.get(l.resource) as Lease | undefined;
+      return !!now && sameLease(now, l);
+    });
     for (const l of mine) del.run(l.resource);
     return mine;
   });
