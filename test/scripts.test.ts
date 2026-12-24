@@ -51,7 +51,7 @@ test('release notes: a version without a section fails', () => {
   assert.match(r.stderr, /No changelog entry for 0\.3\.0/);
 });
 
-// The release bumps the Homebrew formula in the tap: only its url and sha256 lines may change.
+// The bump script changes only the url and sha256 lines of the formula it is given.
 const formula = () => {
   const dir = mkdtempSync(join(tmpdir(), 'dibs formula '));
   const f = join(dir, 'dibs.rb');

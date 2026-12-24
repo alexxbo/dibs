@@ -17,6 +17,5 @@ class Dibs < Formula
 
   test do
     assert_match "dibs", shell_output("#{bin}/dibs --help")
-    assert_match "dibs", shell_output("#{bin}/machine --help")
   end
 end

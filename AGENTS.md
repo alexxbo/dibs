@@ -1,7 +1,6 @@
 # dibs — notes for coding agents
 
-dibs is a macOS CLI (Node.js 24+, TypeScript compiled to `dist/cli.js`, npm package `dibs-cli`, commands `dibs` and the
-alias `machine`). It keeps exclusive leases of simulators, emulators, devices and ports in one SQLite registry.
+dibs is a macOS CLI (Node.js 24+, TypeScript compiled to `dist/cli.js`, npm package `dibs-cli`, command `dibs`). It keeps exclusive leases of simulators, emulators, devices and ports in one SQLite registry.
 
 ## Layout
 
@@ -19,7 +18,7 @@ alias `machine`). It keeps exclusive leases of simulators, emulators, devices an
   the cap and memory budget, idle `reap`. `src/hygiene.ts` — `doctor`'s read of unavailable simulators and unusable
   runtime images.
 - `test/` — `node:test` files run directly from the sources; `scripts/` — release notes and the Homebrew formula bump;
-  `packaging/dibs.rb` — the formula seed the release workflow copies into the tap.
+  `packaging/dibs.rb` — the formula seed the release workflow copies into the tap on every release.
 - `.github/workflows` — `ci.yml` (tests, typecheck, build, packed install) and `release.yml` (a `v*` tag publishes a
   release with the npm tarball, then bumps the formula in `alexxbo/homebrew-tap` over the `TAP_DEPLOY_KEY` secret).
 
