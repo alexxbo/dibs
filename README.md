@@ -153,7 +153,8 @@ records each device it boots in the registry before the boot starts, with the em
 it leased and exits 13. A device that was already running stays on, and its idle time starts again. dibs leaves alone a
 device that another owner has leased since, or that a later call of the same owner took again after a give. The devices
 the call had not started yet are free for the next take. If another call of the same owner has asked for one of them in
-the meantime, that call starts it and the lease stays. A call whose lease is gone starts nothing more and exits 13.
+the meantime, that call starts it and the lease stays. A call whose lease is gone starts nothing more and exits 13; what
+it had booted by then runs until the next take or `limits.idle_minutes`.
 
 `--headless` starts an emulator with `-no-window -gpu swiftshader_indirect`; it is also the default outside a graphical
 session (over ssh, from a daemon). A simulator has no window of its own, so `--headless` changes nothing for iOS: dibs
@@ -208,7 +209,7 @@ state Unusable (`stale-runtime-volume`, with their size), except an entry that s
 | 10 | `doctor` has findings |
 | 11 | The registry stayed locked for 15 s |
 | 12 | `adopt` of a device that is not booted |
-| 13 | `take --boot`: the device did not boot; nothing it started or leased is left, except a device that another owner has leased since, that a later call of the same owner took again after a give, or one another call of the same owner boots |
+| 13 | `take --boot`: the device did not boot; nothing it started or leased is left, except a device whose lease it had lost by then, or one another call of the same owner boots |
 | 14 | `take --boot`: the boot would pass `limits.max_booted` or the memory budget |
 | 129, 130, 143 | SIGHUP, SIGINT or SIGTERM ended `take --boot` or `run --boot` before the device was ready; what is left is as for 13 |
 

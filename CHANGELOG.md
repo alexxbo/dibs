@@ -36,7 +36,8 @@ All notable changes to this project are documented here. The format follows
 - A second `take --boot` of the same owner that comes while the first one still boots another device starts its device at once and
   keeps it when the first call fails. Before, it waited for a boot that never started, and its lease was given back.
 - A `take --boot` whose lease is gone, given back or leased by another owner, starts no more devices and exits 13. The next holder
-  starts them itself; it no longer depends on that call.
+  starts them itself; it no longer depends on that call. What the call had booted by then runs until the next take or
+  `limits.idle_minutes`.
 
 ## [0.2.1] - 2026-12-24
 

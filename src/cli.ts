@@ -11,7 +11,7 @@ import { probeDeadline, type Platform } from './devices.ts';
 import { bootedSims, listeningPorts } from './devices.ts';
 import { EXIT, MachineError } from './errors.ts';
 import { Interrupted, catchSignals, pause, signalsSeen } from './interrupt.ts';
-import { RUNS_ENV, adopt, devices, dropOwn, give, giveOwn, leasedSince, list, openRegistry, prune, realDeps, take, takeWaiting, tx, type BootPlan, type Lease } from './registry.ts';
+import { RUNS_ENV, adopt, devices, dropOwn, give, giveOwn, holds, leasedSince, list, openRegistry, prune, realDeps, take, takeWaiting, tx, type BootPlan, type Lease } from './registry.ts';
 import { bootDevice, endStarting, realBootIo, type BootIo, type EmulatorProcess } from './boot.ts';
 import { RESTART_DUE, START_DUE, afterGive, bootRows, claimBoot, emulatorLog, endLeftRunning, reap, rowOf, shutdownRows, type BootRow } from './lifecycle.ts';
 import { simulatorHygiene } from './hygiene.ts';
@@ -156,11 +156,12 @@ async function main(argv: string[]): Promise<number> {
     if (bootRows(db).some((r) => r.due === 1)) reapIdle(false);
   };
   // Boots what a take planned. A failed boot, or a signal before the end, shuts down what this call started and gives back
-  // what it leased, so a refused take leaves nothing behind, except a device that has been leased again since or another call
-  // of this owner boots. `own`: every lease the take answered.
+  // what it leased, so a refused take leaves nothing behind, except a device whose lease it had lost by then or another call of
+  // this owner boots. `own`: every lease the take answered.
   const bootPlanned = async (plan: BootPlan, own: Lease[]) => {
     const planned = plan.rows;
     const started: BootRow[] = [];
+    let booting: BootRow[] = []; // the boot this call is in the middle of
     const unready = new Map<string, EmulatorProcess>(); // emulators this call started, until they are ready
     // The boot itself, not only its device: whoever plans or restarts it again gives the row another booted_at.
     const among = (list: BootRow[], r: BootRow) => list.some((s) => s.key === r.key && s.booted_at === r.booted_at);
@@ -172,11 +173,13 @@ async function main(argv: string[]): Promise<number> {
         // The emulator a restart ends is this call's to clean up only if it leased it: a retry leaves the mark for the next one.
         if (row && t.restart && row.due === RESTART_DUE && plan.created.some((l) => l.resource === t.resource)) started.push(row);
         const claimed = t.resume ? null : t.restart ? await endLeftRunning(db, t, own, io(), deps.now) : claimBoot(db, t, own, row, deps.now());
-        if (claimed) started.push(claimed);
+        booting = claimed ? [claimed] : [];
+        started.push(...booting);
         // Another call of this owner may have planned the boot again, on another console port.
         const { serial, port } = claimed ?? bootRows(db).find((r) => r.key === t.key) ?? t;
         await bootDevice({ ...t, serial, port, resume: !claimed }, io(), { headless: values.headless, timeoutSec: plan.limits.boot_timeout_sec, logPath: emulatorLog(home, t.key), started: (proc) => unready.set(t.key, proc) });
         unready.delete(t.key);
+        booting = [];
       }
     } catch (e) {
       failure = e;
@@ -186,9 +189,12 @@ async function main(argv: string[]): Promise<number> {
     if (!failure) return;
     // A shutdown that fails keeps its row (due), so reap ends the device later; a boot of an earlier call is not ours to end,
     // nor is one of a later holder who restarted the emulator under us: that one has the same serial and another booted_at.
-    // A device the next holder has leased but not restarted still has our booted_at: only the lease tells.
+    // A device the next holder has leased but not restarted still has our booted_at: only the lease tells. Without a lease nothing is
+    // ours to end: whoever ended the lease has shut the device down or started its idle time, and a take that has just swept it is about
+    // to lease the device. Only a boot cut short goes all the same, or the next take would wait for it.
     const failed = tx(db, () => {
-      const mine = bootRows(db).filter((r) => (among(started, r) || (r.due === START_DUE && among(planned, r))) && !leasedSince(db, r.resource, own));
+      const mine = bootRows(db).filter((r) =>
+        (among(started, r) || (r.due === START_DUE && among(planned, r))) && (holds(db, [r.resource, r.key], own) || (among(booting, r) && !leasedSince(db, r.resource, own))));
       for (const r of mine) db.prepare('DELETE FROM booted WHERE key = ?').run(r.key);
       return mine.filter((r) => r.due !== START_DUE);
     });
