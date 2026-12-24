@@ -68,7 +68,7 @@ jobs:
           export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/tap_key -o IdentitiesOnly=yes"
           git clone --depth 1 git@github.com:alexxbo/homebrew-tap.git "$RUNNER_TEMP/tap"
           mkdir -p "$RUNNER_TEMP/tap/Formula"
-          # Copied on every release, not only when missing: an older tap formula still tests the removed machine command.
+          # packaging/dibs.rb is the source of the tap's formula: an edit made only in the tap is overwritten by the next release.
           cp packaging/dibs.rb "$RUNNER_TEMP/tap/Formula/dibs.rb"
           # The checksum of the published asset, so a retry always matches what people download.
           gh release download "$GITHUB_REF_NAME" --pattern '*.sha256' --dir "$RUNNER_TEMP"
