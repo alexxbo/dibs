@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- The agent skill shows how to launch an Expo or React Native app, Metro and Maestro on the leased device and ports. Run `dibs skill install` after the upgrade to get it.
+
 ### Removed
 
 - The alias `machine` is gone: the command is `dibs`, with the same arguments and output. Scripts that still call `machine` must call `dibs`.

@@ -216,6 +216,8 @@ never to boot or create a device by hand, and to run `dibs give` when it is done
 it works outside a git worktree, because the default owner there is the shell that called `dibs`, which a tool that
 starts a new shell for every command loses at once.
 
+The skill also has the launch commands for an Expo or React Native app, its Metro port and Maestro on the leased device.
+
 ### Claude Code hook (optional)
 
 The skill asks; this hook enforces. It is a Claude Code plugin in a marketplace in this repository. Before a Bash
