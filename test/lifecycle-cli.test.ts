@@ -8,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { cli, errorJson, expectExit, json, scratch, stubLifecycle } from './helpers.ts';
+import { cli, errorJson, expectExit, json, scratch, stubLifecycle, until } from './helpers.ts';
 
 const fixture = (name: string) => readFileSync(fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url)), 'utf8');
 const SE = '7DFC7024-088F-46B6-80D2-15216D206FA6';
@@ -411,13 +411,6 @@ test('a retried take --boot of a held emulator that is still booting does not st
   expectExit(second, 13); // the stand-in emulator never registers again: the wait ends in a boot failure, not a second process
 });
 
-const until = async (what: string, done: () => boolean) => {
-  for (let i = 0; i < 200; i++) {
-    if (done()) return;
-    await new Promise((res) => setTimeout(res, 50));
-  }
-  assert.fail(`never happened: ${what}`);
-};
 const emulatorSteps = (m: ReturnType<typeof machine>) => calls(m, /^emulator -avd|emu kill/).map((l) => (l.startsWith('emulator') ? 'start' : 'kill'));
 const leftRunning = async (m: ReturnType<typeof machine>) => {
   expectExit(await m.dibs(['take', 'Pixel_10', '--boot', '--run', 'a']), 0);
