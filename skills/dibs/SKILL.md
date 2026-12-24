@@ -51,6 +51,46 @@ Rules:
   or a random number: each command would get a new one and the lease would never be given back.
 - `dibs devices` lists what exists with class, state and holder. `dibs doctor` shows stale leases.
 
+## Launch an Expo or React Native app
+
+Take the ports with the device, `dibs take ios:iphone --boot port port+4000`: `port` is for Metro, `port+4000` for
+Maestro. Name the device and the port in every command. Without them the tools pick any booted device and port 8081,
+which can be another agent's.
+
+`<IOS>` and `<ANDROID>` are the device ids from `dibs env`, in capitals with `_` for each other character (the names
+`dibs env --format sh` prints). A new shell has no variables: run `eval "$(dibs env --format sh)"` in it first.
+Run the one line you need, from the app's folder. A `run` command and Metro stay running: start each in the background.
+
+```sh
+# Expo: build, install, start Metro
+npx expo run:ios --device "$DIBS_DEVICE_<IOS>" --port "$DIBS_PORT"
+npx expo run:android --device "$DIBS_DEVICE_<ANDROID>" --port "$DIBS_PORT"          # the AVD name
+# React Native without Expo: Metro first, then the build
+npx react-native start --port "$DIBS_PORT"
+npx react-native run-ios --udid "$DIBS_DEVICE_<IOS>" --port "$DIBS_PORT" --no-packager
+npx react-native run-android --deviceId "$DIBS_SERIAL_<ANDROID>" --port "$DIBS_PORT" --no-packager   # the adb serial
+# Maestro
+maestro --udid "$DIBS_DEVICE_<IOS>" --driver-host-port "$DIBS_PORT_PLUS_4000" test flow.yaml
+maestro --udid "$DIBS_SERIAL_<ANDROID>" --driver-host-port "$DIBS_PORT_PLUS_4000" test flow.yaml
+```
+
+To start an app that is already installed, start Metro alone (`npx expo start --port "$DIBS_PORT"`, or
+`npx react-native start --port "$DIBS_PORT"`), then open the app on your device:
+
+```sh
+# Android: let the emulator reach Metro on this Mac
+adb -s "$DIBS_SERIAL_<ANDROID>" reverse "tcp:$DIBS_PORT" "tcp:$DIBS_PORT"
+# An app with expo-dev-client: <slug> is the slug of the app config
+xcrun simctl openurl "$DIBS_DEVICE_<IOS>" "exp+<slug>://expo-development-client/?url=http%3A%2F%2F127.0.0.1%3A$DIBS_PORT"
+adb -s "$DIBS_SERIAL_<ANDROID>" shell am start -a android.intent.action.VIEW -d "exp+<slug>://expo-development-client/?url=http%3A%2F%2F127.0.0.1%3A$DIBS_PORT"
+# An app without it: <bundle-id> and <package> are the app's own
+xcrun simctl launch "$DIBS_DEVICE_<IOS>" <bundle-id>
+adb -s "$DIBS_SERIAL_<ANDROID>" shell monkey -p <package> 1
+```
+
+An app without expo-dev-client keeps the port it was built with: build it again when your port changes. Do not use
+`expo start --ios` or `--android`, or the `i` and `a` keys of Metro: they choose the device themselves.
+
 ## When `dibs` is missing
 
 Do not create a device and do not install anything yourself. Without `dibs` nothing boots a device for you. Ask the developer which simulator or emulator to use, or

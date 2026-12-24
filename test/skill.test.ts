@@ -1,9 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { cli, errorJson, expectExit, json, scratch, stubTools } from './helpers.ts';
+import { cli, cliHome, cliPath, errorJson, expectExit, json, scratch, stubLifecycle, stubTools } from './helpers.ts';
 
 const shipped = fileURLToPath(new URL('../skills/dibs/SKILL.md', import.meta.url));
 const run = (home: string, fakeHome: string, args: string[]) => cli(home, ['skill', ...args], { env: { HOME: fakeHome } });
@@ -121,5 +122,49 @@ test('a registry folder that cannot be created fails with the sandbox rule too',
     assert.match(errorJson(r).message, /write access to the whole folder/);
   } finally {
     chmodSync(parent, 0o755);
+  }
+});
+
+// Source: the task goal, "launching an Expo or React Native app and Metro on the device and port dibs leases (iOS,
+// Android, Maestro)": each command of the recipe, run as written, must reach its tool with what `dibs env` leased.
+test('the launch commands of the skill reach each tool with the leased device and port', async () => {
+  const m = stubLifecycle({ simctl: { devices: {} }, capabilities: {}, xctrace: '', avds: ['avd_one'] });
+  const stub = (name: string, body: string) => {
+    writeFileSync(join(m.bin, name), `#!/bin/sh\n${body}\n`);
+    chmodSync(join(m.bin, name), 0o755);
+  };
+  const home = cliHome();
+  const env = { ...m.env, DIBS_HOME: home, MACHINE_HOME: home, ANDROID_AVD_HOME: join(home, 'avd') };
+  try {
+    expectExit(await cli(home, ['take', 'sim', 'emu', 'port', 'port+4000', '--boot', '--headless', '--run', 'a'], { env }), 0);
+    const section = readFileSync(shipped, 'utf8').split('## Launch an Expo or React Native app')[1]!.split('\n## ')[0]!;
+    const commands = [...section.matchAll(/```sh\n([\s\S]*?)```/g)]
+      .flatMap((block) => block[1]!.split('\n'))
+      .filter((line) => line && !line.startsWith('#'))
+      .map((line) => line.replaceAll('<IOS>', 'SIM').replaceAll('<ANDROID>', 'EMU').replaceAll('<slug>', 'demo').replaceAll('<bundle-id>', 'com.example.demo').replaceAll('<package>', 'com.example.demo'));
+    // The boot needed the stand-ins that keep state; from here each tool only records its call.
+    for (const tool of ['npx', 'maestro', 'xcrun', 'adb']) stub(tool, `echo "${tool} $*" >> "${m.log}"`);
+    stub('dibs', `exec "${process.execPath}" --disable-warning=ExperimentalWarning "${cliPath}" "$@"`);
+    writeFileSync(m.log, '');
+    const script = `set -eu\neval "$(dibs env --run a --format sh)"\n${commands.join('\n')}\n`;
+    const r = spawnSync('/bin/sh', ['-c', script], { env: { ...process.env, ...env }, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    const link = 'exp+demo://expo-development-client/?url=http%3A%2F%2F127.0.0.1%3A19000';
+    assert.deepEqual(m.callLog().trim().split('\n'), [
+      'npx expo run:ios --device SIM-UDID --port 19000',
+      'npx expo run:android --device avd_one --port 19000',
+      'npx react-native start --port 19000',
+      'npx react-native run-ios --udid SIM-UDID --port 19000 --no-packager',
+      'npx react-native run-android --deviceId emulator-5554 --port 19000 --no-packager',
+      'maestro --udid SIM-UDID --driver-host-port 23000 test flow.yaml',
+      'maestro --udid emulator-5554 --driver-host-port 23000 test flow.yaml',
+      'adb -s emulator-5554 reverse tcp:19000 tcp:19000',
+      `xcrun simctl openurl SIM-UDID ${link}`,
+      `adb -s emulator-5554 shell am start -a android.intent.action.VIEW -d ${link}`,
+      'xcrun simctl launch SIM-UDID com.example.demo',
+      'adb -s emulator-5554 shell monkey -p com.example.demo 1',
+    ]);
+  } finally {
+    m.cleanup();
   }
 });
