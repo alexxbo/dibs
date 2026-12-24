@@ -124,6 +124,12 @@ Leases never wait unless you pass `--wait`. `dibs run` waits for a free pool slo
 command's own code. A nested `dibs run` of a pool the process tree already holds runs at once. A slot of a dead holder
 is freed.
 
+When the command ends, `dibs run` gives back what `--take` leased, and shuts down the devices among it that dibs booted,
+unless you pass `--keep-booted`. That includes a device that the command itself gave back and took again for the same
+owner. A device that the same owner gave back and took again in another shell stays leased, and so does any other device the
+command leased. dibs knows its command's calls by the variable `DIBS_RUNS`, which it sets for the command. If the command
+clears its environment and then takes the device again, the device stays leased until someone gives it back.
+
 To stop a command early, send SIGTERM to `dibs`. It passes the signal to the command's process group and waits up to 10
 seconds. Then it ends what is left of the group with SIGKILL, gives back its leases and frees the slot. A command that
 cleans up in time keeps its exit code; a command that SIGKILL ended gives 137. What a finished command leaves behind gets
@@ -135,17 +141,18 @@ command in the same way, gives back its leases and exits 11, whatever the comman
 
 SIGTERM, SIGINT (Ctrl-C) or SIGHUP while `take --boot` or `run --boot` waits for a device or boots it stops the call. dibs
 shuts down what the call started, gives back what it leased and exits 143, 130 or 129; `run` does not start its command. A
-device that another owner has leased since is left to that owner. This takes a few seconds, so a caller that also sends
-SIGKILL should wait 10 seconds first.
+device that another owner has leased since, or that a later call of the same owner took again after a give, stays with that
+holder. This takes a few seconds, so a caller that also sends SIGKILL should wait 10 seconds first.
 
 ### Booting, limits and idle shutdown
 
 `--boot` boots a device only when it is shut down, or when it is an emulator its last holder left running (below). A
 device someone else booted is still refused with exit 6, and a device you hold that already runs is left alone. dibs
 records each device it boots in the registry before the boot starts, with the emulator's console port and serial
-(`dibs env` prints it as `DIBS_SERIAL_<ID>`). If a boot fails, dibs shuts down what that call started, unless
-another owner has leased it since, gives back what it leased and exits 13. A device that was already running stays on, and
-its idle time starts again. `--headless` starts an emulator with `-no-window -gpu swiftshader_indirect`; it is also the
+(`dibs env` prints it as `DIBS_SERIAL_<ID>`). If a boot fails, dibs shuts down what that call started, gives back what
+it leased and exits 13. A device that was already running stays on, and its idle time starts again. dibs leaves alone a
+device that another owner has leased since, or that a later call of the same owner took again after a give.
+`--headless` starts an emulator with `-no-window -gpu swiftshader_indirect`; it is also the
 default outside a graphical session (over ssh, from a daemon). A simulator has no window of its own, so `--headless`
 changes nothing for iOS: dibs never opens Simulator.app.
 
@@ -198,7 +205,7 @@ state Unusable (`stale-runtime-volume`, with their size), except an entry that s
 | 10 | `doctor` has findings |
 | 11 | The registry stayed locked for 15 s |
 | 12 | `adopt` of a device that is not booted |
-| 13 | `take --boot`: the device did not boot; nothing it started or leased is left, except a device another owner has leased since |
+| 13 | `take --boot`: the device did not boot; nothing it started or leased is left, except a device that another owner has leased since, or that a later call of the same owner took again after a give |
 | 14 | `take --boot`: the boot would pass `limits.max_booted` or the memory budget |
 | 129, 130, 143 | SIGHUP, SIGINT or SIGTERM ended `take --boot` or `run --boot` before the device was ready; what is left is as for 13 |
 
