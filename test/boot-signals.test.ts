@@ -84,6 +84,17 @@ test('a signal while dibs boots a device', { concurrency: true }, async (t) => {
       assert.deepEqual(m.tools.booted(), []);
     }),
 
+    t.test('Ctrl-C while the take still asks which simulators run is an interrupt, not a failed probe', async () => {
+      const m = machine();
+      const xcrun = join(m.tools.bin, 'xcrun');
+      writeFileSync(join(m.tools.bin, 'xcrun.real'), readFileSync(xcrun), { mode: 0o755 });
+      writeFileSync(xcrun, '#!/bin/sh\ncase "$*" in "simctl list devices -j") echo > "$(dirname "$0")/state/asked.txt"; exec sleep 5 ;; esac\nexec "$(dirname "$0")/xcrun.real" "$@"\n', { mode: 0o755 });
+      const take = m.start('take', 'sim', '--boot', '--run', 'a');
+      await until('simctl is asked', () => existsSync(join(m.tools.state, 'asked.txt')));
+      interrupted(await take.signal('SIGINT', 'group'), 130);
+      assert.deepEqual(await m.leases(), []);
+    }),
+
     // Source: two Ctrl-C on a real simulator; the second one ended `simctl shutdown` and the simulator stayed booted.
     t.test('a second Ctrl-C while the simulator shuts down does not leave it running', async () => {
       const m = machine();

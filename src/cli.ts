@@ -10,7 +10,7 @@ import { probeDeadline, type Platform } from './devices.ts';
 import { bootedSims, listeningPorts } from './devices.ts';
 import { EXIT, MachineError } from './errors.ts';
 import { Interrupted, catchSignals, pause, signalsSeen } from './interrupt.ts';
-import { adopt, devices, give, giveOwn, heldByOther, list, openRegistry, prune, realDeps, take, takeWaiting, tx, type BootPlan } from './registry.ts';
+import { adopt, devices, give, giveOwn, heldByOther, list, openRegistry, prune, realDeps, take, takeWaiting, tx, type BootPlan, type Lease } from './registry.ts';
 import { bootDevice, endStarting, realBootIo, type BootIo, type BootTarget, type EmulatorProcess } from './boot.ts';
 import { RESTART_DUE, afterGive, bootRows, emulatorLog, endLeftRunning, reap, rowOf, shutdownRows, type BootRow } from './lifecycle.ts';
 import { simulatorHygiene } from './hygiene.ts';
@@ -139,6 +139,16 @@ async function main(argv: string[]): Promise<number> {
       return [];
     }
   };
+  // Ctrl-C also ends the probe a take is asking, and that error is thrown before the handler of the signal has run.
+  const takeUntilStop = async (attempt: () => Lease[], waitSec: number): Promise<Lease[]> => {
+    try {
+      return await takeWaiting(attempt, waitSec, (ms) => pause(ms, stop.signal));
+    } catch (e) {
+      await signalsSeen();
+      stop.signal.throwIfAborted();
+      throw e;
+    }
+  };
   // Boots what a take planned. A failed boot, or a signal before the end, shuts down what this call started and gives back
   // what it leased, so a refused take leaves nothing behind, except a device another owner has leased since.
   const bootPlanned = async (plan: BootPlan, o: ReturnType<typeof owner>) => {
@@ -219,7 +229,7 @@ async function main(argv: string[]): Promise<number> {
         };
         const wait = values.wait === undefined ? 0 : num(values.wait, '--wait');
         if (values.boot) catchSignals(stop);
-        const leases = await takeWaiting(attempt, wait, (ms) => pause(ms, stop.signal));
+        const leases = await takeUntilStop(attempt, wait);
         await bootPlanned(plan, o);
         out({ leases, ...(values.boot && { booted: bootRows(db).filter((r) => plan.targets.some((t) => t.key === r.key)).map((r) => ({ resource: r.resource, platform: r.platform, serial: r.serial })) }) });
         return 0;
@@ -264,7 +274,7 @@ async function main(argv: string[]): Promise<number> {
               return take(db, inv, o, takes, values.note ?? null, deps, p);
             };
             if (values.boot) catchSignals(stop);
-            await takeWaiting(attempt, wait, (ms) => pause(ms, stop.signal));
+            await takeUntilStop(attempt, wait);
             given = p.created;
             await bootPlanned(p, o);
             return Object.fromEntries(envVars(ownerEnv(db, inv, o)));
