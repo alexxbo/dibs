@@ -3,10 +3,11 @@
 import assert from 'node:assert/strict';
 import { type ChildProcessByStdio, spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { join } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { until } from './helpers.ts';
+import { stubLifecycle, until } from './helpers.ts';
 
 const TWO_STAND_INS = fileURLToPath(new URL('./fixtures/two-stand-ins.ts', import.meta.url));
 
@@ -40,3 +41,13 @@ for (const [how, end] of Object.entries(ends)) {
     }
   });
 }
+
+// Source: a draft of a test that listed an emulator by hand ended its own test runner.
+test('the stand-in adb delists an emulator with no recorded process and does not signal its own process group', async () => {
+  const m = stubLifecycle({ simctl: { devices: {} }, capabilities: {}, xctrace: '', avds: ['avd_one'] });
+  m.set('emus.json', JSON.stringify({ 'emulator-5554': 'avd_one' }));
+  // In a group of its own, so a signal to the group shows as adb's own end and not as the end of this test run.
+  const adb = spawn(join(m.bin, 'adb'), ['-s', 'emulator-5554', 'emu', 'kill'], { stdio: 'ignore', detached: true });
+  assert.deepEqual(await once(adb, 'exit'), [0, null]);
+  assert.deepEqual(m.emus(), {});
+});
