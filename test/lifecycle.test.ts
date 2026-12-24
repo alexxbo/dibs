@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { bootDevice, freeConsolePort, type BootIo, type BootTarget } from '../src/boot.ts';
+import { doctor } from '../src/doctor.ts';
 import { DEFAULT_LIMITS, validateInventory } from '../src/inventory.ts';
 import { afterGive, bootRows, checkCapacity, claimBoot, endLeftRunning, memoryBudgetGb, reap, shutdownRows } from '../src/lifecycle.ts';
 import { adopt, give, MachineError, openRegistry, sweep, take, type BootPlan, type Deps, type Owner } from '../src/registry.ts';
@@ -344,6 +345,48 @@ test('an emulator adopted, or taken without --boot, while its restart was still 
     take(db, inv, c, ['pixel-emu'], null, deps, again);
     assert.equal(again.targets.some((t) => t.restart), false, hold);
   }
+});
+
+// Booted by dibs, given back at 10:00 (with --keep-booted, or by a give whose shutdown fails) and adopted by run b at 10:29.
+const adopted = (keep = true, catalog = inv) => {
+  const { db, deps } = setup();
+  const a = { type: 'run', id: 'a' } as const;
+  const b = { type: 'run', id: 'b' } as const;
+  const running = new Set(['UDID-1']);
+  const log: string[] = [];
+  takeAndStart(db, a, ['factory-iPhone-16'], deps);
+  shutdownRows(db, afterGive(db, give(db, a, [], false), keep, '2026-11-16T10:00:00Z'), io([], true), '2026-11-16T10:00:00Z');
+  adopt(db, catalog, b, 'UDID-1', { ...deps, booted: () => running, now: () => '2026-11-16T10:29:00Z' });
+  const reapAt = (time: string) => reap(db, { ...DEFAULT_LIMITS, idle_minutes: 30 }, running, new Set(['ios']), io(log), time, alive);
+  return { db, deps: { ...deps, booted: () => running }, b, log, reapAt };
+};
+
+// Source: a device adopted and then given back with --keep-booted was shut down at once instead of after limits.idle_minutes.
+const pinnedSince = { ...inv, devices: inv.devices.map((d) => (d.udid === 'UDID-1' ? { ...d, id: 'warm-sim' } : d)) };
+for (const [state, keep, catalog, name] of [
+  ['its last holder left running', true, inv, 'factory-iPhone-16'],
+  ['whose shutdown failed', false, inv, 'factory-iPhone-16'],
+  ['that was pinned under another name since', true, pinnedSince, 'warm-sim'],
+] as const) {
+  test(`an adopted simulator dibs booted, ${state}, is left alone while it is held and for the whole idle time after give --keep-booted`, () => {
+    const { db, b, log, reapAt } = adopted(keep, catalog);
+    assert.deepEqual(reapAt('2026-11-16T10:45:00Z'), []);
+    afterGive(db, give(db, b, [], false), true, '2026-11-16T11:00:00Z');
+    assert.deepEqual(reapAt('2026-11-16T11:29:59Z'), []);
+    assert.deepEqual(log, []);
+    assert.deepEqual(reapAt('2026-11-16T11:30:00Z'), [{ resource: name, ok: true }]);
+    assert.deepEqual(log, ['xcrun simctl shutdown UDID-1']);
+  });
+}
+
+// Source: README, a device dibs booted that nobody holds is shut down after limits.idle_minutes; one freed by doctor --fix ran on for good.
+test('an adopted simulator dibs booted whose old run lease doctor --fix frees is idle from then on, and reap ends it after the idle time', () => {
+  const { db, deps, log, reapAt } = adopted();
+  const { fixed } = doctor(db, inv, { ...deps, now: () => '2026-11-17T10:29:00Z' }, true);
+  assert.deepEqual(fixed.map((l) => [l.resource, l.owner_id]), [['factory-iPhone-16', 'b']]);
+  assert.deepEqual(reapAt('2026-11-17T10:58:59Z'), []);
+  assert.deepEqual(log, []);
+  assert.deepEqual(reapAt('2026-11-17T10:59:00Z'), [{ resource: 'factory-iPhone-16', ok: true }]);
 });
 
 test('an emulator booted longer ago than boot_timeout_sec is handed over running and is not planned, so the answer does not list it as booted', () => {

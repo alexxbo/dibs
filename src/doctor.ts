@@ -3,7 +3,7 @@ import type { Inventory } from './inventory.ts';
 import { MachineError } from './errors.ts';
 import { probeDeadline, simKey, type Platform } from './devices.ts';
 import { deviceKeys } from './catalog.ts';
-import { bootRows } from './lifecycle.ts';
+import { bootRows, markIdle } from './lifecycle.ts';
 import { sweep, tx, type Deps, type Lease } from './registry.ts';
 
 // A run lease should end with its run's `give --run`; a human lease with the human's give. Neither has a timeout,
@@ -28,6 +28,7 @@ export function doctor(db: DatabaseSync, inv: Inventory, deps: Deps, fix: boolea
         if (fix) {
           del.run(l.resource);
           fixed.push(l);
+          markIdle(db, [l.resource], deps.now());
         } else findings.push({ kind: 'old-run-lease', resource: l.resource, message: `${l.resource} is held by run ${l.owner_id} for ${h} h; its give --run never came`, detail: l });
       } else if (l.owner_type === 'human' && h >= HUMAN_MAX_HOURS) {
         // Never removed by --fix: a person's lease may be a long manual session.

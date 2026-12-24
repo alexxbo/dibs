@@ -11,6 +11,12 @@ All notable changes to this project are documented here. The format follows
 - When the registry stays locked for 15 seconds just after `dibs run --pool` started its command, dibs ends the command's process group, then gives the leases back and exits 11. Before, it gave the leases and the slot back while the command ran on, and did not exit until the command ended.
 - When `dibs take --boot` or `dibs run --boot` fails, a device it leased that was already running starts its idle time again,
   so dibs shuts it down after `limits.idle_minutes`. Before, that device ran until someone took it and gave it back.
+- When you adopt a device that dibs booted and give it back with `--keep-booted`, its idle time starts at that give, so dibs shuts it
+  down after the whole `limits.idle_minutes`. Before, the idle time from before the adopt went on, and the next `take`, `give`, `doctor`
+  or `reap` could shut the device down at once. The same holds for a device whose earlier shutdown failed and for one you pinned
+  under another name after dibs booted it: a reap could shut that one down even while you held it.
+- When `dibs doctor --fix` frees an old run lease of a device that dibs booted, the idle time of that device starts, so dibs shuts it
+  down after `limits.idle_minutes`. Before, the device ran until someone took it and gave it back.
 - `dibs take --boot` and `dibs run --take ... --boot` that get SIGTERM, SIGINT or SIGHUP while the device boots shut down what they
   started and give their leases back. Before, dibs died at once: the device stayed booted and leased, and with `--run <id>` it stayed
   busy until someone gave it back. The call now exits 143, 130 or 129 with the error `interrupted`, which a shell reports as before; a
