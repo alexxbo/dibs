@@ -121,6 +121,12 @@ Leases never wait unless you pass `--wait`. `dibs run` waits for a free pool slo
 command's own code. A nested `dibs run` of a pool the process tree already holds runs at once. A slot of a dead holder
 is freed.
 
+To stop a command early, send SIGTERM to `dibs`. It passes the signal to the command's process group and waits up to 10
+seconds. Then it ends what is left of the group with SIGKILL, gives back its leases and frees the slot. A command that
+cleans up in time keeps its exit code; a command that SIGKILL ended gives 137. What a finished command leaves behind gets
+the same 10 seconds. A nested `dibs run` waits half as long as the run around it, so it ends its own command first. SIGINT
+and SIGHUP are passed on with no time limit.
+
 ### Booting, limits and idle shutdown
 
 `--boot` boots a device only when it is shut down. A device someone else booted is still refused with exit 6, and a

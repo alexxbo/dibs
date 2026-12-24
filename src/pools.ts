@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { statfsSync } from 'node:fs';
 import { constants } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -11,6 +11,13 @@ import { MachineError } from './errors.ts';
 // otherwise a pool of 1 waits for itself forever (idea from mokevnin/heavy).
 // shortcut: every descendant inherits it, so parallel nested runs in one tree (or a hand-set env) skip the pool; track holders per tree if a script ever fans out.
 export const HELD_ENV = 'MACHINE_POOLS_HELD';
+
+// How many `dibs run` this one is inside of. A nested run is in the outer run's process group but its command is not, so
+// it must end its command before the outer run kills it: each level gets half the grace of the one around it.
+export const DEPTH_ENV = 'DIBS_RUN_DEPTH';
+
+// From SIGTERM to SIGKILL. Long enough for a command that cleans up on SIGTERM; `docker stop` waits as long.
+const GRACE_MS = 10_000;
 
 export type Slot = { pool: string; pid: number; owner_type: string; owner_id: string; command: string; started_at: string };
 
@@ -58,9 +65,10 @@ export function release(db: DatabaseSync, pool: string, pid: number): void {
   tx(db, () => db.prepare('DELETE FROM pool_slots WHERE pool = ? AND pid = ?').run(pool, pid));
 }
 
-// Kills the whole process group of a finished command: a build tool or test runner leaves children (Metro, adb
-// servers, emulator helpers) that would otherwise keep the leases' devices and ports busy. TERM first, KILL after a grace.
-export async function killGroup(pgid: number, graceMs = 3000): Promise<void> {
+// Kills the whole process group of a command that finished or was told to stop: a build tool or test runner leaves
+// children (Metro, adb servers, emulator helpers) that would otherwise keep the leases' devices and ports busy.
+// TERM first, KILL after a grace.
+export async function killGroup(pgid: number, graceMs: number): Promise<void> {
   const signal = (sig: NodeJS.Signals | 0): boolean => {
     try {
       process.kill(-pgid, sig);
@@ -84,13 +92,14 @@ export type RunHooks = {
 };
 
 // Waits for a slot within timeout (pools wait, leases do not), runs cmd in its own process group, kills that group when
-// cmd ends, frees the slot, returns cmd's exit code. Without a pool there is no slot to wait for.
+// cmd ends or dibs gets SIGTERM, frees the slot, returns cmd's exit code. Without a pool there is no slot to wait for.
 export async function runInPool(
   db: DatabaseSync, inv: Inventory, pool: string | null, owner: Owner, cmd: string[], timeoutSec: number, hooks: RunHooks = {},
 ): Promise<number> {
   if (cmd.length === 0) throw new Error('run needs a command after --');
   const held = (process.env[HELD_ENV] ?? '').split(',').filter(Boolean);
   const nested = pool === null || held.includes(pool);
+  const depth = Number(process.env[DEPTH_ENV]) || 0;
   // The slot belongs to dibs while it waits, then to the child: if dibs is killed, the slot stays busy until the command really ends.
   let holder = process.pid;
   if (!nested) {
@@ -111,38 +120,45 @@ export async function runInPool(
     if (!tornDown) await hooks.teardown?.();
     tornDown = true;
   };
+  // detached makes the child its own group leader, so the terminal's signals no longer reach it: pass them on to the group.
+  // The first SIGTERM also starts the grace; a repeated one is passed on and does not extend it.
+  let child: ChildProcess;
+  let ending: Promise<void> | undefined;
+  const sigs = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
+  const forward = (sig: NodeJS.Signals) => {
+    if (sig === 'SIGTERM' && !ending) {
+      ending = killGroup(child.pid!, GRACE_MS / 2 ** depth);
+      return;
+    }
+    try {
+      process.kill(-child.pid!, sig);
+    } catch {
+      // the group is already gone
+    }
+  };
   try {
     const extra = (await hooks.setup?.()) ?? {};
     return await new Promise<number>((resolve, reject) => {
-      const child = spawn(cmd[0]!, cmd.slice(1), {
+      // Hooked from before the command starts until its group is gone: a signal that found no handler would end dibs and
+      // leave the command running. The registry write below can wait for its lock, and a signal is handled after it.
+      for (const s of sigs) process.on(s, forward);
+      child = spawn(cmd[0]!, cmd.slice(1), {
         stdio: 'inherit',
         detached: true,
-        env: { ...process.env, ...extra, ...(pool !== null && { [HELD_ENV]: nested ? held.join(',') : [...held, pool].join(',') }) },
+        env: { ...process.env, ...extra, [DEPTH_ENV]: String(depth + 1), ...(pool !== null && { [HELD_ENV]: nested ? held.join(',') : [...held, pool].join(',') }) },
       });
       if (!nested && child.pid) {
         tx(db, () => db.prepare('UPDATE pool_slots SET pid = ? WHERE pool = ? AND pid = ?').run(child.pid!, pool, holder));
         holder = child.pid;
       }
-      // detached makes the child its own group leader, so the terminal's signals no longer reach it: pass them on to the group.
-      const sigs = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
-      const forward = (sig: NodeJS.Signals) => {
-        try {
-          process.kill(-child.pid!, sig);
-        } catch {
-          // the group is already gone
-        }
-      };
-      for (const s of sigs) process.on(s, forward);
-      child.on('error', (e) => {
-        for (const s of sigs) process.off(s, forward);
-        reject(e);
-      });
+      child.on('error', reject);
       child.on('exit', (code, signal) => {
-        for (const s of sigs) process.off(s, forward);
-        killGroup(child.pid!).then(() => resolve(code ?? (signal ? 128 + constants.signals[signal] : 1)), reject);
+        forward('SIGTERM'); // also after an early SIGTERM: what the command started since then has not had one
+        ending!.then(() => resolve(code ?? (signal ? 128 + constants.signals[signal] : 1)), reject);
       });
     });
   } finally {
+    for (const s of sigs) process.off(s, forward);
     try {
       await teardown();
     } finally {
