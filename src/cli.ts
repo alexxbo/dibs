@@ -11,7 +11,7 @@ import { probeDeadline, type Platform } from './devices.ts';
 import { bootedSims, listeningPorts } from './devices.ts';
 import { EXIT, MachineError } from './errors.ts';
 import { Interrupted, catchSignals, pause, signalsSeen } from './interrupt.ts';
-import { RUNS_ENV, adopt, devices, give, giveOwn, leasedSince, list, openRegistry, prune, realDeps, take, takeWaiting, tx, type BootPlan, type Lease } from './registry.ts';
+import { RUNS_ENV, adopt, devices, dropOwn, give, giveOwn, leasedSince, list, openRegistry, prune, realDeps, take, takeWaiting, tx, type BootPlan, type Lease } from './registry.ts';
 import { bootDevice, endStarting, realBootIo, type BootIo, type EmulatorProcess } from './boot.ts';
 import { RESTART_DUE, START_DUE, afterGive, bootRows, claimBoot, emulatorLog, endLeftRunning, reap, rowOf, shutdownRows, type BootRow } from './lifecycle.ts';
 import { simulatorHygiene } from './hygiene.ts';
@@ -159,7 +159,7 @@ async function main(argv: string[]): Promise<number> {
   // what it leased, so a refused take leaves nothing behind, except a device that has been leased again since or another call
   // of this owner boots. `own`: every lease the take answered.
   const bootPlanned = async (plan: BootPlan, own: Lease[]) => {
-    const planned = bootRows(db).filter((r) => plan.targets.some((t) => t.key === r.key && !t.resume));
+    const planned = plan.rows;
     const started: BootRow[] = [];
     const unready = new Map<string, EmulatorProcess>(); // emulators this call started, until they are ready
     // The boot itself, not only its device: whoever plans or restarts it again gives the row another booted_at.
@@ -196,16 +196,19 @@ async function main(argv: string[]): Promise<number> {
     for (const r of starting) await endStarting(rowOf(r), unready.get(r.key)!, io());
     const others = failed.filter((r) => !starting.includes(r));
     if (others.length) shutdownRows(db, others, io(), deps.now());
-    // Another call of this owner may still boot what it has planned or claimed since: the lease stays with that boot.
-    const theirs = bootRows(db).filter((r) => plan.targets.some((t) => t.key === r.key && !t.resume) && !among(started, r) && !among(planned, r));
-    const given = giveOwn(db, plan.created.filter((l) => !theirs.some((r) => r.resource === l.resource)));
+    // Another call of this owner may still boot what it has planned or claimed since: the lease stays with that boot, unless that call
+    // has failed too and could not end the device (due 1). One transaction, or a take that is still probing plans a boot in between.
+    const given = tx(db, () => {
+      const theirs = bootRows(db).filter((r) => r.due !== 1 && plan.targets.some((t) => t.key === r.key && !t.resume) && !among(started, r) && !among(planned, r));
+      return dropOwn(db, plan.created.filter((l) => !theirs.some((r) => r.resource === l.resource)));
+    });
     // The idle time of a device that was already running starts again, or no reap would ever end it. A device this call was to boot
     // first gets none: the call may not have reached it, and a reap would end it under whoever boots it by hand later.
     const firstBoots = plan.targets.filter((t) => !t.resume && !t.restart).map((t) => t.resource);
     afterGive(db, given.filter((l) => !firstBoots.includes(l.resource)), true, deps.now());
     throw failure;
   };
-  const newPlan = (): BootPlan => ({ limits: inventory().limits, boot: values.boot, targets: [], created: [] });
+  const newPlan = (): BootPlan => ({ limits: inventory().limits, boot: values.boot, targets: [], rows: [], created: [] });
 
   if (cmd === 'disk') {
     out(disk(inventory(), values.path ?? homedir()));

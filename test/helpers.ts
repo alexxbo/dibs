@@ -149,11 +149,12 @@ export function stubDiscovery(o: { simctl: unknown; capabilities: Record<string,
 // Stand-ins that keep state, so a boot and a shutdown change what the next probe answers. State lives in <bin>/state:
 // ios-booted.txt (udids), emus.json (serial -> avd name), listening.txt (ports), session.txt (launchctl managername),
 // and the switches fail-boot.txt, hang-bootstatus.txt, still-booting.txt, name-of-<serial>.txt, slow-end.txt (ms an emulator stays
-// listed after a kill, silent on its console, as a real one does for about 1500) and hold-shutdown.txt (while it exists, a
-// shutdown or a kill does not answer and the device runs on). Every call is appended to calls.log.
+// listed after a kill, silent on its console, as a real one does for about 1500), hold-shutdown.txt (while it exists, a shutdown or
+// a kill does not answer and the device runs on) and hold.txt (xcrun commands, one per line, that do not answer until their line is
+// gone). Every call is appended to calls.log before it is held.
 // The stand-in emulator stays alive until `adb emu kill` ends it, as a real one does, or until the test process that made
 // it is gone: dibs starts it detached, so an interrupt does not reach it, and nothing else knows every one that was started.
-// A held shutdown ends with the test process too.
+// A held command ends with the test process too.
 export function stubLifecycle(o: Parameters<typeof stubDiscovery>[0] & { runtimes?: unknown; aqua?: boolean }) {
   const t = stubDiscovery(o);
   const state = join(t.bin, 'state');
@@ -170,6 +171,7 @@ export function stubLifecycle(o: Parameters<typeof stubDiscovery>[0] & { runtime
   node('xcrun', `
 log('xcrun ' + args.join(' '));
 const cmd = args.join(' ');
+for (; read('hold.txt').split('\\n').some((h) => h && cmd.startsWith(h)); endWithTest()) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
 const patched = (file) => { const j = JSON.parse(fs.readFileSync(data + '/' + file, 'utf8')); for (const ds of Object.values(j.devices)) for (const d of ds) d.state = booted().includes(d.udid) ? 'Booted' : 'Shutdown'; return j; };
 if (cmd === 'simctl list -j') { const j = patched('simctl.json'); console.log(JSON.stringify(j)); }
 else if (cmd === 'simctl list devices -j') console.log(JSON.stringify(patched('simctl.json')));

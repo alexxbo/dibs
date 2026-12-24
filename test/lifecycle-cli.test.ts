@@ -504,6 +504,29 @@ test('a take --boot of a device another call of its holder has not started yet b
   assert.deepEqual(json(await m.dibs(['list'])).leases.map((l: { resource: string }) => l.resource), ['Pixel_10']);
 });
 
+// Source: review of the same change; the failing call looked for boots of other calls before it gave its leases back, and missed a take
+// that was still probing under the write lock.
+test('a take --boot that is still probing when another call of its holder fails keeps its lease and boots its device', async () => {
+  const m = machine();
+  const probes = () => calls(m, /simctl list devices -j/).length;
+  m.tools.set('fail-boot.txt');
+  m.tools.set('hold-shutdown.txt');
+  const first = m.dibs(['take', SE, 'Pixel_10', '--boot', '--run', 'b']);
+  await until('the first call has failed and shuts the simulator down', () => calls(m, /simctl shutdown/).length === 1);
+  const before = probes();
+  m.tools.set('hold.txt', 'simctl list devices -j');
+  const second = m.dibs(['take', 'Pixel_10', '--boot', '--run', 'b']);
+  await until('the second call probes under the write lock', () => probes() === before + 1);
+  rmSync(join(m.tools.state, 'hold-shutdown.txt'));
+  // The first call now waits for the lock. No tool call shows when, so a machine slower than this passes without testing the order.
+  await new Promise((res) => setTimeout(res, 1000));
+  m.tools.set('hold.txt');
+  expectExit(await first, 13);
+  expectExit(await second, 0);
+  assert.deepEqual(json(await m.dibs(['list'])).leases.map((l: { resource: string }) => l.resource), ['Pixel_10']);
+  assert.deepEqual(m.tools.emus(), { 'emulator-5554': 'Pixel_10' });
+});
+
 const emulatorSteps = (m: ReturnType<typeof machine>) => calls(m, /^emulator -avd|emu kill/).map((l) => (l.startsWith('emulator') ? 'start' : 'kill'));
 const leftRunning = async (m: ReturnType<typeof machine>) => {
   expectExit(await m.dibs(['take', 'Pixel_10', '--boot', '--run', 'a']), 0);
@@ -674,7 +697,7 @@ for (const lost of LOST) {
     await lost.between(m);
     const b = m.dibs(['take', ...devices, '--boot', '--run', 'b']);
     expectExit(await a, 13);
-    assert.match(errorJson(await a).message, /another call has leased it/); // not a time-out on the port it still waits for
+    assert.match(errorJson(await a).message, /its lease is gone/); // not a time-out on the port it still waits for
     assert.deepEqual(m.tools.emus(), {});
     assert.deepEqual(calls(m, /simctl boot /), []);
     m.tools.set('listening.txt');

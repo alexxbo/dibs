@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import type { Limits } from './inventory.ts';
 import { ENDING_MS, type Platform } from './devices.ts';
 import { MachineError } from './errors.ts';
-import { holds, leasedSince, sweep, tx, type Deps, type Lease } from './registry.ts';
+import { holds, sweep, tx, type Deps, type Lease } from './registry.ts';
 import { processOwnerId, processStart } from './owner.ts';
 import { emulatorGone, shutdownDevice, type BootIo, type BootTarget, type ShutdownResult } from './boot.ts';
 
@@ -130,7 +130,7 @@ export async function endLeftRunning(db: DatabaseSync, t: BootTarget, own: Lease
   const unclaimed = (): BootRow | null => {
     const r = bootRows(db).find((x) => x.key === t.key);
     if (!r || r.due === 1) throw failed('another call gave up on it');
-    if (leasedSince(db, t.resource, own)) throw failed('another call has leased it since');
+    if (!holds(db, [t.resource, t.key], own)) throw failed('its lease is gone');
     return r.due === RESTART_DUE ? r : null;
   };
   // Under the lock, so no call claims the boot between the check and the kill: the new emulator has the same serial. The

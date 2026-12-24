@@ -5,7 +5,7 @@ import type { Device, Inventory, Limits } from './inventory.ts';
 import { probeDeadline, simKey, type Platform } from './devices.ts';
 import { MachineError } from './errors.ts';
 import { isGroupSelector, deviceKeys, resolve } from './catalog.ts';
-import { BOOT_GRACE_MS, RESTART_DUE, START_DUE, markIdle, bootRows, checkCapacity, type Running } from './lifecycle.ts';
+import { BOOT_GRACE_MS, RESTART_DUE, START_DUE, markIdle, bootRows, checkCapacity, type BootRow, type Running } from './lifecycle.ts';
 import { CONSOLE_PORTS, freeConsolePort, type BootTarget } from './boot.ts';
 import { parseProcessOwner, processStart, type Owner, type OwnerType } from './owner.ts';
 
@@ -244,8 +244,9 @@ const PORT_PLUS = /^port\+(\d+)$/;
 // An owner that already holds ports gets them again, so a retried take never grows the lease set.
 // The probes run under the write lock: a device booted between a probe and the insert would be leased twice.
 // What a take created (`created`, for the caller to give back if a later step fails) and, with `boot`, what it must boot, both filled by take; the caller boots the targets after the lock
-// is released, since a boot takes minutes.
-export type BootPlan = { limits: Limits; boot: boolean; totalBytes?: number; targets: BootTarget[]; created: Lease[] };
+// is released, since a boot takes minutes. `rows` are the records of the targets to start as this take leaves them: another call of the
+// owner may plan the same devices as soon as the lock is free, and only the records tell its boots from the ones of this call.
+export type BootPlan = { limits: Limits; boot: boolean; totalBytes?: number; targets: BootTarget[]; created: Lease[]; rows: BootRow[] };
 
 const UUID = /^[0-9A-F]{8}-([0-9A-F]{4}-){3}[0-9A-F]{12}$/i;
 
@@ -364,6 +365,7 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
       const due = own || plan?.targets.some((t) => t.restart && t.key === simKey(d)) ? RESTART_DUE : 0;
       db.prepare('UPDATE booted SET idle_since = NULL, due = CASE due WHEN ? THEN due ELSE ? END, resource = ? WHERE key = ?').run(START_DUE, due, d.id, simKey(d)!);
     }
+    if (plan) plan.rows = bootRows(db).filter((r) => plan.targets.some((t) => t.key === r.key && !t.resume));
 
     if (portsWanted) {
       const used = (p: number) => !!get.get(`port:${p}`) || listening.has(p);
@@ -499,19 +501,20 @@ export function give(db: DatabaseSync, owner: Owner | null, resources: string[],
 // Gives back those of `leases` that still stand, and ignores the rest: the caller may have given some already
 // (a command that ran `dibs give` itself, a failed boot that rolled back), and its owner may have taken the device again since.
 // `run` is the id of the `dibs run` that ends: what its command took again for the same owner goes with it.
-export function giveOwn(db: DatabaseSync, leases: Lease[], run?: string): Lease[] {
-  return tx(db, () => {
-    const get = db.prepare('SELECT * FROM leases WHERE resource = ?');
-    const del = db.prepare('DELETE FROM leases WHERE resource = ?');
-    const inRun = db.prepare('SELECT 1 FROM taken_in_runs WHERE resource = ? AND run = ?');
-    const mine = leases.flatMap((l) => {
-      const now = get.get(l.resource) as Lease | undefined;
-      const takenAgain = now && run && sameOwner(now, l) && inRun.get(now.resource, run);
-      return now && (sameLease(now, l) || takenAgain) ? [now] : [];
-    });
-    for (const l of mine) del.run(l.resource);
-    return mine;
+export const giveOwn = (db: DatabaseSync, leases: Lease[], run?: string): Lease[] => tx(db, () => dropOwn(db, leases, run));
+
+// The same inside a transaction of the caller, for one that decides there which leases to give back.
+export function dropOwn(db: DatabaseSync, leases: Lease[], run?: string): Lease[] {
+  const get = db.prepare('SELECT * FROM leases WHERE resource = ?');
+  const del = db.prepare('DELETE FROM leases WHERE resource = ?');
+  const inRun = db.prepare('SELECT 1 FROM taken_in_runs WHERE resource = ? AND run = ?');
+  const mine = leases.flatMap((l) => {
+    const now = get.get(l.resource) as Lease | undefined;
+    const takenAgain = now && run && sameOwner(now, l) && inRun.get(now.resource, run);
+    return now && (sameLease(now, l) || takenAgain) ? [now] : [];
   });
+  for (const l of mine) del.run(l.resource);
+  return mine;
 }
 
 export function list(db: DatabaseSync, deps: Pick<Deps, 'pathExists' | 'processStart'>): Lease[] {

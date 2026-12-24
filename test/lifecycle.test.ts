@@ -55,7 +55,7 @@ test('limits in inventory.yaml: defaults, user values, and a value that is not a
   }
 });
 
-const plan = (over: Partial<BootPlan> = {}): BootPlan => ({ limits: DEFAULT_LIMITS, boot: true, totalBytes: mac36, targets: [], created: [], ...over });
+const plan = (over: Partial<BootPlan> = {}): BootPlan => ({ limits: DEFAULT_LIMITS, boot: true, totalBytes: mac36, targets: [], created: [], rows: [], ...over });
 
 // A take --boot that has got as far as starting its devices.
 const takeAndStart = (db: DatabaseSync, owner: Owner, wanted: string[], deps: Deps) => {
@@ -276,7 +276,7 @@ test('a recorded boot is claimed by the first call of its owner that reaches it,
   const planned = (at: string) => {
     const p = plan();
     const own = take(db, inv, a, ['pixel-emu'], null, { ...deps, now: () => at }, p);
-    return { target: p.targets[0]!, row: bootRows(db)[0]!, own };
+    return { target: p.targets[0]!, row: p.rows[0]!, own };
   };
   const [first, retry] = [planned('2026-11-16T00:00:00Z'), planned('2026-11-16T00:00:10Z')];
   assert.equal(retry.target.resume, undefined); // nobody has started it: nothing to wait for
@@ -402,6 +402,17 @@ test('of two calls restarting one emulator one claims the new boot, and the othe
   assert.deepEqual((await Promise.all([call(), call()])).sort(), [false, true]);
   assert.equal(await call(), false); // a third call, after the claim
   assert.deepEqual(kills, ['old']);
+});
+
+// Source: review of the claim; a call whose lease had been given back or swept still restarted the emulator, and exited 0 without a lease.
+test('a call whose lease is gone neither ends nor restarts a left-running emulator, also when nobody else has leased it', async () => {
+  const { db, deps } = leftRunning();
+  const own = take(db, inv, { type: 'run', id: 'b' }, ['pixel-emu'], null, deps, plan());
+  db.exec('DELETE FROM leases');
+  const log: string[] = [];
+  await assert.rejects(endLeftRunning(db, RESTART, own, io(log), () => '2026-11-16T00:02:00Z'), (e: MachineError) => e.code === 'boot-failed' && /lease is gone/.test(e.message));
+  assert.deepEqual(log, []);
+  assert.equal(bootRows(db)[0]!.booted_at, '2026-11-16T00:00:00Z');
 });
 
 test('resuming a boot starts no emulator and waits for sys.boot_completed on the recorded serial', async () => {
