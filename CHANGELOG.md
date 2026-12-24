@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- When you hold a device, pin it under a new name in `inventory.yaml` and take it again under that name, `dibs give` still shuts it
+  down, and `dibs give --keep-booted` starts its idle time. Before, dibs left such a device running until someone took it and gave it
+  back. `dibs env` also keeps the serial of such an emulator. Your lease keeps the name it was taken under, and the `booted` list of
+  `dibs take --boot` now shows the device under that name too.
+
 ## [0.2.2] - 2026-12-25
 
 ### Fixed

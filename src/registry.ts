@@ -391,13 +391,15 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
       chosen.add(pick);
       return pick;
     });
-    const sims = named.map((n) => devices.get(n)!).filter((d) => simKey(d));
+    // The devices to boot and to record, each under the name of its lease. A lease keeps the name it was taken under, and give, reap and
+    // env look the record up by that name: under a name pinned since, a give would find no device to shut down.
+    const sims = named.map((n) => devices.get(n)!).filter((d) => simKey(d)).map((d) => ({ ...d, id: leaseOf(d.id)?.resource ?? d.id }));
     const held: Lease[] = [];
-    const mine: string[] = [];
+    const mine: string[] = []; // names of leases
     for (const n of named) {
       const l = leaseOf(n);
       if (!l) continue;
-      if (same(l, owner)) mine.push(n);
+      if (same(l, owner)) mine.push(l.resource);
       else held.push(l);
     }
     if (held.length) throw new MachineError('busy', `busy: ${held.map(holder).join(', ')}`, held);
@@ -417,7 +419,8 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
       out.push(l);
     };
     for (const n of named) {
-      if (mine.includes(n)) out.push(leaseOf(n)!);
+      const l = leaseOf(n);
+      if (l) out.push(l);
       else add(n, null);
     }
     // A device dibs booted that is held again is no longer idle.
