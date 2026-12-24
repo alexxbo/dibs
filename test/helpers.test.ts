@@ -35,6 +35,7 @@ for (const [how, end] of Object.entries(ends)) {
       await exited;
       await until('both stand-ins are gone', () => !pids.some(running));
     } finally {
+      run.kill('SIGKILL');
       for (const pid of pids.filter(running)) process.kill(pid, 'SIGKILL');
     }
   });
