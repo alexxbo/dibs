@@ -4,10 +4,11 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { validateInventory } from '../src/inventory.ts';
 import { openRegistry } from '../src/registry.ts';
-import { DEPTH_ENV, HELD_ENV, disk, runInPool, slots, tryAcquire } from '../src/pools.ts';
+import { DEPTH_ENV, HELD_ENV, disk, killGroup, runInPool, slots, tryAcquire } from '../src/pools.ts';
 import { until } from './helpers.ts';
 
 const cli = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
@@ -142,6 +143,26 @@ test('when the slot cannot move to the started command, that command ends before
     }
     for (const pid of running()) process.kill(-pid, 'SIGKILL'); // a failing test leaves no process behind
   }
+});
+
+// Source: on a loaded Mac dibs ended an emulator and exited while the emulator was still exiting.
+// macOS has a process in that state from its end until its parent reads it, so a busy parent keeps it there.
+test('killGroup returns only when a process that is exiting is gone', { concurrency: true }, async (t) => {
+  const exiting = async (script: string) => {
+    const busyParent = `const c = require('node:child_process').spawn('sh', ['-c', ${JSON.stringify(script)}], { detached: true, stdio: ['ignore', 'inherit', 'ignore'] });
+      const block = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+      const running = () => { try { return process.kill(-c.pid, 0); } catch { return false; } };
+      while (running()) block(5);
+      block(250);`;
+    const parent = spawn(node, ['-e', busyParent], { stdio: ['ignore', 'pipe', 'inherit'] });
+    const pid = Number((await once(parent.stdout, 'data'))[0]);
+    await killGroup(pid, 3000);
+    assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+  };
+  await Promise.all([
+    t.test('after SIGTERM', () => exiting('echo $$; exec sleep 300')),
+    t.test('after SIGKILL', () => exiting('trap "" TERM; echo $$; exec sleep 300')),
+  ]);
 });
 
 test('command killed by a signal exits 128 + signo', async () => {
