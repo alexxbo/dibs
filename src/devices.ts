@@ -30,8 +30,9 @@ export function run(tool: string, cmd: string, args: string[], okStatuses: numbe
 // Not netstat: started by node it lists no TCP socket at all (2026-11-23).
 // shortcut: lsof without root sees only this user's processes; the person and the agents are one user on a typical Mac.
 // Upgrade to a bind probe when a runner runs as another user.
+export const LISTENING_ARGS = ['-nP', '-iTCP', '-sTCP:LISTEN', '-Fn'];
 export function listeningPorts(deadline?: number): Set<number> {
-  return parseListening(run('lsof', 'lsof', ['-nP', '-iTCP', '-sTCP:LISTEN', '-Fn'], [0, 1], TIMEOUT_MS, deadline)); // exit 1 when none: empty
+  return parseListening(run('lsof', 'lsof', LISTENING_ARGS, [0, 1], TIMEOUT_MS, deadline)); // exit 1 when none: empty
 }
 
 // `lsof -Fn`: one `n<address>:<port>` line per socket.
@@ -59,15 +60,33 @@ export function bootedSims(platforms: Set<Platform>, deadline?: number, timeoutM
   return booted;
 }
 
+// An emulator that is ending stays in `adb devices` but answers its console commands with nothing, then refuses the
+// connection: 1.5 s in all on a real one (2026-12-24). Only one still silent after this long is a failure.
+export const ENDING_MS = 5000;
+
 // Running emulators: avd name -> adb serial. An emulator adb lists but cannot name is an error, not "absent".
 export function runningEmulators(deadline?: number, timeoutMs = TIMEOUT_MS): Map<string, string> {
   const out = new Map<string, string>();
-  for (const line of run('adb', 'adb', ['devices'], [0], timeoutMs, deadline).split('\n')) {
-    const serial = line.split('\t')[0];
-    if (!serial?.startsWith('emulator-')) continue;
-    const avd = run('adb', 'adb', ['-s', serial, 'emu', 'avd', 'name'], [0], timeoutMs, deadline).split('\n')[0]?.trim();
-    if (!avd) throw new MachineError('probe-failed', `adb probe failed: no AVD name for ${serial}`, { tool: 'adb', kind: 'failed' });
-    out.set(avd, serial);
+  const adb = (...args: string[]) => run('adb', 'adb', args, [0], timeoutMs, deadline);
+  const listed = () => adb('devices').split('\n').map((l) => l.split('\t')[0]!).filter((s) => s.startsWith('emulator-'));
+  for (const serial of listed()) {
+    const until = Math.min(Date.now() + ENDING_MS, deadline ?? Infinity);
+    for (;;) {
+      let silent = new MachineError('probe-failed', `adb probe failed: no AVD name for ${serial}`, { tool: 'adb', kind: 'failed' });
+      try {
+        const avd = adb('-s', serial, 'emu', 'avd', 'name').split('\n')[0]?.trim();
+        if (avd) {
+          out.set(avd, serial);
+          break;
+        }
+      } catch (e) {
+        if (!(e instanceof MachineError) || (e.detail as { kind?: string }).kind !== 'failed') throw e;
+        silent = e;
+      }
+      if (!listed().includes(serial)) break;
+      if (Date.now() >= until) throw silent;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100); // a take probes inside a transaction, which cannot await
+    }
   }
   return out;
 }

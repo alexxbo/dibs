@@ -132,12 +132,21 @@ and SIGHUP are passed on with no time limit.
 
 ### Booting, limits and idle shutdown
 
-`--boot` boots a device only when it is shut down. A device someone else booted is still refused with exit 6, and a
-device you hold that already runs is left alone. dibs records each device it boots in the registry before the boot starts,
-with the emulator's console port and serial (`dibs env` prints it as `DIBS_SERIAL_<ID>`). If a boot fails, dibs shuts down
-what that call started, gives back what it leased and exits 13. `--headless` starts an emulator with `-no-window -gpu
-swiftshader_indirect`; it is also the default outside a graphical session (over ssh, from a daemon). A simulator has no window of its own, so
-`--headless` changes nothing for iOS: dibs never opens Simulator.app.
+`--boot` boots a device only when it is shut down, or when it is an emulator its last holder left running (below). A
+device someone else booted is still refused with exit 6, and a device you hold that already runs is left alone. dibs
+records each device it boots in the registry before the boot starts, with the emulator's console port and serial
+(`dibs env` prints it as `DIBS_SERIAL_<ID>`). If a boot fails, dibs shuts down what that call started, gives back what
+it leased and exits 13. `--headless` starts an emulator with `-no-window -gpu swiftshader_indirect`; it is also the
+default outside a graphical session (over ssh, from a daemon). A simulator has no window of its own, so `--headless`
+changes nothing for iOS: dibs never opens Simulator.app.
+
+An emulator that its last holder left running (with `--keep-booted`, or because the owner died) still has that holder's
+apps open. If dibs booted it less than `limits.boot_timeout_sec` ago (default 300), `take --boot` ends it and boots it
+again for the next holder. A retry of your own take does not restart it. An older emulator is handed over as it runs and
+is not in the `booted` list. For a fresh start, give it back without `--keep-booted` and take it again once
+`adb devices` no longer lists it. A call that meets an emulator while it ends waits up to 5 seconds for it, then exits 8.
+A simulator is always handed over as it runs. A restart ends what runs, not what is saved: installed apps and their data
+stay on the emulator's disk, as after every shutdown, because dibs never erases a device.
 
 No daemon watches the clock: `take`, `give`, `doctor` and `reap` shut down idle devices first. An emulator is
 killed by its recorded serial only when `adb -s <serial> emu avd name` still answers with the AVD dibs started.

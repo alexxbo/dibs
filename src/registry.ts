@@ -5,7 +5,7 @@ import type { Device, Inventory, Limits } from './inventory.ts';
 import { probeDeadline, simKey, type Platform } from './devices.ts';
 import { MachineError } from './errors.ts';
 import { isGroupSelector, deviceKeys, resolve } from './catalog.ts';
-import { BOOT_GRACE_MS, markIdle, bootRows, checkCapacity, type Running } from './lifecycle.ts';
+import { BOOT_GRACE_MS, RESTART_DUE, markIdle, bootRows, checkCapacity, type Running } from './lifecycle.ts';
 import { CONSOLE_PORTS, freeConsolePort, type BootTarget } from './boot.ts';
 import { parseProcessOwner, processStart, type Owner, type OwnerType } from './owner.ts';
 
@@ -65,7 +65,7 @@ const BOOTED = `(
   port       INTEGER,
   booted_at  TEXT NOT NULL,
   idle_since TEXT,
-  due        INTEGER NOT NULL DEFAULT 0 -- a shutdown failed: the next reap retries it
+  due        INTEGER NOT NULL DEFAULT 0 -- 1: a shutdown failed, the next reap retries it; 2: RESTART_DUE in lifecycle.ts
 )`;
 
 const userVersion = (db: DatabaseSync) => (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
@@ -302,7 +302,7 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
     }
 
     const now = deps.now();
-    if (plan?.boot) planBoots(db, inv, sims, booted, platforms, deadline, deps, plan, () => (listened ??= deps.listening(deadline)), now);
+    if (plan?.boot) planBoots(db, inv, sims, mine, booted, platforms, deadline, deps, plan, () => (listened ??= deps.listening(deadline)), now);
     const ins = db.prepare('INSERT INTO leases (resource, owner_type, owner_id, note, taken_at, base_port) VALUES (?, ?, ?, ?, ?, ?)');
     const out: Lease[] = [];
     const add = (resource: string, base: number | null) => {
@@ -315,7 +315,12 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
       else add(n, null);
     }
     // A device dibs booted that is held again is no longer idle.
-    for (const d of sims) db.prepare('UPDATE booted SET idle_since = NULL, due = 0, resource = ? WHERE key = ?').run(d.id, simKey(d)!);
+    for (const d of sims) {
+      // A holder's own mark stays when it takes the device again without --boot: another call of it may be restarting it now.
+      const own = mine.includes(d.id) && rows.some((r) => r.key === simKey(d) && r.due === RESTART_DUE);
+      const due = own || plan?.targets.some((t) => t.restart && t.key === simKey(d)) ? RESTART_DUE : 0;
+      db.prepare('UPDATE booted SET idle_since = NULL, due = ?, resource = ? WHERE key = ?').run(due, d.id, simKey(d)!);
+    }
 
     if (portsWanted) {
       const used = (p: number) => !!get.get(`port:${p}`) || listening.has(p);
@@ -348,22 +353,25 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
 // Decides which of the leased simulators and emulators must be booted, refuses a boot past the cap or the memory
 // budget, and writes a row per target (with an emulator's console port) so the boot is accounted for from its start.
 function planBoots(
-  db: DatabaseSync, inv: Inventory, sims: Device[], booted: Set<string>, probed: Set<Platform>, deadline: number, deps: Deps,
+  db: DatabaseSync, inv: Inventory, sims: Device[], mine: string[], booted: Set<string>, probed: Set<Platform>, deadline: number, deps: Deps,
   plan: BootPlan, listening: () => Set<number>, now: string,
 ): void {
   // A device whose row is within its boot window may still be booting for an earlier call of this owner (a retry after a
-  // command timeout): wait for it instead of starting it a second time.
+  // command timeout): wait for it instead of starting it a second time. An emulator that already runs under a lease this
+  // take created was used by the holder before, whose apps still run in it: that one is restarted.
   const rows = new Map(bootRows(db).map((r) => [r.key, r]));
   const age = (r: { booted_at: string }) => Date.parse(now) - Date.parse(r.booted_at);
-  const resumed = new Set<string>();
+  const planned = new Set<string>();
   for (const d of sims) {
     const r = rows.get(simKey(d)!);
-    if (r && age(r) < plan.limits.boot_timeout_sec * 1000 && (d.platform === 'android' || booted.has(r.key))) {
-      resumed.add(r.key);
-      plan.targets.push({ resource: d.id, platform: r.platform, key: r.key, serial: r.serial, port: r.port, resume: true });
-    }
+    if (!r) continue;
+    const young = age(r) < plan.limits.boot_timeout_sec * 1000;
+    const left = r.due === RESTART_DUE || (young && d.platform === 'android' && booted.has(r.key) && !mine.includes(d.id));
+    if (!left && !(young && (d.platform === 'android' || booted.has(r.key)))) continue;
+    planned.add(r.key);
+    plan.targets.push({ resource: d.id, platform: r.platform, key: r.key, serial: r.serial, port: r.port, ...(left ? { restart: true } : { resume: true }) });
   }
-  const todo = sims.filter((d) => !booted.has(simKey(d)!) && !resumed.has(simKey(d)!));
+  const todo = sims.filter((d) => !booted.has(simKey(d)!) && !planned.has(simKey(d)!));
   if (todo.length === 0) return;
   const running = new Set(booted);
   for (const p of ['ios', 'android'] as const) {
@@ -485,6 +493,8 @@ export function adopt(db: DatabaseSync, inv: Inventory, owner: Owner, id: string
     if (!deps.booted(new Set([d.platform]), probeDeadline()).has(key)) throw new MachineError('not-booted', `${id} is not booted: take it instead`, { resource: id });
     const now = deps.now();
     db.prepare('INSERT INTO leases (resource, owner_type, owner_id, note, taken_at, base_port) VALUES (?, ?, ?, ?, ?, NULL)').run(id, owner.type, owner.id, 'adopted', now);
+    // Adopted as it runs: a restart an interrupted take left due would end the work of the owner who adopted it.
+    db.prepare('UPDATE booted SET due = 0 WHERE key = ? AND due = ?').run(key, RESTART_DUE);
     return { resource: id, owner_type: owner.type, owner_id: owner.id, note: 'adopted', taken_at: now, base_port: null };
   });
 }

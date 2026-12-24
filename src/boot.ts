@@ -2,11 +2,12 @@ import { spawn, spawnSync } from 'node:child_process';
 import { closeSync, openSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { MachineError } from './errors.ts';
-import { run, type Platform } from './devices.ts';
+import { LISTENING_ARGS, parseListening, run, type Platform } from './devices.ts';
 
 // A device dibs boots or shuts down. `key` is what the platform tool takes: the simulator udid or the AVD name.
 // `resume`: a boot an earlier call started and that may still be going on; it is waited for, not started again.
-export type BootTarget = { resource: string; platform: Platform; key: string; serial: string | null; port: number | null; resume?: boolean };
+// `restart`: an emulator its last holder left running; it is ended first and started again on the same console port.
+export type BootTarget = { resource: string; platform: Platform; key: string; serial: string | null; port: number | null; resume?: boolean; restart?: boolean };
 
 // Console ports of emulators: even, and the adb port is the console port + 1 (Android emulator documentation).
 export const CONSOLE_PORTS = { from: 5554, to: 5682 };
@@ -107,6 +108,19 @@ export async function bootDevice(t: BootTarget, io: BootIo, o: { headless: boole
     // The process dibs started may not be listed by adb yet, so no serial can end it: end the process itself.
     proc?.kill();
     throw e;
+  }
+}
+
+// `adb emu kill` answers before the emulator has ended, and until then neither its AVD nor its console port can be started again.
+// A probe that cannot answer is "not known to be gone".
+export function emulatorGone(t: BootTarget, io: BootIo): boolean {
+  try {
+    if (io.tool('adb', 'adb', ['devices'], [0], 5000).split('\n').some((l) => l.split('\t')[0] === t.serial)) return false;
+    const ports = parseListening(io.tool('lsof', 'lsof', LISTENING_ARGS, [0, 1], 10_000));
+    return !ports.has(t.port!) && !ports.has(t.port! + 1);
+  } catch (e) {
+    if (!(e instanceof MachineError)) throw e;
+    return false;
   }
 }
 

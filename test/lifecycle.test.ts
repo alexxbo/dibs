@@ -4,10 +4,10 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { bootDevice, freeConsolePort, type BootIo } from '../src/boot.ts';
+import { bootDevice, freeConsolePort, type BootIo, type BootTarget } from '../src/boot.ts';
 import { DEFAULT_LIMITS, validateInventory } from '../src/inventory.ts';
-import { bootRows, checkCapacity, memoryBudgetGb, reap } from '../src/lifecycle.ts';
-import { MachineError, openRegistry, sweep, take, type BootPlan } from '../src/registry.ts';
+import { bootRows, checkCapacity, endLeftRunning, memoryBudgetGb, reap } from '../src/lifecycle.ts';
+import { adopt, MachineError, openRegistry, sweep, take, type BootPlan } from '../src/registry.ts';
 import { alive, code, inv, scratch, setup } from './helpers.ts';
 
 const GIB = 2 ** 30;
@@ -213,6 +213,104 @@ test('a boot older than boot_timeout_sec is not resumed: the device is started a
   const later = plan();
   take(db, inv, { type: 'run', id: 'a' }, ['pixel-emu'], null, { ...deps, now: () => '2026-11-16T00:06:00Z' }, later);
   assert.equal(later.targets[0]!.resume, undefined);
+});
+
+// Source: a caller of `take --boot` got an emulator another run had booted minutes before, listed as booted, with that run's app still open.
+const leftRunning = () => {
+  const s = setup();
+  take(s.db, inv, { type: 'run', id: 'a' }, ['pixel-emu'], null, s.deps, plan());
+  s.db.exec('DELETE FROM leases'); // given back with --keep-booted
+  return { ...s, deps: { ...s.deps, booted: () => new Set(['factory_pixel']) } };
+};
+const RESTART: BootTarget = { resource: 'pixel-emu', platform: 'android', key: 'factory_pixel', serial: 'emulator-5554', port: 5554, restart: true };
+
+test('a take --boot killed before it restarted a left-running emulator plans the restart again when its holder retries', () => {
+  const { db, deps } = leftRunning();
+  const b = { type: 'run', id: 'b' } as const;
+  const [first, retry, ended] = [plan(), plan(), plan()];
+  take(db, inv, b, ['pixel-emu'], null, deps, first);
+  assert.deepEqual(first.targets, [RESTART]);
+  take(db, inv, b, ['pixel-emu'], null, deps, retry);
+  assert.deepEqual(retry.targets, [RESTART]);
+  take(db, inv, b, ['pixel-emu'], null, deps); // without --boot: the holder's own mark stays
+  take(db, inv, b, ['pixel-emu'], null, { ...deps, booted: () => new Set() }, ended); // killed after the old emulator had ended
+  assert.deepEqual(ended.targets, [RESTART]);
+});
+
+test('an emulator adopted, or taken without --boot, while its restart was still due is its holder\'s own: a later take --boot does not restart it', () => {
+  for (const hold of ['adopt', 'take'] as const) {
+    const { db, deps } = leftRunning();
+    take(db, inv, { type: 'run', id: 'b' }, ['pixel-emu'], null, deps, plan());
+    db.exec('DELETE FROM leases'); // b died before it restarted the emulator
+    const c = { type: 'run', id: 'c' } as const;
+    if (hold === 'adopt') adopt(db, inv, c, 'pixel-emu', deps);
+    else take(db, inv, c, ['pixel-emu'], null, deps);
+    const again = plan();
+    take(db, inv, c, ['pixel-emu'], null, deps, again);
+    assert.equal(again.targets.some((t) => t.restart), false, hold);
+  }
+});
+
+test('an emulator booted longer ago than boot_timeout_sec is handed over running and is not planned, so the answer does not list it as booted', () => {
+  const { db, deps } = leftRunning();
+  const p = plan();
+  take(db, inv, { type: 'run', id: 'b' }, ['pixel-emu'], null, { ...deps, now: () => '2026-11-16T00:05:00Z' }, p);
+  assert.deepEqual(p.targets, []);
+});
+
+test('a restart claims the new boot once adb no longer lists the old emulator and its console and adb ports are free, and gives up as a failed boot', async () => {
+  const steps = [
+    { adb: 'List of devices attached\nemulator-5554\tdevice\n', lsof: '' },
+    { adb: 'List of devices attached\n', lsof: 'p1\nn127.0.0.1:5554\n' },
+    { adb: 'List of devices attached\n', lsof: 'p1\nn127.0.0.1:5555\n' },
+    { adb: 'List of devices attached\n', lsof: '' },
+  ];
+  const restart = async (seen: typeof steps) => {
+    const { db, deps } = leftRunning();
+    take(db, inv, { type: 'run', id: 'b' }, ['pixel-emu'], null, deps, plan());
+    let poll = 0;
+    const answer = () => seen[Math.min(poll, seen.length - 1)]!;
+    const fake: BootIo = {
+      ...io([]), now: () => poll * 1000, sleep: async () => void poll++,
+      tool: (_t, cmd, args) => (cmd === 'lsof' ? answer().lsof : args.includes('emu') ? 'factory_pixel\nOK' : answer().adb),
+    };
+    const claimed = await endLeftRunning(db, RESTART, fake, () => '2026-11-16T00:02:00Z', 30);
+    return { polls: poll, claimed, rows: bootRows(db) };
+  };
+  const done = await restart(steps);
+  assert.equal(done.polls, 3); // claimed at the fourth answer, not before
+  assert.deepEqual([done.claimed!.booted_at, done.claimed!.port, done.claimed!.due], ['2026-11-16T00:02:00Z', 5554, 0]);
+  assert.deepEqual(done.rows.map((r) => ({ ...r })), [done.claimed]); // SQLite rows have no prototype
+  await assert.rejects(restart(steps.slice(0, 2)), (e: MachineError) => e.code === 'boot-failed');
+});
+
+// Source: review of the restart; a retry while the first call still runs restarted the same emulator twice.
+test('of two calls restarting one emulator one claims the new boot, and the other neither starts nor kills it', async () => {
+  const { db, deps } = leftRunning();
+  take(db, inv, { type: 'run', id: 'b' }, ['pixel-emu'], null, deps, plan());
+  let running: 'old' | 'new' | null = 'old';
+  const kills: string[] = [];
+  let polls = 0;
+  const fake: BootIo = {
+    ...io([]), now: () => polls * 1000,
+    sleep: async () => {
+      if (++polls === 4 && running === 'old') running = null;
+    },
+    tool: (_t, cmd, args) => {
+      if (args.includes('emu') && running === 'old' && kills.length) return ''; // a real one that is ending answers this, exit 0
+      if (args.includes('kill')) kills.push(String(running));
+      if (args.includes('emu')) return 'factory_pixel\nOK';
+      return running === null ? '' : cmd === 'lsof' ? 'n127.0.0.1:5554\n' : 'emulator-5554\tdevice\n';
+    },
+  };
+  const call = async () => {
+    const claimed = await endLeftRunning(db, RESTART, fake, () => '2026-11-16T00:02:00Z');
+    if (claimed) running = 'new';
+    return claimed !== null;
+  };
+  assert.deepEqual((await Promise.all([call(), call()])).sort(), [false, true]);
+  assert.equal(await call(), false); // a third call, after the claim
+  assert.deepEqual(kills, ['old']);
 });
 
 test('resuming a boot starts no emulator and waits for sys.boot_completed on the recorded serial', async () => {

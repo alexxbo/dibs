@@ -3,7 +3,7 @@
 // memory budget is refused, and `run` holds leases for the life of its command and kills the command's process group.
 // The tools are stateful stand-ins (stubLifecycle): no test boots a real simulator or emulator.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -409,4 +409,131 @@ test('a retried take --boot of a held emulator that is still booting does not st
   const second = await m.dibs(['take', 'Pixel_10', '--boot', '--run', 'a']);
   assert.equal(calls(m, /^emulator -avd/).length, 1);
   expectExit(second, 13); // the stand-in emulator never registers again: the wait ends in a boot failure, not a second process
+});
+
+const until = async (what: string, done: () => boolean) => {
+  for (let i = 0; i < 200; i++) {
+    if (done()) return;
+    await new Promise((res) => setTimeout(res, 50));
+  }
+  assert.fail(`never happened: ${what}`);
+};
+const emulatorSteps = (m: ReturnType<typeof machine>) => calls(m, /^emulator -avd|emu kill/).map((l) => (l.startsWith('emulator') ? 'start' : 'kill'));
+const leftRunning = async (m: ReturnType<typeof machine>) => {
+  expectExit(await m.dibs(['take', 'Pixel_10', '--boot', '--run', 'a']), 0);
+  expectExit(await m.dibs(['give', '--run', 'a', '--keep-booted']), 0);
+};
+
+// Source: a caller of `take --boot` got an emulator another run had booted minutes before, listed as booted, with that run's app still open.
+test('an emulator its last holder left running is ended and booted again for the next take --boot, and the new holder\'s own retry leaves it alone', async () => {
+  const m = machine();
+  await leftRunning(m);
+  const b = await m.dibs(['take', 'android:phone', '--boot', '--run', 'b']);
+  expectExit(b, 0);
+  assert.deepEqual(json(b).booted, [{ resource: 'Pixel_10', platform: 'android', serial: 'emulator-5554' }]);
+  assert.deepEqual(emulatorSteps(m), ['start', 'kill', 'start']);
+  expectExit(await m.dibs(['take', 'Pixel_10', '--boot', '--run', 'b']), 0);
+  assert.deepEqual(emulatorSteps(m), ['start', 'kill', 'start']);
+  assert.deepEqual(json(await m.dibs(['give', '--run', 'b'])).shutdown, [{ resource: 'Pixel_10', ok: true }]);
+  assert.deepEqual(m.tools.emus(), {});
+});
+
+test('a left-running emulator that cannot be ended fails the next take --boot with exit 13, leaves no lease, and the next reap ends it', async () => {
+  const m = machine();
+  await leftRunning(m);
+  const adb = join(m.tools.bin, 'adb');
+  const working = readFileSync(adb);
+  writeFileSync(join(m.tools.bin, 'adb.real'), working, { mode: 0o755 });
+  writeFileSync(adb, '#!/bin/sh\ncase "$*" in *"emu kill"*) echo broken >&2; exit 1 ;; esac\nexec "$(dirname "$0")/adb.real" "$@"\n', { mode: 0o755 });
+  const b = await m.dibs(['take', 'Pixel_10', '--boot', '--run', 'b']);
+  expectExit(b, 13);
+  assert.match(errorJson(b).message, /left Pixel_10 running .*broken/s); // the cause, not a time-out a minute later
+  assert.deepEqual(json(await m.dibs(['list'])).leases, []);
+  assert.deepEqual(emulatorSteps(m), ['start']);
+  writeFileSync(adb, working, { mode: 0o755 });
+  assert.deepEqual(json(await m.dibs(['reap'])).shutdown, [{ resource: 'Pixel_10', ok: true }]);
+  assert.deepEqual(m.tools.emus(), {});
+});
+
+test('a take --boot whose owner is gone and whose emulator the next holder restarted does not end the new holder\'s emulator when it fails', async () => {
+  const m = machine();
+  m.tools.set('still-booting.txt');
+  const a = m.dibs(['take', 'Pixel_10', '--boot', '--checkout', join(m.home, 'gone worktree')]); // a path that does not exist: dead owner
+  await until('the first emulator is listed', () => 'emulator-5554' in m.tools.emus());
+  const b = m.dibs(['take', 'Pixel_10', '--boot', '--run', 'b']);
+  await until('the restart', () => emulatorSteps(m).length === 3);
+  expectExit(await a, 13);
+  rmSync(join(m.tools.state, 'still-booting.txt'));
+  expectExit(await b, 0);
+  assert.deepEqual(m.tools.emus(), { 'emulator-5554': 'Pixel_10' });
+  assert.deepEqual(json(await m.dibs(['give', '--run', 'b'])).shutdown, [{ resource: 'Pixel_10', ok: true }]); // still accounted for
+});
+
+const portWaiters = (m: ReturnType<typeof machine>) => new Set(readFileSync(join(m.tools.state, 'lsof-callers.txt'), 'utf8').trim().split('\n')).size;
+
+// Source: review of the restart; a retry while the first call still ran restarted the emulator a second time and lost its lease.
+test('two overlapping take --boot calls of one holder restart a left-running emulator once, and both answer with it leased and accounted for', async () => {
+  const m = machine();
+  await leftRunning(m);
+  m.tools.set('listening.txt', '5554\n'); // the old emulator still holds its port: both calls wait
+  const before = portWaiters(m);
+  const calls = [m.dibs(['take', 'Pixel_10', '--boot', '--run', 'b']), m.dibs(['take', 'Pixel_10', '--boot', '--run', 'b'])];
+  await until('both calls wait for the port', () => portWaiters(m) === before + 2);
+  m.tools.set('listening.txt');
+  for (const r of await Promise.all(calls)) {
+    expectExit(r, 0);
+    assert.deepEqual(json(r).booted, [{ resource: 'Pixel_10', platform: 'android', serial: 'emulator-5554' }]);
+  }
+  assert.deepEqual(emulatorSteps(m), ['start', 'kill', 'start']);
+  assert.deepEqual(json(await m.dibs(['give', '--run', 'b'])).shutdown, [{ resource: 'Pixel_10', ok: true }]);
+});
+
+// Source: two overlapping calls on a real emulator; the second met the old one while it was ending and exited 8.
+test('a second take --boot of one holder that arrives while the left-running emulator is ending waits for the new one', async () => {
+  const m = machine();
+  await leftRunning(m);
+  m.tools.set('slow-end.txt', '2000');
+  const take = () => m.dibs(['take', 'Pixel_10', '--boot', '--run', 'b']);
+  const first = take();
+  await until('the first call ended the old emulator', () => emulatorSteps(m).includes('kill'));
+  for (const r of await Promise.all([first, take()])) {
+    expectExit(r, 0);
+    assert.deepEqual(json(r).booted, [{ resource: 'Pixel_10', platform: 'android', serial: 'emulator-5554' }]);
+  }
+  assert.deepEqual(emulatorSteps(m), ['start', 'kill', 'start']);
+  assert.equal(json(await m.dibs(['list'])).leases.length, 1);
+});
+
+test('a retry that cannot end the left-running emulator keeps its holder\'s lease, and the retry after it still restarts the emulator', async () => {
+  const m = machine();
+  await leftRunning(m);
+  expectExit(await m.dibs(['take', 'Pixel_10', '--run', 'b']), 0);
+  const db = new DatabaseSync(join(m.home, 'leases.db'));
+  db.exec('UPDATE booted SET due = 2'); // what a take --boot killed before the restart leaves behind
+  db.close();
+  m.tools.set('name-of-emulator-5554.txt', 'Someone_Elses_AVD'); // dibs ends only a serial that answers with its AVD
+  const failed = await m.dibs(['take', 'Pixel_10', '--boot', '--run', 'b']);
+  expectExit(failed, 13);
+  assert.match(errorJson(failed).message, /Someone_Elses_AVD/);
+  assert.equal(json(await m.dibs(['list'])).leases.length, 1);
+  rmSync(join(m.tools.state, 'name-of-emulator-5554.txt'));
+  expectExit(await m.dibs(['take', 'Pixel_10', '--boot', '--run', 'b']), 0);
+  assert.deepEqual(emulatorSteps(m), ['start', 'kill', 'start']);
+});
+
+test('a take --boot that fails after another call of its holder claimed the restart leaves that call its lease and its emulator', async () => {
+  const m = machine();
+  await leftRunning(m);
+  m.tools.set('listening.txt', '5554\n');
+  const before = portWaiters(m);
+  const first = m.dibs(['take', 'Pixel_10', '--boot', '--run', 'b']);
+  await until('the call waits for the port', () => portWaiters(m) === before + 1);
+  // The other call has claimed the boot; its emulator answers the first call with a wrong name, so that one fails at once.
+  m.tools.set('emus.json', JSON.stringify({ 'emulator-5554': 'Someone_Elses_AVD' }));
+  const db = new DatabaseSync(join(m.home, 'leases.db'));
+  db.prepare('UPDATE booted SET due = 0, booted_at = ?').run(new Date().toISOString());
+  db.close();
+  expectExit(await first, 13);
+  assert.deepEqual(json(await m.dibs(['list'])).leases.map((l: { resource: string }) => l.resource), ['Pixel_10']);
+  assert.deepEqual(emulatorSteps(m), ['start', 'kill']);
 });
