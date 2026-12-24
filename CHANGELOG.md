@@ -6,14 +6,9 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-### Fixed
+## [0.2.1] - 2026-12-24
 
-- When a `dibs take --boot` whose owner is gone fails, it leaves alone every device the next holder has leased since. Before, it shut
-  down that holder's simulator, or cancelled its restart of an emulator, so that its `take --boot` exited 13 with "another call gave up
-  on it".
-- Such a call no longer restarts an emulator another owner has leased. It still starts the emulators that owner waits for, then exits 13.
-
-## [0.2.0] - 2026-12-24
+Version 0.2.0 was tagged but never published, so its changes are listed here too.
 
 ### Added
 
@@ -25,6 +20,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- When a `dibs take --boot` whose owner is gone fails, it leaves alone every device the next holder has leased since. Before, it shut
+  down that holder's simulator, or cancelled its restart of an emulator, so that its `take --boot` exited 13 with "another call gave up
+  on it".
+- Such a call no longer restarts an emulator another owner has leased. It still starts the emulators that owner waits for, then exits 13.
 - The Homebrew formula depends on `node@24`, not `node`. An install of dibs no longer pulls Node 26.
 - `dibs run` ends its command within 10 seconds of a SIGTERM, also when the command ignores the signal: what is left of the process group gets SIGKILL, and the leases and the pool slot are free again. Before, `dibs run` waited for the command with no limit. This holds for the command of a nested `dibs run`, and a second SIGTERM no longer ends `dibs` before the group is gone.
 - What a command leaves running when it ends now has 10 seconds to end on SIGTERM before SIGKILL, not 3. A nested `dibs run` has half the time of the run around it.
