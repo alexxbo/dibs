@@ -15,6 +15,10 @@ All notable changes to this project are documented here. The format follows
   started and give their leases back. Before, dibs died at once: the device stayed booted and leased, and with `--run <id>` it stayed
   busy until someone gave it back. The call now exits 143, 130 or 129 with the error `interrupted`, which a shell reports as before; a
   program that started dibs sees that exit code where it saw a death by signal.
+- A take of a simulator or an emulator that `dibs give`, `dibs run` or `dibs reap` is still shutting down is busy (exit 2), so
+  `take --wait` waits and then gets it. Before, it exited 6, as if someone else had booted the device.
+- When dibs is killed while it shuts a device down, the next `take`, `give`, `doctor` or `reap` ends that device. Before, a device
+  that ran on was no longer known to dibs, and a take of it exited 6.
 
 ## [0.2.1] - 2026-12-24
 
