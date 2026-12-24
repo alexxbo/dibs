@@ -85,7 +85,7 @@ test('formula bump: refuses a bad version, a bad checksum and a formula without 
 
 // The rerun workflow must repeat a run that got no machine and leave a real failure red. A stand-in gh answers the job
 // list through the workflow's own --jq filter and logs the rerun it is asked for.
-function rerunStep(jobs: object[], gh: { rerunExit?: number; status?: string } = {}) {
+function rerunStep(jobs: object[], gh: { rerunExit?: number; status?: string; viewExit?: number } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'dibs rerun '));
   const log = join(dir, 'log');
   writeFileSync(log, '');
@@ -95,7 +95,7 @@ function rerunStep(jobs: object[], gh: { rerunExit?: number; status?: string } =
     `#!/bin/sh
 case "$1 $2" in
   "run rerun") shift 2; echo "$*" >> "$LOG"; exit ${gh.rerunExit ?? 0} ;;
-  "run view") echo ${gh.status ?? 'completed'} ;;
+  "run view") echo ${gh.status ?? ''}; exit ${gh.viewExit ?? 0} ;;
   "api "*) while [ "$1" != --jq ]; do shift; done; exec jq -r "$2" "$JOBS" ;;
   *) exit 64 ;;
 esac
@@ -128,4 +128,5 @@ test('rerun: a run in which a job started and failed stays red', () => {
 test('rerun: a refused request is an error only when nobody else reran the run', () => {
   assert.equal(rerunStep([unacquired], { rerunExit: 1, status: 'queued' }).status, 0);
   assert.equal(rerunStep([unacquired], { rerunExit: 1, status: 'completed' }).status, 1);
+  assert.equal(rerunStep([unacquired], { rerunExit: 1, viewExit: 1 }).status, 1);
 });

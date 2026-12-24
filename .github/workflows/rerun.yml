@@ -34,4 +34,8 @@ jobs:
             exit 0
           fi
           # A person can rerun it first; GitHub then refuses this request, and there is nothing left to do.
-          gh run rerun "$RUN" --failed || [[ "$(gh run view "$RUN" --json status --jq .status)" != completed ]]
+          if ! gh run rerun "$RUN" --failed; then
+            # Its own assignment, so a failed read fails the step; inside [[ ]] it would read as "not completed".
+            status=$(gh run view "$RUN" --json status --jq .status)
+            [[ "$status" != completed ]]
+          fi
