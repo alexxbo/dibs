@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-24
+
 ### Added
 
 - The agent skill shows how to launch an Expo or React Native app, Metro and Maestro on the leased device and ports. Run `dibs skill install` after the upgrade to get it.
