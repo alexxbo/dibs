@@ -48,6 +48,7 @@ take --boot boots the simulators and emulators it leases (simctl boot and bootst
 port from 5554, headless with --headless or outside a graphical session) and answers when they are ready; it refuses a boot
 past limits.max_booted or limits.memory_budget_gb (exit 14). give shuts down only what dibs booted, unless --keep-booted.
 run holds its --take leases and pool slot while the command runs and kills the command's whole process group at the end.
+SIGTERM to run ends the group early: what still runs 10 s later gets SIGKILL.
 Output is JSON on stdout. A resource a|b takes the first free of a and b; busy when none is. port+N is the port N above
 the port taken in the same call. Leases never wait unless you pass --wait; pools wait up to --timeout (default 1800 s).
 A lease of a dead process or a removed worktree is dropped on the next take, list or doctor.
