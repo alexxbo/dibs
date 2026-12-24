@@ -137,7 +137,8 @@ export function stubDiscovery(o: { simctl: unknown; capabilities: Record<string,
 
 // Stand-ins that keep state, so a boot and a shutdown change what the next probe answers. State lives in <bin>/state:
 // ios-booted.txt (udids), emus.json (serial -> avd name), listening.txt (ports), session.txt (launchctl managername),
-// and the switches fail-boot.txt, hang-bootstatus.txt, still-booting.txt and name-of-<serial>.txt. Every call is appended to calls.log.
+// and the switches fail-boot.txt, hang-bootstatus.txt, still-booting.txt, name-of-<serial>.txt and slow-end.txt (ms an emulator stays
+// listed after a kill, silent on its console, as a real one does for about 1500). Every call is appended to calls.log.
 // The stand-in emulator stays alive until `adb emu kill` ends it, as a real one does.
 export function stubLifecycle(o: Parameters<typeof stubDiscovery>[0] & { runtimes?: unknown; aqua?: boolean }) {
   const t = stubDiscovery(o);
@@ -149,7 +150,7 @@ export function stubLifecycle(o: Parameters<typeof stubDiscovery>[0] & { runtime
   writeFileSync(join(state, 'session.txt'), o.aqua === false ? 'Background' : 'Aqua');
   writeFileSync(join(t.bin, 'data', 'runtimes.json'), JSON.stringify(o.runtimes ?? {}));
   const node = (name: string, body: string) => {
-    writeFileSync(join(t.bin, name), `#!${process.execPath}\nconst fs = require('node:fs');\nconst bin = ${JSON.stringify(t.bin)};\nconst state = bin + '/state';\nconst data = bin + '/data';\nconst log = (s) => fs.appendFileSync(bin + '/calls.log', s + '\\n');\nconst args = process.argv.slice(2);\nconst read = (f, d = '') => { try { return fs.readFileSync(state + '/' + f, 'utf8'); } catch { return d; } };\nconst has = (f) => fs.existsSync(state + '/' + f);\nconst emus = () => JSON.parse(read('emus.json', '{}'));\nconst saveEmus = (e) => fs.writeFileSync(state + '/emus.json', JSON.stringify(e));\nconst booted = () => read('ios-booted.txt').split('\\n').filter(Boolean);\nconst saveBooted = (b) => fs.writeFileSync(state + '/ios-booted.txt', b.join('\\n'));\n${body}`);
+    writeFileSync(join(t.bin, name), `#!${process.execPath}\nconst fs = require('node:fs');\nconst bin = ${JSON.stringify(t.bin)};\nconst state = bin + '/state';\nconst data = bin + '/data';\nconst log = (s) => fs.appendFileSync(bin + '/calls.log', s + '\\n');\nconst args = process.argv.slice(2);\nconst read = (f, d = '') => { try { return fs.readFileSync(state + '/' + f, 'utf8'); } catch { return d; } };\nconst has = (f) => fs.existsSync(state + '/' + f);\nconst emus = () => JSON.parse(read('emus.json', '{}'));\n// Renamed into place: another stand-in may read it at any moment.\nconst saveEmus = (e) => { const tmp = state + '/emus.' + process.pid; fs.writeFileSync(tmp, JSON.stringify(e)); fs.renameSync(tmp, state + '/emus.json'); };\nconst booted = () => read('ios-booted.txt').split('\\n').filter(Boolean);\nconst saveBooted = (b) => fs.writeFileSync(state + '/ios-booted.txt', b.join('\\n'));\n${body}`);
     chmodSync(join(t.bin, name), 0o755);
   };
   node('xcrun', `
@@ -169,14 +170,16 @@ else { console.error('stand-in xcrun: unexpected ' + cmd); process.exit(2); }
   node('adb', `
 log('adb ' + args.join(' '));
 const e = emus();
+for (const s of Object.keys(e)) if (Date.now() > Number(read('ending-' + s + '.txt', 'Infinity'))) delete e[s];
 if (args[0] === 'devices') { console.log('List of devices attached'); for (const s of Object.keys(e)) console.log(s + '\\tdevice'); }
 else if (args[0] === '-s') {
   const serial = args[1];
   const name = read('name-of-' + serial + '.txt').trim() || e[serial];
   if (!(serial in e)) { console.error('adb: device \\'' + serial + '\\' not found'); process.exit(1); }
+  if (has('ending-' + serial + '.txt')) process.exit(0); // what a real one answers: nothing
   if (args[2] === 'shell') console.log(has('still-booting.txt') ? '' : '1');
   else if (args[2] === 'emu' && args[3] === 'avd') console.log(name + '\\nOK');
-  else if (args[2] === 'emu' && args[3] === 'kill') { try { process.kill(Number(read('pid-' + serial + '.txt')), 'SIGTERM'); } catch {} delete e[serial]; saveEmus(e); console.log('OK: killing emulator, bye bye'); }
+  else if (args[2] === 'emu' && args[3] === 'kill') { try { process.kill(Number(read('pid-' + serial + '.txt')), 'SIGTERM'); } catch {} if (has('slow-end.txt')) fs.writeFileSync(state + '/ending-' + serial + '.txt', String(Date.now() + Number(read('slow-end.txt')))); else { delete e[serial]; saveEmus(e); } console.log('OK: killing emulator, bye bye'); }
   else process.exit(1);
 } else process.exit(1);
 `);
@@ -188,6 +191,7 @@ const port = args[args.indexOf('-port') + 1];
 if (has('fail-emulator.txt')) process.exit(1);
 saveEmus({ ...emus(), ['emulator-' + port]: avd });
 fs.writeFileSync(state + '/pid-emulator-' + port + '.txt', String(process.pid));
+fs.rmSync(state + '/ending-emulator-' + port + '.txt', { force: true });
 setInterval(() => {}, 1000);
 `);
   // One line per caller, so a test can tell how many dibs processes wait for a port.

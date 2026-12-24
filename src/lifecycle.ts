@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { totalmem } from 'node:os';
 import { join } from 'node:path';
 import type { Limits } from './inventory.ts';
-import type { Platform } from './devices.ts';
+import { ENDING_MS, type Platform } from './devices.ts';
 import { MachineError } from './errors.ts';
 import { sweep, tx, type Deps, type Lease } from './registry.ts';
 import { emulatorGone, shutdownDevice, type BootIo, type BootTarget, type ShutdownResult } from './boot.ts';
@@ -93,8 +93,8 @@ export async function endLeftRunning(db: DatabaseSync, t: BootTarget, io: BootIo
   // two seconds for the kill keep the three adb calls within the time the probes of a take may hold the lock.
   const res = tx(db, () => (unclaimed() ? shutdownDevice(t, io, 2) : null));
   if (!res) return null;
-  if (!res.ok) throw failed(res.error!);
-  const deadline = io.now() + timeoutSec * 1000;
+  // Another call of this holder may have ended it already, and then it answers no kill: only one still there later is a failure.
+  const deadline = io.now() + (res.ok ? timeoutSec * 1000 : ENDING_MS);
   for (;;) {
     const gone = emulatorGone(t, io);
     const claim = tx(db, () => {
@@ -105,7 +105,7 @@ export async function endLeftRunning(db: DatabaseSync, t: BootTarget, io: BootIo
       return next;
     });
     if (!claim || claim.due === 0) return claim;
-    if (io.now() >= deadline) throw failed(`${t.serial} did not end within ${timeoutSec}s`);
+    if (io.now() >= deadline) throw failed(res.error ?? `${t.serial} did not end within ${timeoutSec}s`);
     await io.sleep(500);
   }
 }

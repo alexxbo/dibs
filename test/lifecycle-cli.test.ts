@@ -488,6 +488,22 @@ test('two overlapping take --boot calls of one holder restart a left-running emu
   assert.deepEqual(json(await m.dibs(['give', '--run', 'b'])).shutdown, [{ resource: 'Pixel_10', ok: true }]);
 });
 
+// Source: two overlapping calls on a real emulator; the second met the old one while it was ending and exited 8.
+test('a second take --boot of one holder that arrives while the left-running emulator is ending waits for the new one', async () => {
+  const m = machine();
+  await leftRunning(m);
+  m.tools.set('slow-end.txt', '2000');
+  const take = () => m.dibs(['take', 'Pixel_10', '--boot', '--run', 'b']);
+  const first = take();
+  await until('the first call ended the old emulator', () => emulatorSteps(m).includes('kill'));
+  for (const r of await Promise.all([first, take()])) {
+    expectExit(r, 0);
+    assert.deepEqual(json(r).booted, [{ resource: 'Pixel_10', platform: 'android', serial: 'emulator-5554' }]);
+  }
+  assert.deepEqual(emulatorSteps(m), ['start', 'kill', 'start']);
+  assert.equal(json(await m.dibs(['list'])).leases.length, 1);
+});
+
 test('a retry that cannot end the left-running emulator keeps its holder\'s lease, and the retry after it still restarts the emulator', async () => {
   const m = machine();
   await leftRunning(m);

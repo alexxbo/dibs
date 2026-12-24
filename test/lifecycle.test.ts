@@ -297,6 +297,7 @@ test('of two calls restarting one emulator one claims the new boot, and the othe
       if (++polls === 4 && running === 'old') running = null;
     },
     tool: (_t, cmd, args) => {
+      if (args.includes('emu') && running === 'old' && kills.length) return ''; // a real one that is ending answers this, exit 0
       if (args.includes('kill')) kills.push(String(running));
       if (args.includes('emu')) return 'factory_pixel\nOK';
       return running === null ? '' : cmd === 'lsof' ? 'n127.0.0.1:5554\n' : 'emulator-5554\tdevice\n';
@@ -309,7 +310,7 @@ test('of two calls restarting one emulator one claims the new boot, and the othe
   };
   assert.deepEqual((await Promise.all([call(), call()])).sort(), [false, true]);
   assert.equal(await call(), false); // a third call, after the claim
-  assert.deepEqual([...new Set(kills)], ['old']);
+  assert.deepEqual(kills, ['old']);
 });
 
 test('resuming a boot starts no emulator and waits for sys.boot_completed on the recorded serial', async () => {

@@ -22,6 +22,8 @@ All notable changes to this project are documented here. The format follows
 - `dibs take --boot` no longer hands over an emulator that dibs booted within `limits.boot_timeout_sec` (default 300) and
   its last holder left running, with that holder's apps still open and listed as `booted`. dibs ends it and boots it again.
   Data saved on the emulator's disk stays, as after every shutdown.
+- A command that reads the running emulators while one of them is ending waits up to 5 seconds for it. Before, it exited 8 at
+  once, because an ending emulator is still listed by adb but no longer answers with its name.
 
 ## [0.1.0] - 2026-12-23
 
