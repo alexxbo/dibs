@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import type { Limits } from './inventory.ts';
 import { ENDING_MS, type Platform } from './devices.ts';
 import { MachineError } from './errors.ts';
-import { leasedSince, sweep, tx, type Deps, type Lease } from './registry.ts';
+import { holds, leasedSince, sweep, tx, type Deps, type Lease } from './registry.ts';
 import { processOwnerId, processStart } from './owner.ts';
 import { emulatorGone, shutdownDevice, type BootIo, type BootTarget, type ShutdownResult } from './boot.ts';
 
@@ -20,6 +20,10 @@ export const BOOT_GRACE_MS = 10 * 60_000;
 // `due` of an emulator the last holder left running and the new one must not get as it is. It stays until the restart has
 // begun, so a take killed before that restarts it when it is run again.
 export const RESTART_DUE = 2;
+
+// `due` of a device a take has recorded but no call has started. Nobody waits for it: a take that needs the device plans its boot
+// again, and of several calls of one owner the first to reach it starts it.
+export const START_DUE = 3;
 
 export const bootRows = (db: DatabaseSync): BootRow[] => db.prepare('SELECT * FROM booted ORDER BY booted_at').all() as BootRow[];
 
@@ -100,6 +104,21 @@ export function shutdownRows(db: DatabaseSync, rows: BootRow[], io: BootIo, now:
       db.prepare("DELETE FROM leases WHERE resource = ? AND owner_type = 'process' AND owner_id = ?").run(r.resource, self());
     });
     return res;
+  });
+}
+
+// Claims the boot of a device this call has planned, and returns its row. Null when another call that shares the lease has started it since:
+// that boot is waited for. Another call may also have planned it again, or dropped the row when it failed; this one starts it all
+// the same. Only the lease says whether the device is still this call's to start.
+export function claimBoot(db: DatabaseSync, t: BootTarget, own: Lease[], planned: BootRow | undefined, now: string): BootRow | null {
+  return tx(db, () => {
+    if (!holds(db, [t.resource, t.key], own)) throw new MachineError('boot-failed', `${t.resource} was not started: its lease is gone`, { resource: t.resource });
+    const r = bootRows(db).find((x) => x.key === t.key);
+    if (r && r.due !== START_DUE && r.booted_at !== planned?.booted_at) return null;
+    const { serial, port } = r ?? t;
+    const next = { key: t.key, resource: t.resource, platform: t.platform, serial, port, booted_at: now, idle_since: null, due: 0 };
+    putRow(db, next);
+    return next;
   });
 }
 

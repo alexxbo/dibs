@@ -474,6 +474,36 @@ test('a retried take --boot of a held emulator that is still booting does not st
   expectExit(second, 13); // the stand-in emulator never registers again: the wait ends in a boot failure, not a second process
 });
 
+// Source: a take of a simulator and an emulator failed on the simulator; the next take of the emulator started nothing, waited the whole
+// boot timeout and exited 13, because the failed one had recorded that boot.
+test('after a take --boot fails on its first device, the next take --boot of the device it never started boots that device', async () => {
+  const m = machine('limits: {boot_timeout_sec: 10}\n');
+  m.tools.set('fail-boot.txt');
+  expectExit(await m.dibs(['take', SE, 'Pixel_10', '--boot', '--run', 'a']), 13);
+  assert.deepEqual(calls(m, /^emulator -avd/), []);
+  const b = await m.dibs(['take', 'Pixel_10', '--boot', '--run', 'b']);
+  expectExit(b, 0);
+  assert.deepEqual(json(b).booted, [{ resource: 'Pixel_10', platform: 'android', serial: 'emulator-5554' }]);
+  assert.deepEqual(m.tools.emus(), { 'emulator-5554': 'Pixel_10' });
+});
+
+// Source: the same failure, when the next take is of the same owner and comes while the first still boots its first device.
+test('a take --boot of a device another call of its holder has not started yet boots it, and keeps it when that call fails', async () => {
+  const m = machine('limits: {boot_timeout_sec: 30}\n');
+  m.tools.set('still-booting.txt');
+  const first = m.dibs(['run', '--take', 'Medium_Tablet', '--take', 'Pixel_10', '--boot', '--run', 'b', '--', 'true']);
+  await until('the first call boots the tablet', () => m.tools.emus()['emulator-5554'] === 'Medium_Tablet');
+  const second = m.dibs(['take', 'Pixel_10', '--boot', '--run', 'b']);
+  await until('the second call starts the phone', () => calls(m, /^emulator -avd Pixel_10/).length === 1);
+  m.tools.set('name-of-emulator-5554.txt', 'Someone_Elses_AVD'); // the first call fails on the tablet
+  rmSync(join(m.tools.state, 'still-booting.txt'));
+  expectExit(await first, 13);
+  expectExit(await second, 0);
+  assert.equal(calls(m, /^emulator -avd Pixel_10/).length, 1);
+  assert.ok(Object.values(m.tools.emus()).includes('Pixel_10'));
+  assert.deepEqual(json(await m.dibs(['list'])).leases.map((l: { resource: string }) => l.resource), ['Pixel_10']);
+});
+
 const emulatorSteps = (m: ReturnType<typeof machine>) => calls(m, /^emulator -avd|emu kill/).map((l) => (l.startsWith('emulator') ? 'start' : 'kill'));
 const leftRunning = async (m: ReturnType<typeof machine>) => {
   expectExit(await m.dibs(['take', 'Pixel_10', '--boot', '--run', 'a']), 0);
@@ -633,7 +663,7 @@ for (const lost of LOST) {
 
   // Source: review of the same failure; the first call could claim the restart, and when its boot then failed the next holder got no emulator.
   // Once it gave up instead, nobody started the tablet, whose boot it had recorded and the next holder waited for.
-  test(`a take --boot ${lost.how} leaves a restart to the next holder of the emulator, and still starts the other emulator that holder waits for`, async () => {
+  test(`a take --boot ${lost.how} leaves both emulators to the next holder, who restarts the one and starts the other that call had only recorded`, async () => {
     const m = machine('limits: {boot_timeout_sec: 60}\n');
     await leftRunning(m);
     m.tools.set('listening.txt', '5554\n');
@@ -645,8 +675,8 @@ for (const lost of LOST) {
     const b = m.dibs(['take', ...devices, '--boot', '--run', 'b']);
     expectExit(await a, 13);
     assert.match(errorJson(await a).message, /another call has leased it/); // not a time-out on the port it still waits for
-    assert.deepEqual(m.tools.emus(), { 'emulator-5556': 'Medium_Tablet' });
-    assert.deepEqual(calls(m, /simctl boot /), []); // the next holder boots the simulator itself
+    assert.deepEqual(m.tools.emus(), {});
+    assert.deepEqual(calls(m, /simctl boot /), []);
     m.tools.set('listening.txt');
     expectExit(await b, 0);
     assert.deepEqual(m.tools.emus(), { 'emulator-5554': 'Pixel_10', 'emulator-5556': 'Medium_Tablet' });

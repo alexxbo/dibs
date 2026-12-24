@@ -5,7 +5,7 @@ import type { Device, Inventory, Limits } from './inventory.ts';
 import { probeDeadline, simKey, type Platform } from './devices.ts';
 import { MachineError } from './errors.ts';
 import { isGroupSelector, deviceKeys, resolve } from './catalog.ts';
-import { BOOT_GRACE_MS, RESTART_DUE, markIdle, bootRows, checkCapacity, type Running } from './lifecycle.ts';
+import { BOOT_GRACE_MS, RESTART_DUE, START_DUE, markIdle, bootRows, checkCapacity, type Running } from './lifecycle.ts';
 import { CONSOLE_PORTS, freeConsolePort, type BootTarget } from './boot.ts';
 import { parseProcessOwner, processStart, type Owner, type OwnerType } from './owner.ts';
 
@@ -65,7 +65,7 @@ const BOOTED = `(
   port       INTEGER,
   booted_at  TEXT NOT NULL,
   idle_since TEXT,
-  due        INTEGER NOT NULL DEFAULT 0 -- 1: a shutdown began and has not succeeded, the next reap ends it; 2: RESTART_DUE in lifecycle.ts
+  due        INTEGER NOT NULL DEFAULT 0 -- 1: a shutdown began and has not succeeded, the next reap ends it; 2 and 3: RESTART_DUE and START_DUE in lifecycle.ts
 )`;
 
 // The `dibs run` calls a lease was taken inside of. The table does not raise SCHEMA_VERSION, which would lock older versions of
@@ -203,6 +203,8 @@ export function sweep(db: DatabaseSync, deps: Pick<Deps, 'pathExists' | 'process
   });
   const del = db.prepare('DELETE FROM leases WHERE resource = ?');
   for (const l of gone) del.run(l.resource);
+  // A recorded device that no call has started is started only under its lease. Left behind, its row would pass for a device dibs booted.
+  db.prepare('DELETE FROM booted WHERE due = ? AND resource NOT IN (SELECT resource FROM leases)').run(START_DUE);
   // A device dibs booted for a dead owner keeps running; its idle time starts when the lease is swept.
   markIdle(db, gone.map((l) => l.resource), deps.now?.() ?? new Date().toISOString());
   return gone;
@@ -217,6 +219,14 @@ const sameLease = (a: Lease, b: Lease) => a.resource === b.resource && sameOwner
 export const leasedSince = (db: DatabaseSync, resource: string, own: Lease[]): boolean => {
   const l = db.prepare('SELECT * FROM leases WHERE resource = ?').get(resource) as Lease | undefined;
   return !!l && !own.some((o) => sameLease(o, l));
+};
+// Whether one of `own` still stands for a device. `names`: a lease keeps the name the device had when it was taken, see deviceKeys.
+export const holds = (db: DatabaseSync, names: string[], own: Lease[]): boolean => {
+  const get = db.prepare('SELECT * FROM leases WHERE resource = ?');
+  return own.some((o) => {
+    const l = names.includes(o.resource) && (get.get(o.resource) as Lease | undefined);
+    return !!l && sameLease(l, o);
+  });
 };
 function insertLease(db: DatabaseSync, l: Lease, runs: string[] = []): Lease {
   db.prepare('INSERT INTO leases (resource, owner_type, owner_id, note, taken_at, base_port) VALUES (?, ?, ?, ?, ?, ?)').run(l.resource, l.owner_type, l.owner_id, l.note, l.taken_at, l.base_port);
@@ -352,7 +362,7 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
       // A holder's own mark stays when it takes the device again without --boot: another call of it may be restarting it now.
       const own = mine.includes(d.id) && rows.some((r) => r.key === simKey(d) && r.due === RESTART_DUE);
       const due = own || plan?.targets.some((t) => t.restart && t.key === simKey(d)) ? RESTART_DUE : 0;
-      db.prepare('UPDATE booted SET idle_since = NULL, due = ?, resource = ? WHERE key = ?').run(due, d.id, simKey(d)!);
+      db.prepare('UPDATE booted SET idle_since = NULL, due = CASE due WHEN ? THEN due ELSE ? END, resource = ? WHERE key = ?').run(START_DUE, due, d.id, simKey(d)!);
     }
 
     if (portsWanted) {
@@ -398,7 +408,7 @@ function planBoots(
   const planned = new Set<string>();
   for (const d of sims) {
     const r = rows.get(simKey(d)!);
-    if (!r) continue;
+    if (!r || r.due === START_DUE) continue;
     const young = age(r) < plan.limits.boot_timeout_sec * 1000;
     const left = r.due === RESTART_DUE || (young && d.platform === 'android' && booted.has(r.key) && !mine.includes(d.id));
     if (!left && !(young && (d.platform === 'android' || booted.has(r.key)))) continue;
@@ -426,7 +436,7 @@ function planBoots(
   const adding: Running = { ios: todo.filter((d) => d.platform === 'ios').length, android: todo.filter((d) => d.platform === 'android').length };
   checkCapacity(plan.limits, count, adding, plan.totalBytes);
   const claimed = new Set(bootRows(db).flatMap((r) => (r.port === null ? [] : [r.port, r.port + 1])));
-  const insert = db.prepare('INSERT OR REPLACE INTO booted (key, resource, platform, serial, port, booted_at, idle_since) VALUES (?, ?, ?, ?, ?, ?, NULL)');
+  const insert = db.prepare('INSERT OR REPLACE INTO booted (key, resource, platform, serial, port, booted_at, idle_since, due) VALUES (?, ?, ?, ?, ?, ?, NULL, ?)');
   for (const d of todo) {
     let port: number | null = null;
     if (d.platform === 'android') {
@@ -435,7 +445,11 @@ function planBoots(
       claimed.add(port).add(port + 1);
     }
     const serial = port === null ? null : `emulator-${port}`;
-    insert.run(simKey(d)!, d.id, d.platform, serial, port, now);
+    // Another call may have started this simulator a moment ago, before simctl reports it. It is booted again, which simctl allows,
+    // but its row must not go as one of an unstarted device if this call fails first.
+    const r = rows.get(simKey(d)!);
+    const booting = r && r.due !== START_DUE && age(r) < plan.limits.boot_timeout_sec * 1000;
+    insert.run(simKey(d)!, d.id, d.platform, serial, port, now, booting ? 0 : START_DUE);
     plan.targets.push({ resource: d.id, platform: d.platform, key: simKey(d)!, serial, port });
   }
 }
