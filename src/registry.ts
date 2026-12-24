@@ -192,6 +192,12 @@ export function sweep(db: DatabaseSync, deps: Pick<Deps, 'pathExists' | 'process
 }
 
 const same = (l: Lease, o: Owner) => l.owner_type === o.type && l.owner_id === o.id;
+// A call can outlive its owner: its lease is swept and the next holder leases the device while the call still runs. From then on
+// that call must neither restart the device nor end it.
+export const heldByOther = (db: DatabaseSync, resource: string, o: Owner): boolean => {
+  const l = db.prepare('SELECT * FROM leases WHERE resource = ?').get(resource) as Lease | undefined;
+  return !!l && !same(l, o);
+};
 const holder = (l: Lease) => `${l.resource} (${l.owner_type} ${l.owner_id})`;
 const PORT_PLUS = /^port\+(\d+)$/;
 

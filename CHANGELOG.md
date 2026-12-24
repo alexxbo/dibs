@@ -8,8 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
-- `dibs take --boot` no longer exits 13 with "another call gave up on it" when an earlier `take --boot` of the same emulator,
-  whose owner is gone, fails while this call restarts the emulator.
+- When a `dibs take --boot` whose owner is gone fails, it leaves alone every device the next holder has leased since. Before, it shut
+  down that holder's simulator, or cancelled its restart of an emulator, so that its `take --boot` exited 13 with "another call gave up
+  on it".
+- Such a call no longer restarts an emulator another owner has leased: it exits 13.
 
 ## [0.2.0] - 2026-12-24
 

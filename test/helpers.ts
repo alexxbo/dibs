@@ -137,8 +137,8 @@ export function stubDiscovery(o: { simctl: unknown; capabilities: Record<string,
 
 // Stand-ins that keep state, so a boot and a shutdown change what the next probe answers. State lives in <bin>/state:
 // ios-booted.txt (udids), emus.json (serial -> avd name), listening.txt (ports), session.txt (launchctl managername),
-// and the switches fail-boot.txt, hang-bootstatus.txt, still-booting.txt, fail-kill.txt, name-of-<serial>.txt and slow-end.txt (ms an
-// emulator stays listed after a kill, silent on its console, as a real one does for about 1500). Every call is appended to calls.log.
+// and the switches fail-boot.txt, hang-bootstatus.txt, still-booting.txt, name-of-<serial>.txt and slow-end.txt (ms an emulator stays
+// listed after a kill, silent on its console, as a real one does for about 1500). Every call is appended to calls.log.
 // The stand-in emulator stays alive until `adb emu kill` ends it, as a real one does.
 export function stubLifecycle(o: Parameters<typeof stubDiscovery>[0] & { runtimes?: unknown; aqua?: boolean }) {
   const t = stubDiscovery(o);
@@ -179,7 +179,7 @@ else if (args[0] === '-s') {
   if (has('ending-' + serial + '.txt')) process.exit(0); // what a real one answers: nothing
   if (args[2] === 'shell') console.log(has('still-booting.txt') ? '' : '1');
   else if (args[2] === 'emu' && args[3] === 'avd') console.log(name + '\\nOK');
-  else if (args[2] === 'emu' && args[3] === 'kill') { if (has('fail-kill.txt')) { console.error('broken'); process.exit(1); } try { process.kill(Number(read('pid-' + serial + '.txt')), 'SIGTERM'); } catch {} if (has('slow-end.txt')) fs.writeFileSync(state + '/ending-' + serial + '.txt', String(Date.now() + Number(read('slow-end.txt')))); else { delete e[serial]; saveEmus(e); } console.log('OK: killing emulator, bye bye'); }
+  else if (args[2] === 'emu' && args[3] === 'kill') { try { process.kill(Number(read('pid-' + serial + '.txt')), 'SIGTERM'); } catch {} if (has('slow-end.txt')) fs.writeFileSync(state + '/ending-' + serial + '.txt', String(Date.now() + Number(read('slow-end.txt')))); else { delete e[serial]; saveEmus(e); } console.log('OK: killing emulator, bye bye'); }
   else process.exit(1);
 } else process.exit(1);
 `);

@@ -274,7 +274,7 @@ test('a restart claims the new boot once adb no longer lists the old emulator an
       ...io([]), now: () => poll * 1000, sleep: async () => void poll++,
       tool: (_t, cmd, args) => (cmd === 'lsof' ? answer().lsof : args.includes('emu') ? 'factory_pixel\nOK' : answer().adb),
     };
-    const claimed = await endLeftRunning(db, RESTART, fake, () => '2026-11-16T00:02:00Z', 30);
+    const claimed = await endLeftRunning(db, RESTART, { type: 'run', id: 'b' }, fake, () => '2026-11-16T00:02:00Z', 30);
     return { polls: poll, claimed, rows: bootRows(db) };
   };
   const done = await restart(steps);
@@ -304,7 +304,7 @@ test('of two calls restarting one emulator one claims the new boot, and the othe
     },
   };
   const call = async () => {
-    const claimed = await endLeftRunning(db, RESTART, fake, () => '2026-11-16T00:02:00Z');
+    const claimed = await endLeftRunning(db, RESTART, { type: 'run', id: 'b' }, fake, () => '2026-11-16T00:02:00Z');
     if (claimed) running = 'new';
     return claimed !== null;
   };

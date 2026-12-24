@@ -10,7 +10,7 @@ import { discover, realIo } from './discover.ts';
 import { probeDeadline, type Platform } from './devices.ts';
 import { bootedSims, listeningPorts } from './devices.ts';
 import { EXIT, MachineError } from './errors.ts';
-import { adopt, devices, give, giveOwn, list, openRegistry, prune, realDeps, take, takeWaiting, tx, type BootPlan } from './registry.ts';
+import { adopt, devices, give, giveOwn, heldByOther, list, openRegistry, prune, realDeps, take, takeWaiting, tx, type BootPlan } from './registry.ts';
 import { bootDevice, realBootIo, type BootIo } from './boot.ts';
 import { RESTART_DUE, afterGive, bootRows, emulatorLog, endLeftRunning, reap, shutdownRows, type BootRow } from './lifecycle.ts';
 import { simulatorHygiene } from './hygiene.ts';
@@ -148,7 +148,7 @@ async function main(argv: string[]): Promise<number> {
         const row = rows.get(t.key);
         // The emulator a restart ends is this call's to clean up only if it leased it: a retry leaves the mark for the next one.
         if (row && !t.resume && (!t.restart || (row.due === RESTART_DUE && plan.created.includes(t.resource)))) started.push(row);
-        const claimed = t.restart ? await endLeftRunning(db, t, io(), deps.now) : null;
+        const claimed = t.restart ? await endLeftRunning(db, t, o, io(), deps.now) : null;
         if (claimed) started.push(claimed);
         else if (t.restart) yielded.push(t.resource);
         await bootDevice(t.restart && !claimed ? { ...t, resume: true } : t, io(), { headless: values.headless, timeoutSec: plan.limits.boot_timeout_sec, logPath: emulatorLog(home, t.key) });
@@ -156,12 +156,9 @@ async function main(argv: string[]): Promise<number> {
     } catch (e) {
       // A shutdown that fails keeps its row (due), so reap ends the device later; a boot of an earlier call is not ours to end,
       // nor is one of a later holder who restarted the emulator under us: that one has the same serial and another booted_at.
-      // Until that restart has begun the row still has our booted_at, and only the lease tells whose restart is due.
+      // A device the next holder has leased but not restarted still has our booted_at: only the lease tells.
       const failed = tx(db, () => {
-        const heldByOther = db.prepare('SELECT 1 FROM leases WHERE resource = ? AND NOT (owner_type = ? AND owner_id = ?)');
-        const mine = bootRows(db).filter(
-          (r) => started.some((s) => s.key === r.key && s.booted_at === r.booted_at) && !(r.due === RESTART_DUE && heldByOther.get(r.resource, o.type, o.id)),
-        );
+        const mine = bootRows(db).filter((r) => started.some((s) => s.key === r.key && s.booted_at === r.booted_at) && !heldByOther(db, r.resource, o));
         for (const r of mine) db.prepare('DELETE FROM booted WHERE key = ?').run(r.key);
         return mine;
       });

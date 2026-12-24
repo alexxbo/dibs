@@ -441,13 +441,16 @@ test('an emulator its last holder left running is ended and booted again for the
 test('a left-running emulator that cannot be ended fails the next take --boot with exit 13, leaves no lease, and the next reap ends it', async () => {
   const m = machine();
   await leftRunning(m);
-  m.tools.set('fail-kill.txt');
+  const adb = join(m.tools.bin, 'adb');
+  const working = readFileSync(adb);
+  writeFileSync(join(m.tools.bin, 'adb.real'), working, { mode: 0o755 });
+  writeFileSync(adb, '#!/bin/sh\ncase "$*" in *"emu kill"*) echo broken >&2; exit 1 ;; esac\nexec "$(dirname "$0")/adb.real" "$@"\n', { mode: 0o755 });
   const b = await m.dibs(['take', 'Pixel_10', '--boot', '--run', 'b']);
   expectExit(b, 13);
   assert.match(errorJson(b).message, /left Pixel_10 running .*broken/s); // the cause, not a time-out a minute later
   assert.deepEqual(json(await m.dibs(['list'])).leases, []);
-  assert.deepEqual(m.tools.emus(), { 'emulator-5554': 'Pixel_10' });
-  rmSync(join(m.tools.state, 'fail-kill.txt'));
+  assert.deepEqual(emulatorSteps(m), ['start']);
+  writeFileSync(adb, working, { mode: 0o755 });
   assert.deepEqual(json(await m.dibs(['reap'])).shutdown, [{ resource: 'Pixel_10', ok: true }]);
   assert.deepEqual(m.tools.emus(), {});
 });
@@ -466,43 +469,46 @@ test('a take --boot whose owner is gone and whose emulator the next holder resta
   assert.deepEqual(json(await m.dibs(['give', '--run', 'b'])).shutdown, [{ resource: 'Pixel_10', ok: true }]); // still accounted for
 });
 
-// Source: a failed release run; the first call failed before the next holder had claimed the restart, and its cleanup deleted that holder's row.
-test('a take --boot whose owner is gone and that fails before the next holder has restarted its emulator leaves that restart alone', async () => {
+const portWaiters = (m: ReturnType<typeof machine>) => new Set(readFileSync(join(m.tools.state, 'lsof-callers.txt'), 'utf8').trim().split('\n')).size;
+
+// Source: a failed release run; the first call failed before the next holder had claimed the restart, and its cleanup deleted that holder's
+// row. Its review found that the same cleanup shut down a simulator leased together with the emulator.
+test('a take --boot whose owner is gone and that fails before the next holder has restarted the emulator ends none of the devices that holder leased', async () => {
   const m = machine();
   m.tools.set('still-booting.txt');
-  const a = m.dibs(['take', 'Pixel_10', '--boot', '--checkout', join(m.home, 'gone worktree')]);
+  const a = m.dibs(['take', SE, 'Pixel_10', '--boot', '--checkout', join(m.home, 'gone worktree')]);
   await until('the first emulator is listed', () => 'emulator-5554' in m.tools.emus());
   m.tools.set('listening.txt', '5554\n'); // the ended emulator keeps its port, so the next holder waits until the first call has failed
-  const b = m.dibs(['take', 'Pixel_10', '--boot', '--run', 'b']);
+  const b = m.dibs(['take', SE, 'Pixel_10', '--boot', '--run', 'b']);
   expectExit(await a, 13);
   assert.deepEqual(emulatorSteps(m), ['start', 'kill']);
   rmSync(join(m.tools.state, 'still-booting.txt'));
   m.tools.set('listening.txt');
   expectExit(await b, 0);
   assert.deepEqual(emulatorSteps(m), ['start', 'kill', 'start']);
-  assert.deepEqual(json(await m.dibs(['list'])).leases.map((l: { owner_id: string }) => l.owner_id), ['b']);
-  assert.deepEqual(json(await m.dibs(['give', '--run', 'b'])).shutdown, [{ resource: 'Pixel_10', ok: true }]);
+  assert.deepEqual(m.tools.booted(), [SE]);
+  const shut = json(await m.dibs(['give', '--run', 'b'])).shutdown as { resource: string; ok: boolean }[];
+  assert.deepEqual(shut.filter((r) => r.ok).map((r) => r.resource).sort(), [SE, 'Pixel_10']);
 });
 
-// Source: the same failure when the first call is itself a restart: both calls then hold the same row with the same mark.
-test('a take --boot whose owner is gone and that cannot end a left-running emulator leaves the restart to the next holder', async () => {
+// Source: review of the same failure; the first call could claim the restart, and when its boot then failed the next holder got no emulator.
+test('a take --boot whose owner is gone and that waits to restart an emulator gives up once the next holder has leased it, and that holder restarts it', async () => {
   const m = machine();
   await leftRunning(m);
   m.tools.set('listening.txt', '5554\n');
-  m.tools.set('fail-kill.txt');
-  const b = m.dibs(['take', 'Pixel_10', '--boot', '--checkout', join(m.home, 'gone worktree')]);
-  await until('the first call failed to end the emulator and looks again', () => /emu kill\n(.*\n)*adb devices/.test(m.tools.callLog()));
-  rmSync(join(m.tools.state, 'fail-kill.txt'));
-  const c = m.dibs(['take', 'Pixel_10', '--boot', '--run', 'c']);
-  expectExit(await b, 13);
-  assert.deepEqual(emulatorSteps(m), ['start', 'kill', 'kill']);
+  const before = portWaiters(m);
+  const a = m.dibs(['take', 'Pixel_10', '--boot', '--checkout', join(m.home, 'gone worktree')]);
+  let gaveUp = false;
+  void a.then(() => (gaveUp = true));
+  await until('the first call waits for the port', () => portWaiters(m) === before + 1);
+  const b = m.dibs(['take', 'Pixel_10', '--boot', '--run', 'b']);
+  await until('the first call gives up while the old emulator still holds its port', () => gaveUp);
+  expectExit(await a, 13);
   m.tools.set('listening.txt');
-  expectExit(await c, 0);
-  assert.deepEqual(emulatorSteps(m), ['start', 'kill', 'kill', 'start']);
-  assert.deepEqual(json(await m.dibs(['list'])).leases.map((l: { owner_id: string }) => l.owner_id), ['c']);
+  expectExit(await b, 0);
+  assert.equal(emulatorSteps(m).filter((s) => s === 'start').length, 2);
+  assert.deepEqual(json(await m.dibs(['list'])).leases.map((l: { owner_id: string }) => l.owner_id), ['b']);
 });
-
-const portWaiters = (m: ReturnType<typeof machine>) => new Set(readFileSync(join(m.tools.state, 'lsof-callers.txt'), 'utf8').trim().split('\n')).size;
 
 // Source: review of the restart; a retry while the first call still ran restarted the emulator a second time and lost its lease.
 test('two overlapping take --boot calls of one holder restart a left-running emulator once, and both answer with it leased and accounted for', async () => {
