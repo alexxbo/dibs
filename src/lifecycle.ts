@@ -104,8 +104,8 @@ export function shutdownRows(db: DatabaseSync, rows: BootRow[], io: BootIo, now:
 }
 
 // Ends an emulator its last holder left running and claims the boot that follows on the same console port: the claimed row is
-// returned. Two calls of one holder can both be here (a retry while the first call still runs), so only one claims it; the
-// other gets null and waits for that boot.
+// returned. Two calls that share one lease can both be here (a retry while the first call still runs), so only one claims it;
+// the other gets null and waits for that boot.
 export async function endLeftRunning(db: DatabaseSync, t: BootTarget, own: Lease[], io: BootIo, now: () => string, timeoutSec = 60): Promise<BootRow | null> {
   const failed = (why: string) => new MachineError('boot-failed', `the last holder left ${t.resource} running and it could not be ended: ${why}`, { resource: t.resource });
   const unclaimed = (): BootRow | null => {
