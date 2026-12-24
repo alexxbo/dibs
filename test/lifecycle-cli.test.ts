@@ -405,6 +405,17 @@ for (const [call, args] of [
   });
 }
 
+// Source: review of that fix; dibs may end only what it booted, and the failed take had only recorded this simulator.
+test('a simulator a failed take --boot never started, and that someone booted by hand since, is not reaped', async () => {
+  const m = machine('limits: {idle_minutes: 0.0001}\n');
+  m.tools.set('fail-emulator.txt');
+  expectExit(await m.dibs(['take', 'Pixel_10', SE, '--boot', '--run', 'a']), 13);
+  assert.deepEqual(calls(m, /simctl boot /), []);
+  m.tools.set('ios-booted.txt', SE);
+  assert.deepEqual(json(await m.dibs(['reap'])).shutdown, []);
+  assert.deepEqual(m.tools.booted(), [SE]);
+});
+
 test('a shutdown that fails is retried by the next reap with no idle time left to wait', async () => {
   const m = machine('limits: {idle_minutes: 0}\n');
   expectExit(await m.dibs(['take', SE, '--boot', '--run', 'a']), 0);
