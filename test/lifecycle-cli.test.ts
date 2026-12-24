@@ -6,15 +6,13 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { cli, errorJson, expectExit, json, scratch, stubLifecycle, until } from './helpers.ts';
 
 const fixture = (name: string) => readFileSync(fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url)), 'utf8');
 const SE = '7DFC7024-088F-46B6-80D2-15216D206FA6';
 const PRO_MAX = '0F2816C9-13A9-4464-8CA0-C37A1E18013B';
-const stubs: { cleanup: () => void }[] = [];
-after(() => stubs.forEach((s) => s.cleanup()));
 
 // The default memory budget is half of the machine's memory, which is 3.5 GB on a 7 GB CI runner and would refuse the
 // boots these tests expect; every machine here gets a fixed budget unless the test sets its own.
@@ -41,7 +39,6 @@ function machine(inventory = '', o: { aqua?: boolean; runtimes?: unknown; simctl
     aqua: o.aqua,
     runtimes: o.runtimes,
   });
-  stubs.push(tools);
   const dibs = (args: string[], env: Record<string, string> = {}) => cli(home, args, { env: { ...tools.env, ANDROID_AVD_HOME: join(home, 'avd'), ...env } });
   return { home, tools, dibs };
 }
