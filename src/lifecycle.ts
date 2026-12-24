@@ -50,8 +50,8 @@ export const markIdle = (db: DatabaseSync, resources: string[], now: string): vo
   for (const r of resources) mark.run(now, r);
 };
 
-// This process as a lease owner. Where a sandbox blocks `ps` the start time stays empty: a caller outside that sandbox then
-// sweeps the lease early, finds the row due and ends the device itself.
+// This process as a lease owner. Where a sandbox blocks `ps` the start time stays empty, and sweep judges the owner by its
+// pid alone.
 const self = (): string => {
   try {
     return processOwnerId(process.pid, processStart(process.pid) ?? '');
@@ -89,13 +89,14 @@ export function afterGive(db: DatabaseSync, given: Lease[], keep: boolean, now: 
 }
 
 // A shutdown that failed keeps its row and marks it due, so the next reap tries again whatever limits.idle_minutes is.
-// Only a row that is still due is dropped: a claim swept early may have a new holder, whose take has cleared the mark.
+// A row that is no longer due is a new holder's, who took the device after `give --force` had dropped this claim.
 export function shutdownRows(db: DatabaseSync, rows: BootRow[], io: BootIo, now: string): ShutdownResult[] {
   return rows.map((r) => {
     const res = shutdownDevice(rowOf(r), io);
     tx(db, () => {
-      if (res.ok) db.prepare('DELETE FROM booted WHERE key = ? AND due = 1').run(r.key);
-      else putRow(db, { ...r, idle_since: now, due: 1 });
+      const newer = bootRows(db).some((x) => x.key === r.key && x.due !== 1);
+      if (!newer && res.ok) db.prepare('DELETE FROM booted WHERE key = ?').run(r.key);
+      else if (!newer) putRow(db, { ...r, idle_since: now, due: 1 });
       db.prepare("DELETE FROM leases WHERE resource = ? AND owner_type = 'process' AND owner_id = ?").run(r.resource, self());
     });
     return res;

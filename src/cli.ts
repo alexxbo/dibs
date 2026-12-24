@@ -149,6 +149,11 @@ async function main(argv: string[]): Promise<number> {
       throw e;
     }
   };
+  // Before each attempt of a take: a device whose dibs was killed while shutting it down is ended first. Its row is as young as
+  // that of a boot in progress, and the take would wait for a boot nobody started.
+  const reapDue = () => {
+    if (bootRows(db).some((r) => r.due === 1)) reapIdle(false);
+  };
   // Boots what a take planned. A failed boot, or a signal before the end, shuts down what this call started and gives back
   // what it leased, so a refused take leaves nothing behind, except a device another owner has leased since.
   const bootPlanned = async (plan: BootPlan, o: ReturnType<typeof owner>) => {
@@ -225,6 +230,7 @@ async function main(argv: string[]): Promise<number> {
         const plan = newPlan();
         const attempt = () => {
           plan.targets.length = plan.created.length = 0; // a retry of --wait plans again
+          reapDue();
           return take(db, inv, o, rest, values.note ?? null, deps, plan);
         };
         const wait = values.wait === undefined ? 0 : num(values.wait, '--wait');
@@ -271,6 +277,7 @@ async function main(argv: string[]): Promise<number> {
             const wait = values.wait === undefined ? 0 : num(values.wait, '--wait');
             const attempt = () => {
               p.targets.length = p.created.length = 0;
+              reapDue();
               return take(db, inv, o, takes, values.note ?? null, deps, p);
             };
             if (values.boot) catchSignals(stop);

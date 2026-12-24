@@ -486,6 +486,30 @@ for (const [what, id, end] of [
   });
 }
 
+// Source: review of the lease dibs holds while it shuts a device down; these two do not reap before they plan, and took the killed
+// give's record for a boot in progress, which they waited for until boot_timeout_sec.
+for (const [what, next] of [
+  ['dibs run --take --boot', ['run', '--take', 'Pixel_10', '--boot', '--run', 'b', '--', 'true']],
+  ['take --wait --boot that already waits', ['take', 'Pixel_10', '--boot', '--wait', '30', '--run', 'b']],
+] as const) {
+  test(`after a give that was killed once the emulator was ending, a ${what} boots it again`, async () => {
+    const m = machine('limits: {boot_timeout_sec: 10}\n');
+    expectExit(await m.dibs(['take', 'Pixel_10', '--boot', '--run', 'a']), 0);
+    m.tools.set('hold-shutdown.txt');
+    const give = m.dibs(['give', '--run', 'a']);
+    await until('the kill was sent', () => emulatorSteps(m).includes('kill'));
+    const waiting = next[0] === 'take' ? m.dibs([...next]) : null;
+    const busy = await m.dibs(['take', 'Pixel_10', '--run', 'c']);
+    expectExit(busy, 2);
+    process.kill(Number(errorJson(busy).detail[0].owner_id.split(':')[0]), 'SIGKILL');
+    await give;
+    rmSync(join(m.tools.state, 'hold-shutdown.txt'));
+    await until('the old emulator has ended', () => Object.keys(m.tools.emus()).length === 0);
+    expectExit(await (waiting ?? m.dibs([...next])), 0);
+    assert.equal(emulatorSteps(m).filter((x) => x === 'start').length, 2);
+  });
+}
+
 // Source: a caller of `take --boot` got an emulator another run had booted minutes before, listed as booted, with that run's app still open.
 test('an emulator its last holder left running is ended and booted again for the next take --boot, and the new holder\'s own retry leaves it alone', async () => {
   const m = machine();

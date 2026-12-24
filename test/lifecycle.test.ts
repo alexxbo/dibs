@@ -174,17 +174,20 @@ test('a device whose dibs was killed while shutting it down is ended by the next
   assert.deepEqual([db.prepare('SELECT * FROM leases').all(), bootRows(db)], [[], []]);
 });
 
-// Source: CHANGELOG, dibs works in a sandbox that blocks ps; a caller outside it cannot match that dibs's lease and drops it.
-test('a shutdown whose claim was dropped early leaves the next holder its lease and its boot record', () => {
-  const { db, deps } = setup();
-  const a = { type: 'run', id: 'a' } as const;
-  take(db, inv, a, ['factory-iPhone-16'], null, deps, plan());
-  const claimed = afterGive(db, give(db, a, [], false), false, deps.now());
-  reap(db, DEFAULT_LIMITS, new Set(['UDID-1']), new Set(['ios']), io([]), '2026-11-16T00:01:00Z', { ...alive, processStart: () => 'another start' });
-  take(db, inv, { type: 'run', id: 'b' }, ['factory-iPhone-16'], null, { ...deps, now: () => '2026-11-16T00:01:01Z' }, plan());
-  shutdownRows(db, claimed, io([]), '2026-11-16T00:01:02Z');
-  assert.deepEqual(bootRows(db).map((r) => [r.resource, r.booted_at]), [['factory-iPhone-16', '2026-11-16T00:01:01Z']]);
-  assert.deepEqual(db.prepare('SELECT owner_id FROM leases').all().map((l) => l.owner_id), ['b']);
+// Source: review of the lease dibs holds while it shuts a device down; `give --force` drops it, and the device can have a new holder
+// before the first shutdown answers.
+test('a shutdown whose claim was forced away leaves the next holder its lease and its boot record, whether it succeeds or fails', () => {
+  for (const fails of [false, true]) {
+    const { db, deps } = setup();
+    const a = { type: 'run', id: 'a' } as const;
+    take(db, inv, a, ['factory-iPhone-16'], null, deps, plan());
+    const claimed = afterGive(db, give(db, a, [], false), false, deps.now());
+    shutdownRows(db, afterGive(db, give(db, null, ['factory-iPhone-16'], true), false, deps.now()), io([]), deps.now());
+    take(db, inv, { type: 'run', id: 'b' }, ['factory-iPhone-16'], null, { ...deps, now: () => '2026-11-16T00:01:01Z' }, plan());
+    shutdownRows(db, claimed, io([], fails), '2026-11-16T00:01:02Z');
+    assert.deepEqual(bootRows(db).map((r) => [r.resource, r.booted_at, r.due]), [['factory-iPhone-16', '2026-11-16T00:01:01Z', 0]]);
+    assert.deepEqual(db.prepare('SELECT owner_id FROM leases').all().map((l) => l.owner_id), ['b']);
+  }
 });
 
 test('reap leaves rows of a platform it did not probe alone', () => {

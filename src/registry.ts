@@ -65,7 +65,7 @@ const BOOTED = `(
   port       INTEGER,
   booted_at  TEXT NOT NULL,
   idle_since TEXT,
-  due        INTEGER NOT NULL DEFAULT 0 -- 1: a shutdown failed, the next reap retries it; 2: RESTART_DUE in lifecycle.ts
+  due        INTEGER NOT NULL DEFAULT 0 -- 1: a shutdown began and has not succeeded, the next reap ends it; 2: RESTART_DUE in lifecycle.ts
 )`;
 
 const userVersion = (db: DatabaseSync) => (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
@@ -164,7 +164,7 @@ export const realDeps = (booted: Deps['booted'], listening: Deps['listening']): 
 // Deletes the leases whose owner is gone, and returns them. Call it inside the write transaction of the caller, so a
 // lease is never judged dead by one process and handed out by another in between.
 // A process owner is dead when its pid is gone or the pid now runs a process that started at another time; a pid whose
-// start time cannot be read counts as alive.
+// start time cannot be read, now or when the lease was written (stored empty), counts as alive.
 // A checkout owner dies with its path. Run and human leases never die by themselves.
 export function sweep(db: DatabaseSync, deps: Pick<Deps, 'pathExists' | 'processStart'> & Partial<Pick<Deps, 'now'>>): Lease[] {
   const starts = new Map<number, string | null>();
@@ -177,7 +177,8 @@ export function sweep(db: DatabaseSync, deps: Pick<Deps, 'pathExists' | 'process
     const o = parseProcessOwner(l.owner_id);
     if (!o) return true;
     try {
-      return startOf(o.pid) !== o.start;
+      const start = startOf(o.pid);
+      return start === null || (o.start !== '' && start !== o.start);
     } catch {
       // processStart throws only for a pid that exists but whose start time cannot be read (a sandbox that blocks ps).
       // A live lease is never deleted, so the owner counts as alive; only pid-reuse detection is lost there.

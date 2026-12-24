@@ -41,6 +41,15 @@ test('sweep keeps a process lease whose start time cannot be read and still drop
   assert.deepEqual(sweep(db, { pathExists: () => true, processStart: unreadable }).map((l) => l.resource), ['pixel-emu-2']);
 });
 
+// Source: review of the lease dibs holds while it shuts a device down; written where ps is blocked, it was dropped by a take outside.
+test('sweep keeps a process lease that was stored without a start time until its pid is gone', () => {
+  const { db } = setup();
+  insert(db, 'pixel-emu', { type: 'process', id: '10:' });
+  insert(db, 'pixel-emu-2', { type: 'process', id: '11:' });
+  const dead = sweep(db, { pathExists: () => true, processStart: (pid) => (pid === 10 ? START : null) });
+  assert.deepEqual(dead.map((l) => l.resource), ['pixel-emu-2']);
+});
+
 // Source: "Every take, list and doctor sweeps dead owners inside the write transaction."
 test('take, list and doctor each free the lease of a dead owner', () => {
   const dead = { processStart: () => null as string | null };

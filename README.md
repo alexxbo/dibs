@@ -158,7 +158,7 @@ A simulator is always handed over as it runs. A restart ends what runs, not what
 stay on the emulator's disk, as after every shutdown, because dibs never erases a device.
 
 While dibs shuts a device down, it holds the lease itself, with the note `dibs is shutting it down`. A simulator takes a
-few seconds. Until the shutdown ends, another take is busy (exit 2); `take --wait` gets the device after it.
+few seconds. Until the shutdown ends, a take or an adopt is busy (exit 2); `take --wait` gets the device after it.
 
 No daemon watches the clock: `take`, `give`, `doctor` and `reap` shut down idle devices first. An emulator is
 killed by its recorded serial only when `adb -s <serial> emu avd name` still answers with the AVD dibs started.
