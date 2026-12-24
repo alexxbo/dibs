@@ -92,7 +92,8 @@ export type RunHooks = {
 };
 
 // Waits for a slot within timeout (pools wait, leases do not), runs cmd in its own process group, kills that group when
-// cmd ends or dibs gets SIGTERM, frees the slot, returns cmd's exit code. Without a pool there is no slot to wait for.
+// cmd ends, dibs gets SIGTERM or the slot cannot be moved to cmd, frees the slot, returns cmd's exit code. Without a pool
+// there is no slot to wait for.
 export async function runInPool(
   db: DatabaseSync, inv: Inventory, pool: string | null, owner: Owner, cmd: string[], timeoutSec: number, hooks: RunHooks = {},
 ): Promise<number> {
@@ -124,6 +125,7 @@ export async function runInPool(
   // The first SIGTERM also starts the grace; a repeated one is passed on and does not extend it.
   let child: ChildProcess;
   let ending: Promise<void> | undefined;
+  let failed: unknown;
   const sigs = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
   const forward = (sig: NodeJS.Signals) => {
     if (sig === 'SIGTERM' && !ending) {
@@ -148,13 +150,18 @@ export async function runInPool(
         env: { ...process.env, ...extra, [DEPTH_ENV]: String(depth + 1), ...(pool !== null && { [HELD_ENV]: nested ? held.join(',') : [...held, pool].join(',') }) },
       });
       if (!nested && child.pid) {
-        tx(db, () => db.prepare('UPDATE pool_slots SET pid = ? WHERE pool = ? AND pid = ?').run(child.pid!, pool, holder));
-        holder = child.pid;
+        try {
+          tx(db, () => db.prepare('UPDATE pool_slots SET pid = ? WHERE pool = ? AND pid = ?').run(child.pid!, pool, holder));
+          holder = child.pid;
+        } catch (e) {
+          failed = e; // rejecting here would give the leases back while the command still uses them
+          forward('SIGTERM');
+        }
       }
       child.on('error', reject);
       child.on('exit', (code, signal) => {
         forward('SIGTERM'); // also after an early SIGTERM: what the command started since then has not had one
-        ending!.then(() => resolve(code ?? (signal ? 128 + constants.signals[signal] : 1)), reject);
+        ending!.then(() => (failed ? reject(failed) : resolve(code ?? (signal ? 128 + constants.signals[signal] : 1))), reject);
       });
     });
   } finally {

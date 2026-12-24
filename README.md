@@ -130,6 +130,9 @@ cleans up in time keeps its exit code; a command that SIGKILL ended gives 137. W
 the same 10 seconds. A nested `dibs run` waits half as long as the run around it, so it ends its own command first. SIGINT
 and SIGHUP are passed on with no time limit.
 
+If the registry stays locked for 15 seconds while `dibs run` records the command it just started in the pool, it ends the
+command in the same way, gives back its leases and exits 11, whatever the command's own code is.
+
 ### Booting, limits and idle shutdown
 
 `--boot` boots a device only when it is shut down, or when it is an emulator its last holder left running (below). A
