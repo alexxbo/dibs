@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- When the registry stays locked for 15 seconds just after `dibs run --pool` started its command, dibs ends the command's process group, then gives the leases back and exits 11. Before, it gave the leases and the slot back while the command ran on, and did not exit until the command ended.
+
 ## [0.2.1] - 2026-12-24
 
 Version 0.2.0 was tagged but never published, so its changes are listed here too.

@@ -3,11 +3,11 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { validateInventory } from '../src/inventory.ts';
 import { openRegistry } from '../src/registry.ts';
-import { disk, slots, tryAcquire } from '../src/pools.ts';
+import { DEPTH_ENV, HELD_ENV, disk, runInPool, slots, tryAcquire } from '../src/pools.ts';
 import { until } from './helpers.ts';
 
 const cli = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
@@ -104,6 +104,44 @@ test('slot stays busy while the command lives after dibs is SIGKILLed', async ()
     endHold(h);
   }
   await until('the slot is freed after the command ends', () => slots(db).length === 0);
+});
+
+// Source: a review of `dibs run` found that a registry locked for 15 s at the start of the command freed its port and slot
+// for the next holder while the command ran on.
+test('when the slot cannot move to the started command, that command ends before the leases go back', async () => {
+  const h = home();
+  const db = openRegistry(h);
+  const other = openRegistry(h);
+  db.exec('PRAGMA busy_timeout = 200'); // openRegistry waits 15 s
+  // pgrep finds the marker in the arguments as soon as spawn returns, before the script has run a line.
+  const marker = `dibs-locked-${process.pid}`;
+  const cmd = ['sh', '-c', 'trap "" TERM; sleep 300; :', marker];
+  const running = () => spawnSync('pgrep', ['-f', marker], { encoding: 'utf8' }).stdout.split('\n').filter(Boolean).map(Number);
+  const inv = validateInventory({ pools: { test: 1 } });
+  let atGiveBack: number[] | undefined;
+  const env = { [HELD_ENV]: process.env[HELD_ENV], [DEPTH_ENV]: process.env[DEPTH_ENV] };
+  Object.assign(process.env, { [HELD_ENV]: '', [DEPTH_ENV]: '3' }); // three runs deep, the grace is 1.25 s
+  try {
+    const run = runInPool(db, inv, 'test', { type: 'run', id: 'a' }, cmd, 0, {
+      setup: async () => {
+        other.exec('BEGIN IMMEDIATE');
+        return {};
+      },
+      teardown: async () => {
+        atGiveBack = running();
+        other.exec('COMMIT');
+      },
+    });
+    await assert.rejects(run, { code: 'registry-locked' });
+    assert.deepEqual(atGiveBack, []);
+    assert.deepEqual(slots(db), []);
+  } finally {
+    for (const [name, value] of Object.entries(env)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    for (const pid of running()) process.kill(-pid, 'SIGKILL'); // a failing test leaves no process behind
+  }
 });
 
 test('command killed by a signal exits 128 + signo', async () => {
