@@ -186,7 +186,7 @@ state Unusable (`stale-runtime-volume`, with their size), except an entry that s
 | 10 | `doctor` has findings |
 | 11 | The registry stayed locked for 15 s |
 | 12 | `adopt` of a device that is not booted |
-| 13 | `take --boot`: the device did not boot; nothing it started or leased is left |
+| 13 | `take --boot`: the device did not boot; nothing it started or leased is left, except a device another owner has leased since |
 | 14 | `take --boot`: the boot would pass `limits.max_booted` or the memory budget |
 
 `dibs run` otherwise exits with the command's code, or 128 plus the signal number when a signal ended it.

@@ -492,22 +492,26 @@ test('a take --boot whose owner is gone and that fails before the next holder ha
 });
 
 // Source: review of the same failure; the first call could claim the restart, and when its boot then failed the next holder got no emulator.
-test('a take --boot whose owner is gone and that waits to restart an emulator gives up once the next holder has leased it, and that holder restarts it', async () => {
-  const m = machine();
+// Once it gave up instead, nobody started the tablet, whose boot it had recorded and the next holder waited for.
+test('a take --boot whose owner is gone leaves a restart to the next holder of the emulator, and still starts the other emulator that holder waits for', async () => {
+  const m = machine('limits: {boot_timeout_sec: 60}\n');
   await leftRunning(m);
   m.tools.set('listening.txt', '5554\n');
   const before = portWaiters(m);
-  const a = m.dibs(['take', 'Pixel_10', '--boot', '--checkout', join(m.home, 'gone worktree')]);
-  let gaveUp = false;
-  void a.then(() => (gaveUp = true));
+  const devices = ['Pixel_10', 'Medium_Tablet', SE];
+  const a = m.dibs(['take', ...devices, '--boot', '--checkout', join(m.home, 'gone worktree')]);
   await until('the first call waits for the port', () => portWaiters(m) === before + 1);
-  const b = m.dibs(['take', 'Pixel_10', '--boot', '--run', 'b']);
-  await until('the first call gives up while the old emulator still holds its port', () => gaveUp);
+  const b = m.dibs(['take', ...devices, '--boot', '--run', 'b']);
   expectExit(await a, 13);
+  assert.match(errorJson(await a).message, /another owner has leased it/); // not a time-out on the port it still waits for
+  assert.deepEqual(m.tools.emus(), { 'emulator-5556': 'Medium_Tablet' });
+  assert.deepEqual(calls(m, /simctl boot /), []); // the next holder boots the simulator itself
   m.tools.set('listening.txt');
   expectExit(await b, 0);
-  assert.equal(emulatorSteps(m).filter((s) => s === 'start').length, 2);
-  assert.deepEqual(json(await m.dibs(['list'])).leases.map((l: { owner_id: string }) => l.owner_id), ['b']);
+  assert.deepEqual(m.tools.emus(), { 'emulator-5554': 'Pixel_10', 'emulator-5556': 'Medium_Tablet' });
+  assert.equal(calls(m, /^emulator -avd Medium_Tablet/).length, 1);
+  assert.deepEqual(m.tools.booted(), [SE]);
+  assert.deepEqual(new Set(json(await m.dibs(['list'])).leases.map((l: { owner_id: string }) => l.owner_id)), new Set(['b']));
 });
 
 // Source: review of the restart; a retry while the first call still ran restarted the emulator a second time and lost its lease.
