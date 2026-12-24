@@ -142,7 +142,8 @@ command in the same way, gives back its leases and exits 11, whatever the comman
 SIGTERM, SIGINT (Ctrl-C) or SIGHUP while `take --boot` or `run --boot` waits for a device or boots it stops the call. dibs
 shuts down what the call started, gives back what it leased and exits 143, 130 or 129; `run` does not start its command. A
 device that another owner has leased since, or that a later call of the same owner took again after a give, stays with that
-holder. This takes a few seconds, so a caller that also sends SIGKILL should wait 10 seconds first.
+holder. A device or port that another call of the same owner uses stays too (see "Overlapping calls" below). This takes a few
+seconds, so a caller that also sends SIGKILL should wait 10 seconds first.
 
 ### Booting, limits and idle shutdown
 
@@ -152,9 +153,13 @@ records each device it boots in the registry before the boot starts, with the em
 (`dibs env` prints it as `DIBS_SERIAL_<ID>`). If a boot fails, dibs shuts down what that call started, gives back what
 it leased and exits 13. A device that was already running stays on, and its idle time starts again. dibs leaves alone a
 device that another owner has leased since, or that a later call of the same owner took again after a give. The devices
-the call had not started yet are free for the next take. If another call of the same owner has asked for one of them in
-the meantime, that call starts it and the lease stays. A call whose lease is gone starts nothing more and exits 13; what
+the call had not started yet are free for the next take. A call whose lease is gone starts nothing more and exits 13; what
 it had booted by then runs until the next take or `limits.idle_minutes`.
+
+Overlapping calls of one owner share a lease: the second call gets the one that the first call took. If the first call then
+fails or gets a signal, it leaves the leases and devices that the second call got or still waits for. With `--boot`, the
+second call also starts what the first had not started yet. If all of them fail, the last one shuts down what they started
+and gives back what they leased. A `dibs run` that shares such a lease uses it until its command ends.
 
 `--headless` starts an emulator with `-no-window -gpu swiftshader_indirect`; it is also the default outside a graphical
 session (over ssh, from a daemon). A simulator has no window of its own, so `--headless` changes nothing for iOS: dibs
@@ -169,7 +174,8 @@ A simulator is always handed over as it runs. A restart ends what runs, not what
 stay on the emulator's disk, as after every shutdown, because dibs never erases a device.
 
 While dibs shuts a device down, it holds the lease itself, with the note `dibs is shutting it down`. A simulator takes a
-few seconds. Until the shutdown ends, a take or an adopt is busy (exit 2); `take --wait` gets the device after it.
+few seconds. Until the shutdown ends, a take or an adopt is busy (exit 2); `take --wait` gets the device after it. After a
+failed boot the lease stays with its owner until the device is down, and a take is busy for that owner too.
 
 No daemon watches the clock: `take`, `give`, `doctor` and `reap` shut down idle devices first. An emulator is
 killed by its recorded serial only when `adb -s <serial> emu avd name` still answers with the AVD dibs started.
@@ -198,7 +204,7 @@ state Unusable (`stale-runtime-volume`, with their size), except an entry that s
 | ---- | ------- |
 | 0 | Done |
 | 1 | Usage error or other failure |
-| 2 | Busy: another owner holds a resource |
+| 2 | Busy: another owner holds a resource, or dibs is still shutting the device down |
 | 3 | Not a known device, or a class that matches no device |
 | 4 | Not the owner of a lease |
 | 5 | Pool timeout |
@@ -209,7 +215,7 @@ state Unusable (`stale-runtime-volume`, with their size), except an entry that s
 | 10 | `doctor` has findings |
 | 11 | The registry stayed locked for 15 s |
 | 12 | `adopt` of a device that is not booted |
-| 13 | `take --boot`: the device did not boot; nothing it started or leased is left, except a device whose lease it had lost by then, or one another call of the same owner boots |
+| 13 | `take --boot`: the device did not boot; nothing it started or leased is left, except a device whose lease it had lost by then, or what another call of the same owner uses |
 | 14 | `take --boot`: the boot would pass `limits.max_booted` or the memory budget |
 | 129, 130, 143 | SIGHUP, SIGINT or SIGTERM ended `take --boot` or `run --boot` before the device was ready; what is left is as for 13 |
 

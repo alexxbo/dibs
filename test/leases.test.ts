@@ -3,10 +3,11 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseListening } from '../src/devices.ts';
-import { MachineError, devices, give, list, openRegistry, take, type Owner } from '../src/registry.ts';
+import { MachineError, devices, endCall, give, list, openRegistry, take, tx, type BootPlan, type Deps, type Owner } from '../src/registry.ts';
 import { alive, cli, cliHome, code, errorJson, inv, json, scratch, setup } from './helpers.ts';
 
 const run1: Owner = { type: 'run', id: '101' };
@@ -106,6 +107,28 @@ test('port+4000 leases the base and the port 4000 above it together', () => {
   const got = take(db, wide, run1, ['port', 'port+4000'], null, deps);
   assert.deepEqual(got.map((l) => [l.resource, l.base_port]), [['port:19000', null], ['port:23000', 19000]]);
   assert.deepEqual(take(db, wide, run1, ['port', 'port+4000'], null, deps).map((l) => l.resource), ['port:19000', 'port:23000'], 'idempotent');
+});
+
+// `port port port+1` answers with 19001 twice: it is the second port and the derived one.
+const bootWithPorts = (db: DatabaseSync, deps: Deps, call: string) => {
+  const plan: BootPlan = { limits: inv.limits, boot: true, call, targets: [], rows: [], created: [] };
+  return take(db, inv, run1, ['port', 'port', 'port+1'], null, deps, plan);
+};
+
+// Source: README, overlapping calls of one owner share a lease, and an owner that holds ports gets them again.
+test('a second take --boot gets the same ports while the first still boots, also with one port in the answer twice', () => {
+  const { db, deps } = setup();
+  for (const call of ['1:', '2:']) {
+    assert.deepEqual(bootWithPorts(db, deps, call).map((l) => l.resource), ['port:19000', 'port:19001', 'port:19001'], `call ${call}`);
+  }
+});
+
+// Source: README, a failed take --boot gives back what it leased.
+test('a take --boot that fails gives back every port, also with one port in the answer twice', () => {
+  const { db, deps } = setup();
+  const leases = bootWithPorts(db, deps, '1:');
+  tx(db, () => endCall(db, leases, '1:', deps));
+  assert.deepEqual(list(db, alive), []);
 });
 
 test('port+4000 skips a base whose derived port is leased or listening, and needs a port beside it', () => {

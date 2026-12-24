@@ -8,7 +8,7 @@ export class Interrupted extends Error {
   exit: number;
   detail: { signal: NodeJS.Signals };
   constructor(signal: (typeof SIGNALS)[number]) {
-    super(`${signal} came before the boot was done: what this call leased is given back`);
+    super(`${signal} came before the boot was done: what this call leased is given back, unless another call of its owner uses it`);
     this.exit = 128 + constants.signals[signal];
     this.detail = { signal };
   }

@@ -1,10 +1,11 @@
 // Intent: a cap on booted simulators and emulators and a memory budget from hw.memsize with a per-device
 // cost the user can set; devices dibs booted are accounted for in the registry, shut down only when idle and unheld.
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { bootDevice, freeConsolePort, type BootIo, type BootTarget } from '../src/boot.ts';
+import { bootDevice, endStarting, freeConsolePort, type BootIo, type BootTarget, type EmulatorProcess } from '../src/boot.ts';
 import { doctor } from '../src/doctor.ts';
 import { DEFAULT_LIMITS, validateInventory } from '../src/inventory.ts';
 import { afterGive, bootRows, checkCapacity, claimBoot, endLeftRunning, memoryBudgetGb, reap, shutdownRows } from '../src/lifecycle.ts';
@@ -471,15 +472,21 @@ test('resuming a boot starts no emulator and waits for sys.boot_completed on the
   assert.ok(log.includes('adb -s emulator-5554 shell getprop sys.boot_completed'));
 });
 
-test('a boot that times out ends the emulator process dibs started, which adb may not list yet', async () => {
-  let killed = 0;
+// Source: another call may still wait for the emulator, so only the caller of bootDevice can tell whether it has to end.
+test('a boot that times out leaves the emulator process to the caller, who ends it although adb does not list it', async () => {
+  const p = spawn('sleep', ['60'], { detached: true, stdio: 'ignore' });
+  const ended = new Promise((res) => p.on('exit', (_, signal) => res(signal)));
   let t = 0;
-  const fake: BootIo = { ...io([]), now: () => (t += 20_000), startEmulator: () => ({ exited: () => false, kill: () => killed++ }), tool: () => { throw new MachineError('probe-failed', 'adb: device not found', { tool: 'adb', kind: 'failed' }); } };
+  let proc: EmulatorProcess | undefined;
+  const fake: BootIo = { ...io([]), now: () => (t += 20_000), startEmulator: () => ({ pid: p.pid, exited: () => false, kill: () => p.kill() }), tool: () => { throw new MachineError('probe-failed', 'adb: device not found', { tool: 'adb', kind: 'failed' }); } };
+  const emulator: BootTarget = { resource: 'pixel-emu', platform: 'android', key: 'factory_pixel', serial: 'emulator-5554', port: 5554 };
   await assert.rejects(
-    bootDevice({ resource: 'pixel-emu', platform: 'android', key: 'factory_pixel', serial: 'emulator-5554', port: 5554 }, fake, { headless: true, timeoutSec: 30, logPath: '/dev/null' }),
+    bootDevice(emulator, fake, { headless: true, timeoutSec: 30, logPath: '/dev/null', started: (e) => (proc = e) }),
     (e: MachineError) => e.code === 'boot-failed',
   );
-  assert.equal(killed, 1);
+  assert.equal(p.killed, false);
+  await endStarting(emulator, proc!, fake);
+  assert.equal(await ended, 'SIGTERM');
 });
 
 test('reap starts the idle time of a device whose owner died, for a caller that never takes', () => {
