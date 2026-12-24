@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { statfsSync } from 'node:fs';
 import { constants } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -120,10 +120,29 @@ export async function runInPool(
     if (!tornDown) await hooks.teardown?.();
     tornDown = true;
   };
+  // detached makes the child its own group leader, so the terminal's signals no longer reach it: pass them on to the group.
+  // The first SIGTERM also starts the grace; a repeated one is passed on and does not extend it.
+  let child: ChildProcess;
+  let ending: Promise<void> | undefined;
+  const sigs = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
+  const forward = (sig: NodeJS.Signals) => {
+    if (sig === 'SIGTERM' && !ending) {
+      ending = killGroup(child.pid!, GRACE_MS / 2 ** depth);
+      return;
+    }
+    try {
+      process.kill(-child.pid!, sig);
+    } catch {
+      // the group is already gone
+    }
+  };
   try {
     const extra = (await hooks.setup?.()) ?? {};
     return await new Promise<number>((resolve, reject) => {
-      const child = spawn(cmd[0]!, cmd.slice(1), {
+      // Hooked from before the command starts until its group is gone: a signal that found no handler would end dibs and
+      // leave the command running. The registry write below can wait for its lock, and a signal is handled after it.
+      for (const s of sigs) process.on(s, forward);
+      child = spawn(cmd[0]!, cmd.slice(1), {
         stdio: 'inherit',
         detached: true,
         env: { ...process.env, ...extra, [DEPTH_ENV]: String(depth + 1), ...(pool !== null && { [HELD_ENV]: nested ? held.join(',') : [...held, pool].join(',') }) },
@@ -132,31 +151,14 @@ export async function runInPool(
         tx(db, () => db.prepare('UPDATE pool_slots SET pid = ? WHERE pool = ? AND pid = ?').run(child.pid!, pool, holder));
         holder = child.pid;
       }
-      let ending: Promise<void> | undefined;
-      const end = () => (ending ??= killGroup(child.pid!, GRACE_MS / 2 ** depth));
-      // detached makes the child its own group leader, so the terminal's signals no longer reach it: pass them on to the group.
-      // The first SIGTERM also starts the grace; a repeated one is passed on and does not extend it.
-      const sigs = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
-      const forward = (sig: NodeJS.Signals) => {
-        if (sig === 'SIGTERM' && !ending) return void end();
-        try {
-          process.kill(-child.pid!, sig);
-        } catch {
-          // the group is already gone
-        }
-      };
-      const unhook = () => sigs.forEach((s) => process.off(s, forward));
-      for (const s of sigs) process.on(s, forward);
-      child.on('error', (e) => {
-        unhook();
-        reject(e);
-      });
-      // The signals stay hooked until the group is gone: a second SIGTERM would otherwise end dibs with children running and leases held.
+      child.on('error', reject);
       child.on('exit', (code, signal) => {
-        end().finally(unhook).then(() => resolve(code ?? (signal ? 128 + constants.signals[signal] : 1)), reject);
+        forward('SIGTERM'); // also after an early SIGTERM: what the command started since then has not had one
+        ending!.then(() => resolve(code ?? (signal ? 128 + constants.signals[signal] : 1)), reject);
       });
     });
   } finally {
+    for (const s of sigs) process.off(s, forward);
     try {
       await teardown();
     } finally {
