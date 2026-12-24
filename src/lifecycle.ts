@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import type { Limits } from './inventory.ts';
 import { ENDING_MS, type Platform } from './devices.ts';
 import { MachineError } from './errors.ts';
-import { sweep, tx, type Deps, type Lease } from './registry.ts';
+import { heldByOther, sweep, tx, type Deps, type Lease, type Owner } from './registry.ts';
 import { emulatorGone, shutdownDevice, type BootIo, type BootTarget, type ShutdownResult } from './boot.ts';
 
 // A device dibs booted. The row is written before the boot starts, so a crash in between leaves a trace that `reap` and
@@ -82,11 +82,12 @@ export function shutdownRows(db: DatabaseSync, rows: BootRow[], io: BootIo, now:
 // Ends an emulator its last holder left running and claims the boot that follows on the same console port: the claimed row is
 // returned. Two calls of one holder can both be here (a retry while the first call still runs), so only one claims it; the
 // other gets null and waits for that boot.
-export async function endLeftRunning(db: DatabaseSync, t: BootTarget, io: BootIo, now: () => string, timeoutSec = 60): Promise<BootRow | null> {
+export async function endLeftRunning(db: DatabaseSync, t: BootTarget, o: Owner, io: BootIo, now: () => string, timeoutSec = 60): Promise<BootRow | null> {
   const failed = (why: string) => new MachineError('boot-failed', `the last holder left ${t.resource} running and it could not be ended: ${why}`, { resource: t.resource });
   const unclaimed = (): BootRow | null => {
     const r = bootRows(db).find((x) => x.key === t.key);
     if (!r || r.due === 1) throw failed('another call gave up on it');
+    if (heldByOther(db, t.resource, o)) throw failed('another owner has leased it since');
     return r.due === RESTART_DUE ? r : null;
   };
   // Under the lock, so no call claims the boot between the check and the kill: the new emulator has the same serial. The

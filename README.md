@@ -135,8 +135,8 @@ and SIGHUP are passed on with no time limit.
 `--boot` boots a device only when it is shut down, or when it is an emulator its last holder left running (below). A
 device someone else booted is still refused with exit 6, and a device you hold that already runs is left alone. dibs
 records each device it boots in the registry before the boot starts, with the emulator's console port and serial
-(`dibs env` prints it as `DIBS_SERIAL_<ID>`). If a boot fails, dibs shuts down what that call started, gives back what
-it leased and exits 13. `--headless` starts an emulator with `-no-window -gpu swiftshader_indirect`; it is also the
+(`dibs env` prints it as `DIBS_SERIAL_<ID>`). If a boot fails, dibs shuts down what that call started, unless
+another owner has leased it since, gives back what it leased and exits 13. `--headless` starts an emulator with `-no-window -gpu swiftshader_indirect`; it is also the
 default outside a graphical session (over ssh, from a daemon). A simulator has no window of its own, so `--headless`
 changes nothing for iOS: dibs never opens Simulator.app.
 
@@ -186,7 +186,7 @@ state Unusable (`stale-runtime-volume`, with their size), except an entry that s
 | 10 | `doctor` has findings |
 | 11 | The registry stayed locked for 15 s |
 | 12 | `adopt` of a device that is not booted |
-| 13 | `take --boot`: the device did not boot; nothing it started or leased is left |
+| 13 | `take --boot`: the device did not boot; nothing it started or leased is left, except a device another owner has leased since |
 | 14 | `take --boot`: the boot would pass `limits.max_booted` or the memory budget |
 
 `dibs run` otherwise exits with the command's code, or 128 plus the signal number when a signal ended it.
