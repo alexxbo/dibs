@@ -201,8 +201,8 @@ if (args[0] === '-list-avds') { process.stdout.write(fs.readFileSync(data + '/av
 const avd = args[args.indexOf('-avd') + 1];
 const port = args[args.indexOf('-port') + 1];
 if (has('fail-emulator.txt')) process.exit(1);
+fs.writeFileSync(state + '/pid-emulator-' + port + '.txt', String(process.pid)); // before the listing: a test that sees it listed reads its pid
 saveEmus({ ...emus(), ['emulator-' + port]: avd });
-fs.writeFileSync(state + '/pid-emulator-' + port + '.txt', String(process.pid));
 fs.rmSync(state + '/ending-emulator-' + port + '.txt', { force: true });
 setInterval(() => { try { process.kill(${process.pid}, 0); } catch { process.exit(); } }, 200);
 `);
