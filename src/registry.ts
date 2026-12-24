@@ -316,7 +316,9 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
     }
     // A device dibs booted that is held again is no longer idle.
     for (const d of sims) {
-      const due = plan?.targets.some((t) => t.restart && t.key === simKey(d)) ? RESTART_DUE : 0;
+      // A holder's own mark stays when it takes the device again without --boot: another call of it may be restarting it now.
+      const own = mine.includes(d.id) && rows.some((r) => r.key === simKey(d) && r.due === RESTART_DUE);
+      const due = own || plan?.targets.some((t) => t.restart && t.key === simKey(d)) ? RESTART_DUE : 0;
       db.prepare('UPDATE booted SET idle_since = NULL, due = ?, resource = ? WHERE key = ?').run(due, d.id, simKey(d)!);
     }
 

@@ -5,7 +5,7 @@ import type { Limits } from './inventory.ts';
 import type { Platform } from './devices.ts';
 import { MachineError } from './errors.ts';
 import { sweep, tx, type Deps, type Lease } from './registry.ts';
-import { emulatorEnded, shutdownDevice, type BootIo, type BootTarget, type ShutdownResult } from './boot.ts';
+import { emulatorGone, shutdownDevice, type BootIo, type BootTarget, type ShutdownResult } from './boot.ts';
 
 // A device dibs booted. The row is written before the boot starts, so a crash in between leaves a trace that `reap` and
 // `doctor` read instead of a simulator nobody can account for. `idle_since` is null while someone holds the lease.
@@ -79,14 +79,35 @@ export function shutdownRows(db: DatabaseSync, rows: BootRow[], io: BootIo, now:
   });
 }
 
-// Ends an emulator its last holder left running, and returns the row of the boot that follows on the same console port.
-export async function endLeftRunning(db: DatabaseSync, r: BootRow, io: BootIo, now: () => string): Promise<BootRow> {
-  const res = shutdownRows(db, [r], io, now())[0]!;
-  if (!res.ok) throw new MachineError('boot-failed', `the last holder left ${r.resource} running and it could not be ended: ${res.error}`, { resource: r.resource });
-  await emulatorEnded(rowOf(r), io);
-  const next = { ...r, booted_at: now(), idle_since: null, due: 0 };
-  putRow(db, next);
-  return next;
+// Ends an emulator its last holder left running and claims the boot that follows on the same console port: the claimed row is
+// returned. Two calls of one holder can both be here (a retry while the first call still runs), so only one claims it; the
+// other gets null and waits for that boot.
+export async function endLeftRunning(db: DatabaseSync, t: BootTarget, io: BootIo, now: () => string, timeoutSec = 60): Promise<BootRow | null> {
+  const failed = (why: string) => new MachineError('boot-failed', `the last holder left ${t.resource} running and it could not be ended: ${why}`, { resource: t.resource });
+  const unclaimed = (): BootRow | null => {
+    const r = bootRows(db).find((x) => x.key === t.key);
+    if (!r || r.due === 1) throw failed('another call gave up on it');
+    return r.due === RESTART_DUE ? r : null;
+  };
+  // Under the lock, so no call claims the boot between the check and the kill: the new emulator has the same serial. The
+  // two seconds for the kill keep the three adb calls within the time the probes of a take may hold the lock.
+  const res = tx(db, () => (unclaimed() ? shutdownDevice(t, io, 2) : null));
+  if (!res) return null;
+  if (!res.ok) throw failed(res.error!);
+  const deadline = io.now() + timeoutSec * 1000;
+  for (;;) {
+    const gone = emulatorGone(t, io);
+    const claim = tx(db, () => {
+      const left = unclaimed();
+      if (!left || !gone) return left;
+      const next = { ...left, booted_at: now(), idle_since: null, due: 0 };
+      putRow(db, next);
+      return next;
+    });
+    if (!claim || claim.due === 0) return claim;
+    if (io.now() >= deadline) throw failed(`${t.serial} did not end within ${timeoutSec}s`);
+    await io.sleep(500);
+  }
 }
 
 // Shuts down what dibs booted and nobody has held for idle_minutes; drops rows of devices that no longer run.

@@ -112,14 +112,15 @@ export async function bootDevice(t: BootTarget, io: BootIo, o: { headless: boole
 }
 
 // `adb emu kill` answers before the emulator has ended, and until then neither its AVD nor its console port can be started again.
-export async function emulatorEnded(t: BootTarget, io: BootIo, timeoutSec = 60): Promise<void> {
-  const deadline = io.now() + timeoutSec * 1000;
-  for (;;) {
-    const listed = io.tool('adb', 'adb', ['devices'], [0], 5000).split('\n').some((l) => l.split('\t')[0] === t.serial);
+// A probe that cannot answer is "not known to be gone".
+export function emulatorGone(t: BootTarget, io: BootIo): boolean {
+  try {
+    if (io.tool('adb', 'adb', ['devices'], [0], 5000).split('\n').some((l) => l.split('\t')[0] === t.serial)) return false;
     const ports = parseListening(io.tool('lsof', 'lsof', LISTENING_ARGS, [0, 1], 10_000));
-    if (!listed && !ports.has(t.port!) && !ports.has(t.port! + 1)) return;
-    if (io.now() >= deadline) throw failed(`${t.serial} of ${t.resource} did not end within ${timeoutSec}s`, { resource: t.resource, serial: t.serial });
-    await io.sleep(500);
+    return !ports.has(t.port!) && !ports.has(t.port! + 1);
+  } catch (e) {
+    if (!(e instanceof MachineError)) throw e;
+    return false;
   }
 }
 

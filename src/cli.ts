@@ -12,7 +12,7 @@ import { bootedSims, listeningPorts } from './devices.ts';
 import { EXIT, MachineError } from './errors.ts';
 import { adopt, devices, give, giveOwn, list, openRegistry, prune, realDeps, take, takeWaiting, tx, type BootPlan } from './registry.ts';
 import { bootDevice, realBootIo, type BootIo } from './boot.ts';
-import { afterGive, bootRows, emulatorLog, endLeftRunning, reap, shutdownRows, type BootRow } from './lifecycle.ts';
+import { RESTART_DUE, afterGive, bootRows, emulatorLog, endLeftRunning, reap, shutdownRows, type BootRow } from './lifecycle.ts';
 import { simulatorHygiene } from './hygiene.ts';
 import { run as runTool } from './devices.ts';
 import { resolveOwner } from './owner.ts';
@@ -142,12 +142,16 @@ async function main(argv: string[]): Promise<number> {
   const bootPlanned = async (plan: BootPlan, o: ReturnType<typeof owner>) => {
     const rows = new Map(bootRows(db).map((r) => [r.key, r]));
     const started: BootRow[] = [];
+    const yielded: string[] = []; // restarts another call of this holder claimed
     try {
       for (const t of plan.targets) {
-        const row = rows.get(t.key)!;
-        if (!t.resume) started.push(row);
-        if (t.restart) started.push(await endLeftRunning(db, row, io(), deps.now));
-        await bootDevice(t, io(), { headless: values.headless, timeoutSec: plan.limits.boot_timeout_sec, logPath: emulatorLog(home, t.key) });
+        const row = rows.get(t.key);
+        // The emulator a restart ends is this call's to clean up only if it leased it: a retry leaves the mark for the next one.
+        if (row && !t.resume && (!t.restart || (row.due === RESTART_DUE && plan.created.includes(t.resource)))) started.push(row);
+        const claimed = t.restart ? await endLeftRunning(db, t, io(), deps.now) : null;
+        if (claimed) started.push(claimed);
+        else if (t.restart) yielded.push(t.resource);
+        await bootDevice(t.restart && !claimed ? { ...t, resume: true } : t, io(), { headless: values.headless, timeoutSec: plan.limits.boot_timeout_sec, logPath: emulatorLog(home, t.key) });
       }
     } catch (e) {
       // A shutdown that fails keeps its row (due), so reap ends the device later; a boot of an earlier call is not ours to end,
@@ -158,7 +162,9 @@ async function main(argv: string[]): Promise<number> {
         return mine;
       });
       if (failed.length) shutdownRows(db, failed, io(), deps.now());
-      giveOwn(db, o, plan.created);
+      // The call that claimed a restart may still be booting it: the lease stays with that boot.
+      const theirs = bootRows(db).map((r) => r.resource).filter((r) => yielded.includes(r));
+      giveOwn(db, o, plan.created.filter((r) => !theirs.includes(r)));
       throw e;
     }
   };

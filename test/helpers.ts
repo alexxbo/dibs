@@ -190,7 +190,9 @@ saveEmus({ ...emus(), ['emulator-' + port]: avd });
 fs.writeFileSync(state + '/pid-emulator-' + port + '.txt', String(process.pid));
 setInterval(() => {}, 1000);
 `);
+  // One line per caller, so a test can tell how many dibs processes wait for a port.
   node('lsof', `
+fs.appendFileSync(state + '/lsof-callers.txt', process.ppid + '\\n');
 const ports = read('listening.txt').split('\\n').filter(Boolean);
 if (ports.length === 0) process.exit(1);
 for (const p of ports) console.log('n*:' + p);
