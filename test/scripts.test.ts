@@ -103,7 +103,9 @@ esac
     { mode: 0o755 },
   );
   const workflow = parse(readFileSync(join(root, '.github/workflows/rerun.yml'), 'utf8'));
-  const r = spawnSync('bash', ['-e', '-c', workflow.jobs.rerun.steps[0].run], {
+  // Node gives bash a socket as stdin; bash then takes itself for a remote shell and reads ~/.bashrc, which on GitHub's
+  // macOS image puts the real gh ahead of the stand-in. --norc stops that.
+  const r = spawnSync('bash', ['--norc', '-e', '-c', workflow.jobs.rerun.steps[0].run], {
     encoding: 'utf8',
     env: { PATH: `${dir}:${process.env.PATH}`, LOG: log, JOBS: join(dir, 'jobs.json'), GH_REPO: 'o/r', RUN: '7', ATTEMPT: '1' },
   });
