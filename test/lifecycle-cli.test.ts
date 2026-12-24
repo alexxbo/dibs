@@ -444,6 +444,76 @@ const leftRunning = async (m: ReturnType<typeof machine>) => {
   expectExit(await m.dibs(['give', '--run', 'a', '--keep-booted']), 0);
 };
 
+// Source: give answers while adb still lists the emulator, and the next take of a script must boot it all the same.
+test('a take --boot straight after the give that ended the emulator waits for it to be gone and boots it again', async () => {
+  const m = machine();
+  m.tools.set('slow-end.txt', '1500');
+  expectExit(await m.dibs(['take', 'Pixel_10', '--boot', '--run', 'a']), 0);
+  expectExit(await m.dibs(['give', '--run', 'a']), 0);
+  const b = await m.dibs(['take', 'Pixel_10', '--boot', '--run', 'b']);
+  expectExit(b, 0);
+  assert.deepEqual(json(b).booted, [{ resource: 'Pixel_10', platform: 'android', serial: 'emulator-5554' }]);
+  assert.deepEqual(emulatorSteps(m), ['start', 'kill', 'start']);
+});
+
+// Source: takes during the give of a real emulator and of a real simulator exited 6, as if someone else used the device.
+for (const [what, id, end] of [
+  ['give of an emulator', 'Pixel_10', ['give', '--run', 'a']],
+  ['give of a simulator', SE, ['give', '--run', 'a']],
+  ['reap of an idle simulator', SE, ['reap']],
+] as const) {
+  test(`a device stays busy until the ${what} has shut it down, and a waiting take --boot boots it then`, async (t) => {
+    const m = machine('limits: {idle_minutes: 30}\n');
+    expectExit(await m.dibs(['take', id, '--boot', '--run', 'a']), 0);
+    if (end[0] === 'reap') {
+      expectExit(await m.dibs(['give', '--run', 'a', '--keep-booted']), 0);
+      ageIdle(m.home, 31);
+    }
+    m.tools.set('hold-shutdown.txt');
+    const release = () => rmSync(join(m.tools.state, 'hold-shutdown.txt'), { force: true });
+    t.after(release);
+    const ending = m.dibs([...end]);
+    await until('the shutdown began', () => calls(m, /simctl shutdown|emu kill/).length === 1);
+    const waiting = m.dibs(['take', id, '--boot', '--wait', '30', '--run', 'b']);
+    const plain = await m.dibs(['take', id, '--boot', '--run', 'c']);
+    expectExit(plain, 2);
+    assert.equal(errorJson(plain).detail[0].note, 'dibs is shutting it down');
+    release();
+    expectExit(await ending, 0);
+    const b = await waiting;
+    expectExit(b, 0);
+    assert.deepEqual(json(b).booted.map((d: { resource: string }) => d.resource), [id]);
+    assert.equal(calls(m, /simctl boot |^emulator -avd/).length, 2);
+    assert.deepEqual(json(await m.dibs(['list'])).leases.map((l: { resource: string; owner_id: string }) => [l.resource, l.owner_id]), [[id, 'b']]);
+  });
+}
+
+// Source: review of the lease dibs holds while it shuts a device down. Without a reap before each attempt these two callers wait for a
+// boot nobody started, or for a lease nobody gives.
+for (const [what, next] of [
+  ['dibs run --take --boot', ['run', '--take', 'Pixel_10', '--boot', '--run', 'b', '--', 'true']],
+  ['take --wait --boot that already waits', ['take', 'Pixel_10', '--boot', '--wait', '30', '--run', 'b']],
+] as const) {
+  test(`after a give that was killed once the emulator was ending, a ${what} boots it again`, async (t) => {
+    const m = machine('limits: {boot_timeout_sec: 10}\n');
+    expectExit(await m.dibs(['take', 'Pixel_10', '--boot', '--run', 'a']), 0);
+    m.tools.set('hold-shutdown.txt');
+    const release = () => rmSync(join(m.tools.state, 'hold-shutdown.txt'), { force: true });
+    t.after(release);
+    const give = m.dibs(['give', '--run', 'a']);
+    await until('the kill was sent', () => emulatorSteps(m).includes('kill'));
+    const waiting = next[0] === 'take' ? m.dibs([...next]) : null;
+    const busy = await m.dibs(['take', 'Pixel_10', '--run', 'c']);
+    expectExit(busy, 2);
+    process.kill(Number(errorJson(busy).detail[0].owner_id.split(':')[0]), 'SIGKILL');
+    await give;
+    release();
+    await until('the old emulator has ended', () => Object.keys(m.tools.emus()).length === 0);
+    expectExit(await (waiting ?? m.dibs([...next])), 0);
+    assert.equal(emulatorSteps(m).filter((x) => x === 'start').length, 2);
+  });
+}
+
 // Source: a caller of `take --boot` got an emulator another run had booted minutes before, listed as booted, with that run's app still open.
 test('an emulator its last holder left running is ended and booted again for the next take --boot, and the new holder\'s own retry leaves it alone', async () => {
   const m = machine();

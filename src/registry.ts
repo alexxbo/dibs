@@ -65,7 +65,7 @@ const BOOTED = `(
   port       INTEGER,
   booted_at  TEXT NOT NULL,
   idle_since TEXT,
-  due        INTEGER NOT NULL DEFAULT 0 -- 1: a shutdown failed, the next reap retries it; 2: RESTART_DUE in lifecycle.ts
+  due        INTEGER NOT NULL DEFAULT 0 -- 1: a shutdown began and has not succeeded, the next reap ends it; 2: RESTART_DUE in lifecycle.ts
 )`;
 
 const userVersion = (db: DatabaseSync) => (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
@@ -164,20 +164,22 @@ export const realDeps = (booted: Deps['booted'], listening: Deps['listening']): 
 // Deletes the leases whose owner is gone, and returns them. Call it inside the write transaction of the caller, so a
 // lease is never judged dead by one process and handed out by another in between.
 // A process owner is dead when its pid is gone or the pid now runs a process that started at another time; a pid whose
-// start time cannot be read counts as alive.
-// A checkout owner dies with its path. Run and human leases never die by themselves.
-export function sweep(db: DatabaseSync, deps: Pick<Deps, 'pathExists' | 'processStart'> & Partial<Pick<Deps, 'now'>>): Lease[] {
+// start time cannot be read, now or when the lease was written (stored empty), counts as alive.
+// A checkout owner dies with its path. Run and human leases never die by themselves. A resource in `keep` is not judged.
+export function sweep(db: DatabaseSync, deps: Pick<Deps, 'pathExists' | 'processStart'> & Partial<Pick<Deps, 'now'>>, keep = new Set<string>()): Lease[] {
   const starts = new Map<number, string | null>();
   const startOf = (pid: number) => {
     if (!starts.has(pid)) starts.set(pid, deps.processStart(pid));
     return starts.get(pid)!;
   };
   const gone = (db.prepare("SELECT * FROM leases WHERE owner_type IN ('checkout', 'process')").all() as Lease[]).filter((l) => {
+    if (keep.has(l.resource)) return false;
     if (l.owner_type === 'checkout') return !deps.pathExists(l.owner_id);
     const o = parseProcessOwner(l.owner_id);
     if (!o) return true;
     try {
-      return startOf(o.pid) !== o.start;
+      const start = startOf(o.pid);
+      return start === null || (o.start !== '' && start !== o.start);
     } catch {
       // processStart throws only for a pid that exists but whose start time cannot be read (a sandbox that blocks ps).
       // A live lease is never deleted, so the owner counts as alive; only pid-reuse detection is lost there.
@@ -247,7 +249,9 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
   const platforms = new Set(candidates.filter((d) => simKey(d)).map((d) => d.platform));
 
   return tx(db, () => {
-    sweep(db, deps);
+    // A dibs killed while it shut a device down leaves its lease and a due row. A take leaves that lease to reap, which ends
+    // the device: without it, this take could hand out a device that is still shutting down.
+    sweep(db, deps, new Set(bootRows(db).filter((r) => r.due === 1).map((r) => r.resource)));
     const get = db.prepare('SELECT * FROM leases WHERE resource = ?');
     const leaseOf = (n: string) => deviceKeys(devices.get(n)!).map((k) => get.get(k) as Lease | undefined).find(Boolean);
     // A named device someone else holds is busy whatever the probes say: answer before running them, so a busy take
@@ -365,7 +369,8 @@ function planBoots(
   // A device whose row is within its boot window may still be booting for an earlier call of this owner (a retry after a
   // command timeout): wait for it instead of starting it a second time. An emulator that already runs under a lease this
   // take created was used by the holder before, whose apps still run in it: that one is restarted.
-  const rows = new Map(bootRows(db).map((r) => [r.key, r]));
+  // A row whose shutdown has begun (due 1) is no boot in progress: without a running device it counts for nothing here.
+  const rows = new Map(bootRows(db).filter((r) => r.due !== 1 || booted.has(r.key)).map((r) => [r.key, r]));
   const age = (r: { booted_at: string }) => Date.parse(now) - Date.parse(r.booted_at);
   const planned = new Set<string>();
   for (const d of sims) {

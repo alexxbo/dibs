@@ -5,6 +5,7 @@ import type { Limits } from './inventory.ts';
 import { ENDING_MS, type Platform } from './devices.ts';
 import { MachineError } from './errors.ts';
 import { heldByOther, sweep, tx, type Deps, type Lease, type Owner } from './registry.ts';
+import { processOwnerId, processStart } from './owner.ts';
 import { emulatorGone, shutdownDevice, type BootIo, type BootTarget, type ShutdownResult } from './boot.ts';
 
 // A device dibs booted. The row is written before the boot starts, so a crash in between leaves a trace that `reap` and
@@ -49,9 +50,26 @@ export const markIdle = (db: DatabaseSync, resources: string[], now: string): vo
   for (const r of resources) mark.run(now, r);
 };
 
+// This process as a lease owner. Where a sandbox blocks `ps` the start time stays empty, and sweep judges the owner by its
+// pid alone.
+const self = (): string => {
+  try {
+    return processOwnerId(process.pid, processStart(process.pid) ?? '');
+  } catch {
+    return processOwnerId(process.pid, '');
+  }
+};
+
+// Leases a device nobody holds to this process until shutdownRows has ended it: a take in that time is busy, which --wait
+// retries. Running with neither lease nor row, it would look like a device someone else booted. The row is due from here
+// on, so when this process is killed the next reap finishes the shutdown.
+function claimForShutdown(db: DatabaseSync, r: BootRow, now: string): void {
+  putRow(db, { ...r, idle_since: now, due: 1 });
+  db.prepare("INSERT INTO leases (resource, owner_type, owner_id, note, taken_at) VALUES (?, 'process', ?, 'dibs is shutting it down', ?)").run(r.resource, self(), now);
+}
+
 // After a give: a device dibs booted that nobody holds now. With keep it stays running and starts its idle time;
-// otherwise its row is claimed (so no take counts it as free) and it is returned for shutdown. A lease taken again in
-// between keeps its device.
+// otherwise it is claimed and returned for shutdown. A lease taken again in between keeps its device.
 export function afterGive(db: DatabaseSync, given: Lease[], keep: boolean, now: string): BootRow[] {
   return tx(db, () => {
     const out: BootRow[] = [];
@@ -62,7 +80,7 @@ export function afterGive(db: DatabaseSync, given: Lease[], keep: boolean, now: 
       if (!r || lease.get(l.resource)) continue;
       if (keep) markIdle(db, [l.resource], now);
       else {
-        db.prepare('DELETE FROM booted WHERE key = ?').run(r.key);
+        claimForShutdown(db, r, now);
         out.push(r);
       }
     }
@@ -71,10 +89,16 @@ export function afterGive(db: DatabaseSync, given: Lease[], keep: boolean, now: 
 }
 
 // A shutdown that failed keeps its row and marks it due, so the next reap tries again whatever limits.idle_minutes is.
+// A row that is no longer due is a new holder's, who took the device after `give --force` had dropped this claim.
 export function shutdownRows(db: DatabaseSync, rows: BootRow[], io: BootIo, now: string): ShutdownResult[] {
   return rows.map((r) => {
     const res = shutdownDevice(rowOf(r), io);
-    if (!res.ok) putRow(db, { ...r, idle_since: now, due: 1 });
+    tx(db, () => {
+      const newer = bootRows(db).some((x) => x.key === r.key && x.due !== 1);
+      if (!newer && res.ok) db.prepare('DELETE FROM booted WHERE key = ?').run(r.key);
+      else if (!newer) putRow(db, { ...r, idle_since: now, due: 1 });
+      db.prepare("DELETE FROM leases WHERE resource = ? AND owner_type = 'process' AND owner_id = ?").run(r.resource, self());
+    });
     return res;
   });
 }
@@ -128,7 +152,7 @@ export function reap(
       if (lease.get(r.resource)) continue;
       if (gone) db.prepare('DELETE FROM booted WHERE key = ?').run(r.key);
       else if (idle) {
-        db.prepare('DELETE FROM booted WHERE key = ?').run(r.key);
+        claimForShutdown(db, r, now);
         out.push(r);
       }
     }

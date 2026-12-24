@@ -148,10 +148,12 @@ export function stubDiscovery(o: { simctl: unknown; capabilities: Record<string,
 
 // Stand-ins that keep state, so a boot and a shutdown change what the next probe answers. State lives in <bin>/state:
 // ios-booted.txt (udids), emus.json (serial -> avd name), listening.txt (ports), session.txt (launchctl managername),
-// and the switches fail-boot.txt, hang-bootstatus.txt, still-booting.txt, name-of-<serial>.txt and slow-end.txt (ms an emulator stays
-// listed after a kill, silent on its console, as a real one does for about 1500). Every call is appended to calls.log.
+// and the switches fail-boot.txt, hang-bootstatus.txt, still-booting.txt, name-of-<serial>.txt, slow-end.txt (ms an emulator stays
+// listed after a kill, silent on its console, as a real one does for about 1500) and hold-shutdown.txt (while it exists, a
+// shutdown or a kill does not answer and the device runs on). Every call is appended to calls.log.
 // The stand-in emulator stays alive until `adb emu kill` ends it, as a real one does, or until the test process that made
 // it is gone: dibs starts it detached, so an interrupt does not reach it, and nothing else knows every one that was started.
+// A held shutdown ends with the test process too.
 export function stubLifecycle(o: Parameters<typeof stubDiscovery>[0] & { runtimes?: unknown; aqua?: boolean }) {
   const t = stubDiscovery(o);
   const state = join(t.bin, 'state');
@@ -162,7 +164,7 @@ export function stubLifecycle(o: Parameters<typeof stubDiscovery>[0] & { runtime
   writeFileSync(join(state, 'session.txt'), o.aqua === false ? 'Background' : 'Aqua');
   writeFileSync(join(t.bin, 'data', 'runtimes.json'), JSON.stringify(o.runtimes ?? {}));
   const node = (name: string, body: string) => {
-    writeFileSync(join(t.bin, name), `#!${process.execPath}\nconst fs = require('node:fs');\nconst bin = ${JSON.stringify(t.bin)};\nconst state = bin + '/state';\nconst data = bin + '/data';\nconst log = (s) => fs.appendFileSync(bin + '/calls.log', s + '\\n');\nconst args = process.argv.slice(2);\nconst read = (f, d = '') => { try { return fs.readFileSync(state + '/' + f, 'utf8'); } catch { return d; } };\nconst has = (f) => fs.existsSync(state + '/' + f);\nconst emus = () => JSON.parse(read('emus.json', '{}'));\n// Renamed into place: another stand-in may read it at any moment.\nconst saveEmus = (e) => { const tmp = state + '/emus.' + process.pid; fs.writeFileSync(tmp, JSON.stringify(e)); fs.renameSync(tmp, state + '/emus.json'); };\nconst booted = () => read('ios-booted.txt').split('\\n').filter(Boolean);\nconst saveBooted = (b) => fs.writeFileSync(state + '/ios-booted.txt', b.join('\\n'));\n${body}`);
+    writeFileSync(join(t.bin, name), `#!${process.execPath}\nconst fs = require('node:fs');\nconst bin = ${JSON.stringify(t.bin)};\nconst state = bin + '/state';\nconst data = bin + '/data';\nconst log = (s) => fs.appendFileSync(bin + '/calls.log', s + '\\n');\nconst args = process.argv.slice(2);\nconst read = (f, d = '') => { try { return fs.readFileSync(state + '/' + f, 'utf8'); } catch { return d; } };\nconst has = (f) => fs.existsSync(state + '/' + f);\nconst emus = () => JSON.parse(read('emus.json', '{}'));\n// Renamed into place: another stand-in may read it at any moment.\nconst saveEmus = (e) => { const tmp = state + '/emus.' + process.pid; fs.writeFileSync(tmp, JSON.stringify(e)); fs.renameSync(tmp, state + '/emus.json'); };\nconst booted = () => read('ios-booted.txt').split('\\n').filter(Boolean);\nconst saveBooted = (b) => fs.writeFileSync(state + '/ios-booted.txt', b.join('\\n'));\nconst endWithTest = () => { try { process.kill(${process.pid}, 0); } catch { process.exit(); } };\nconst heldShutdown = () => { for (; has('hold-shutdown.txt'); endWithTest()) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20); };\n${body}`);
     chmodSync(join(t.bin, name), 0o755);
   };
   node('xcrun', `
@@ -175,7 +177,7 @@ else if (cmd === 'simctl runtime list -j') console.log(fs.readFileSync(data + '/
 else if (cmd === 'xctrace list devices') console.log(fs.readFileSync(data + '/xctrace.txt', 'utf8'));
 else if (args[1] === 'boot') { if (has('fail-boot.txt')) { console.error('Unable to boot device'); process.exit(1); } saveBooted([...booted(), args[2]]); }
 else if (args[1] === 'bootstatus') { if (has('hang-bootstatus.txt')) setTimeout(() => {}, 60000); else process.exit(0); }
-else if (args[1] === 'shutdown') saveBooted(booted().filter((u) => u !== args[2]));
+else if (args[1] === 'shutdown') { heldShutdown(); saveBooted(booted().filter((u) => u !== args[2])); }
 else if (args[1] === 'delete' || (args[1] === 'runtime' && args[2] === 'delete')) { /* only logged */ }
 else { console.error('stand-in xcrun: unexpected ' + cmd); process.exit(2); }
 `);
@@ -191,7 +193,7 @@ else if (args[0] === '-s') {
   if (has('ending-' + serial + '.txt')) process.exit(0); // what a real one answers: nothing
   if (args[2] === 'shell') console.log(has('still-booting.txt') ? '' : '1');
   else if (args[2] === 'emu' && args[3] === 'avd') console.log(name + '\\nOK');
-  else if (args[2] === 'emu' && args[3] === 'kill') { try { process.kill(Number(read('pid-' + serial + '.txt')), 'SIGTERM'); } catch {} if (has('slow-end.txt')) fs.writeFileSync(state + '/ending-' + serial + '.txt', String(Date.now() + Number(read('slow-end.txt')))); else { delete e[serial]; saveEmus(e); } console.log('OK: killing emulator, bye bye'); }
+  else if (args[2] === 'emu' && args[3] === 'kill') { heldShutdown(); try { process.kill(Number(read('pid-' + serial + '.txt')), 'SIGTERM'); } catch {} if (has('slow-end.txt')) fs.writeFileSync(state + '/ending-' + serial + '.txt', String(Date.now() + Number(read('slow-end.txt')))); else { delete e[serial]; saveEmus(e); } console.log('OK: killing emulator, bye bye'); }
   else process.exit(1);
 } else process.exit(1);
 `);
@@ -204,7 +206,7 @@ if (has('fail-emulator.txt')) process.exit(1);
 fs.writeFileSync(state + '/pid-emulator-' + port + '.txt', String(process.pid)); // before the listing: a test that sees it listed reads its pid
 saveEmus({ ...emus(), ['emulator-' + port]: avd });
 fs.rmSync(state + '/ending-emulator-' + port + '.txt', { force: true });
-setInterval(() => { try { process.kill(${process.pid}, 0); } catch { process.exit(); } }, 200);
+setInterval(endWithTest, 200);
 `);
   // One line per caller, so a test can tell how many dibs processes wait for a port.
   node('lsof', `

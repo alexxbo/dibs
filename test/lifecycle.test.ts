@@ -6,8 +6,8 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { bootDevice, freeConsolePort, type BootIo, type BootTarget } from '../src/boot.ts';
 import { DEFAULT_LIMITS, validateInventory } from '../src/inventory.ts';
-import { bootRows, checkCapacity, endLeftRunning, memoryBudgetGb, reap } from '../src/lifecycle.ts';
-import { adopt, MachineError, openRegistry, sweep, take, type BootPlan } from '../src/registry.ts';
+import { afterGive, bootRows, checkCapacity, endLeftRunning, memoryBudgetGb, reap, shutdownRows } from '../src/lifecycle.ts';
+import { adopt, give, MachineError, openRegistry, sweep, take, type BootPlan } from '../src/registry.ts';
 import { alive, code, inv, scratch, setup } from './helpers.ts';
 
 const GIB = 2 ** 30;
@@ -158,6 +158,68 @@ test('reap drops the row of a device someone shut down, but not while its boot m
   assert.deepEqual(reap(db, DEFAULT_LIMITS, new Set(), new Set(['android']), io(log), '2026-11-16T00:11:00Z', alive), []);
   assert.equal(bootRows(db).length, 0);
   assert.deepEqual(log, []); // nothing was shut down: there was nothing running
+});
+
+// Source: README, a lease of a dead process is dropped; the lease dibs holds while it shuts a device down is one.
+test('a device whose dibs was killed while shutting it down is ended by the next reap, whatever idle_minutes is', () => {
+  const { db, deps } = setup();
+  const a = { type: 'run', id: 'a' } as const;
+  take(db, inv, a, ['factory-iPhone-16'], null, deps, plan());
+  afterGive(db, give(db, a, [], false), false, deps.now()); // and no shutdown follows
+  const log: string[] = [];
+  const again = (processStart: () => string | null) => reap(db, { ...DEFAULT_LIMITS, idle_minutes: 0 }, new Set(['UDID-1']), new Set(['ios']), io(log), '2026-11-16T00:01:00Z', { ...alive, processStart });
+  assert.deepEqual(again(() => { throw new Error('ps is blocked'); }), []); // not known to be dead: left to it
+  assert.deepEqual(again(() => null), [{ resource: 'factory-iPhone-16', ok: true }]);
+  assert.deepEqual(log, ['xcrun simctl shutdown UDID-1']);
+  assert.deepEqual([db.prepare('SELECT * FROM leases').all(), bootRows(db)], [[], []]);
+});
+
+// Source: a take --wait reaped just before the giving dibs was killed and planned just after: it waited for a boot nobody had started.
+test('a take leaves the lease of a dibs that was killed while shutting a device down to the reap that ends the device', () => {
+  const { db, deps } = setup();
+  const a = { type: 'run', id: 'a' } as const;
+  const b = { type: 'run', id: 'b' } as const;
+  take(db, inv, a, ['pixel-emu'], null, deps, plan());
+  afterGive(db, give(db, a, [], false), false, deps.now());
+  const dead = { ...deps, processStart: () => null };
+  assert.equal(code(() => take(db, inv, b, ['pixel-emu'], null, dead, plan())), 'busy');
+  reap(db, DEFAULT_LIMITS, new Set(), new Set(['android']), io([]), deps.now(), dead);
+  const p = plan();
+  take(db, inv, b, ['pixel-emu'], null, dead, p);
+  assert.deepEqual(p.targets, [{ resource: 'pixel-emu', platform: 'android', key: 'factory_pixel', serial: 'emulator-5554', port: 5554 }]); // started, not resumed
+});
+
+// Source: review of a give killed while its kill was on the way. The emulator was still listed for the reap but no longer told its name;
+// the next take waited boot_timeout_sec for a boot nobody had started.
+test('an emulator that ended after its shutdown counted as failed is no boot in progress: it leaves the cap alone and a take starts it again', () => {
+  const { db, deps } = setup();
+  const a = { type: 'run', id: 'a' } as const;
+  take(db, inv, a, ['pixel-emu'], null, deps, plan());
+  afterGive(db, give(db, a, [], false), false, deps.now());
+  const ending: BootIo = { ...io([]), tool: (_t, _cmd, args) => (args[0] === 'devices' ? 'List of devices attached\nemulator-5554\tdevice\n' : '') };
+  assert.equal(reap(db, DEFAULT_LIMITS, new Set(['factory_pixel']), new Set(['android']), ending, deps.now(), { ...deps, processStart: () => null })[0]!.ok, false);
+  const other = plan({ limits: { ...DEFAULT_LIMITS, max_booted: 1 } });
+  take(db, inv, { type: 'run', id: 'b' }, ['pixel-emu-2'], null, deps, other);
+  assert.equal(other.targets.length, 1);
+  const again = plan();
+  take(db, inv, { type: 'run', id: 'c' }, ['pixel-emu'], null, deps, again);
+  assert.deepEqual(again.targets.map((t) => [t.resource, t.resume, t.restart]), [['pixel-emu', undefined, undefined]]);
+});
+
+// Source: review of the lease dibs holds while it shuts a device down; `give --force` drops it, and the device can have a new holder
+// before the first shutdown answers.
+test('a shutdown whose claim was forced away leaves the next holder its lease and its boot record, whether it succeeds or fails', () => {
+  for (const fails of [false, true]) {
+    const { db, deps } = setup();
+    const a = { type: 'run', id: 'a' } as const;
+    take(db, inv, a, ['factory-iPhone-16'], null, deps, plan());
+    const claimed = afterGive(db, give(db, a, [], false), false, deps.now());
+    shutdownRows(db, afterGive(db, give(db, null, ['factory-iPhone-16'], true), false, deps.now()), io([]), deps.now());
+    take(db, inv, { type: 'run', id: 'b' }, ['factory-iPhone-16'], null, { ...deps, now: () => '2026-11-16T00:01:01Z' }, plan());
+    shutdownRows(db, claimed, io([], fails), '2026-11-16T00:01:02Z');
+    assert.deepEqual(bootRows(db).map((r) => [r.resource, r.booted_at, r.due]), [['factory-iPhone-16', '2026-11-16T00:01:01Z', 0]]);
+    assert.deepEqual(db.prepare('SELECT owner_id FROM leases').all().map((l) => l.owner_id), ['b']);
+  }
 });
 
 test('reap leaves rows of a platform it did not probe alone', () => {
