@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import type { Device } from './inventory.ts';
 import { MachineError } from './errors.ts';
 
@@ -9,10 +9,34 @@ export const PROBE_BUDGET_MS = 12_000;
 export const probeDeadline = (): number => Date.now() + PROBE_BUDGET_MS;
 
 // A probe that cannot answer is an error, never "nothing": handing out a device that is in fact booted breaks someone's run.
-export function run(tool: string, cmd: string, args: string[], okStatuses: number[] = [0], limitMs = TIMEOUT_MS, deadline = Infinity): string {
+// `ownGroup` keeps a signal to dibs' process group, such as Ctrl-C, from the tool. Node's documentation does not list `detached` for
+// spawnSync, but spawnSync acts on it.
+export function run(tool: string, cmd: string, args: string[], okStatuses: number[] = [0], limitMs = TIMEOUT_MS, deadline = Infinity, ownGroup = false): string {
   const timeoutMs = Math.min(limitMs, deadline - Date.now());
   if (timeoutMs <= 0) throw new MachineError('probe-failed', `${tool} probe timeout: the probes of this call used up their ${PROBE_BUDGET_MS / 1000}s`, { tool, kind: 'timeout' });
-  const r = spawnSync(cmd, args, { encoding: 'utf8', timeout: timeoutMs, stdio: ['ignore', 'pipe', 'pipe'] });
+  const group = { detached: ownGroup };
+  return answerOf(tool, cmd, args, okStatuses, timeoutMs, spawnSync(cmd, args, { encoding: 'utf8', timeout: timeoutMs, stdio: ['ignore', 'pipe', 'pipe'], ...group }));
+}
+
+// For a tool that can take minutes. spawnSync holds back every signal to dibs until the tool ends; this ends the tool when `stop` aborts.
+export function runUntil(tool: string, cmd: string, args: string[], okStatuses: number[], limitMs: number, stop: AbortSignal): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile(cmd, args, { encoding: 'utf8', timeout: limitMs, signal: stop }, (e, stdout, stderr) => {
+      // execFile puts the exit status and the name of a system error in one field.
+      const status = !e ? 0 : typeof e.code === 'number' ? e.code : null;
+      const error = typeof e?.code === 'string' ? e : undefined;
+      try {
+        resolve(answerOf(tool, cmd, args, okStatuses, limitMs, { status, error, signal: e?.signal ?? null, stdout, stderr }));
+      } catch (failure) {
+        reject(failure);
+      }
+    });
+  });
+}
+
+type Ended = { error?: Error; status: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string };
+
+function answerOf(tool: string, cmd: string, args: string[], okStatuses: number[], timeoutMs: number, r: Ended): string {
   const fail = (kind: 'missing' | 'timeout' | 'failed', why: string): never => {
     throw new MachineError('probe-failed', `${tool} probe ${kind}: ${why}`, { tool, kind });
   };

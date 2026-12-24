@@ -6,6 +6,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import type { Inventory } from './inventory.ts';
 import { tx, type Owner } from './registry.ts';
 import { MachineError } from './errors.ts';
+import { SIGNALS } from './interrupt.ts';
 
 // Pools this process tree already holds. A nested `dibs run` of the same pool runs at once,
 // otherwise a pool of 1 waits for itself forever (idea from mokevnin/heavy).
@@ -126,7 +127,6 @@ export async function runInPool(
   let child: ChildProcess;
   let ending: Promise<void> | undefined;
   let failed: unknown;
-  const sigs = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
   const forward = (sig: NodeJS.Signals) => {
     if (sig === 'SIGTERM' && !ending) {
       ending = killGroup(child.pid!, GRACE_MS / 2 ** depth);
@@ -143,7 +143,7 @@ export async function runInPool(
     return await new Promise<number>((resolve, reject) => {
       // Hooked from before the command starts until its group is gone: a signal that found no handler would end dibs and
       // leave the command running. The registry write below can wait for its lock, and a signal is handled after it.
-      for (const s of sigs) process.on(s, forward);
+      for (const s of SIGNALS) process.on(s, forward);
       child = spawn(cmd[0]!, cmd.slice(1), {
         stdio: 'inherit',
         detached: true,
@@ -165,7 +165,7 @@ export async function runInPool(
       });
     });
   } finally {
-    for (const s of sigs) process.off(s, forward);
+    for (const s of SIGNALS) process.off(s, forward);
     try {
       await teardown();
     } finally {

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { validateInventory } from '../src/inventory.ts';
 import { MachineError, openRegistry, type Deps } from '../src/registry.ts';
@@ -58,7 +58,8 @@ export function cliHome(yaml = INVENTORY_YAML) {
 
 export type Run = { code: number; stdout: string; stderr: string };
 
-export function cli(home: string, args: string[], opts: { env?: Record<string, string>; cwd?: string } = {}): Promise<Run> {
+// `detached` gives dibs a process group of its own, `spawned` gets the process, for a test that signals either.
+export function cli(home: string, args: string[], opts: { env?: Record<string, string>; cwd?: string; detached?: boolean; spawned?: (p: ChildProcess) => void } = {}): Promise<Run> {
   return new Promise((resolve) => {
     // No Android SDK or AVD folder of the real machine: discovery reads only this scratch home.
     const base = { ...process.env, DIBS_HOME: home, MACHINE_HOME: home, MACHINE_POOLS_HELD: '', ANDROID_HOME: join(home, 'no-sdk'), ANDROID_SDK_ROOT: join(home, 'no-sdk'), ANDROID_AVD_HOME: join(home, 'avd') };
@@ -66,7 +67,9 @@ export function cli(home: string, args: string[], opts: { env?: Record<string, s
       env: { ...base, ...opts.env },
       cwd: opts.cwd ?? tmpdir(),
       stdio: ['ignore', 'pipe', 'pipe'],
+      detached: opts.detached,
     });
+    opts.spawned?.(p);
     let stdout = '';
     let stderr = '';
     p.stdout.on('data', (d) => (stdout += d));
@@ -198,8 +201,8 @@ if (args[0] === '-list-avds') { process.stdout.write(fs.readFileSync(data + '/av
 const avd = args[args.indexOf('-avd') + 1];
 const port = args[args.indexOf('-port') + 1];
 if (has('fail-emulator.txt')) process.exit(1);
+fs.writeFileSync(state + '/pid-emulator-' + port + '.txt', String(process.pid)); // before the listing: a test that sees it listed reads its pid
 saveEmus({ ...emus(), ['emulator-' + port]: avd });
-fs.writeFileSync(state + '/pid-emulator-' + port + '.txt', String(process.pid));
 fs.rmSync(state + '/ending-emulator-' + port + '.txt', { force: true });
 setInterval(() => { try { process.kill(${process.pid}, 0); } catch { process.exit(); } }, 200);
 `);

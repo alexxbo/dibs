@@ -6,7 +6,7 @@ import { stubLifecycle, until } from '../helpers.ts';
 
 const m = stubLifecycle({ simctl: { devices: {} }, capabilities: {}, xctrace: '', avds: ['avd_one'] });
 Object.assign(process.env, m.env);
-const io = realBootIo(join(m.bin, 'emulator'));
+const io = realBootIo(join(m.bin, 'emulator'), new AbortController().signal);
 const recorded = () => {
   try {
     return Number(readFileSync(join(m.state, 'pid-emulator-5554.txt'), 'utf8'));
