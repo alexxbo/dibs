@@ -52,7 +52,8 @@ last holder left running is ended and booted again for the next one; its saved d
 run holds its --take leases and pool slot while the command runs and kills the command's whole process group at the end. Then it
 gives the leases back, also one that the command itself gave back and took again.
 SIGTERM to run ends the group early: what still runs 10 s later gets SIGKILL. A signal while take --boot or run --boot boots a
-device shuts down what the call started and gives its leases back (exit 128 plus the signal number).
+device shuts down what the call started and gives its leases back, except what another call of the same owner uses (exit 128
+plus the signal number).
 Output is JSON on stdout. A resource a|b takes the first free of a and b; busy when none is. port+N is the port N above
 the port taken in the same call. Leases never wait unless you pass --wait; pools wait up to --timeout (default 1800 s).
 A lease of a dead process or a removed worktree is dropped on the next take, list or doctor.
@@ -210,11 +211,12 @@ async function main(argv: string[]): Promise<number> {
       const busy = own.filter((l) => ending.some((r) => names(r).includes(l.resource)));
       return { ending, busy, given: endCall(db, own.filter((l) => !busy.includes(l)), call, deps) };
     });
-    const { ending, busy, given } = release(null) ?? release(await endableBySerial(rowOf(boot!.row!), boot!.proc!, io()))!;
+    let endable: boolean | null = null;
+    const { ending, busy, given } = release(null) ?? release((endable = await endableBySerial(rowOf(boot!.row!), boot!.proc!, io())))!;
     const starting = ending.filter((r) => boot?.proc && same(r, boot.row));
     // A failed boot ends with its process, whoever has leased the device by now. After a signal that holder may still wait for it.
     if (boot?.proc && !stop.signal.aborted && !holds(db, names(boot.target), own) && !starting.length) boot.proc.kill();
-    for (const r of starting) await endStarting(rowOf(r), boot!.proc!, io());
+    for (const r of starting) await endStarting(rowOf(r), boot!.proc!, io(), endable !== false);
     // A shutdown that fails keeps its row (due), so reap ends the device later.
     const others = ending.filter((r) => !starting.includes(r));
     if (others.length) shutdownRows(db, others, io(), deps.now());
@@ -310,7 +312,7 @@ async function main(argv: string[]): Promise<number> {
             const leases = await takeUntilStop(attempt, wait);
             await bootPlanned(p, leases); // gives back by itself what a failed boot leased, and only what no other call still uses
             given = p.created;
-            joined = leases.filter((l) => !given.includes(l) && openCall(db, l, call, deps)?.gives);
+            joined = leases.filter((l) => !given.some((g) => g.resource === l.resource) && openCall(db, l, call, deps)?.gives);
             answerCall(db, leases.filter((l) => !joined.includes(l)), call);
             return { ...Object.fromEntries(envVars(ownerEnv(db, inv, o))), [RUNS_ENV]: [...(deps.runs ?? []), run].join(',') };
           },

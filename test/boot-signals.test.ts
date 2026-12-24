@@ -31,11 +31,11 @@ function machine() {
   const start = (...args: string[]) => {
     let p!: ChildProcess;
     const ended = cli(home, args, { env: tools.env, detached: true, spawned: (child) => (p = child) });
-    const signal = async (sig: NodeJS.Signals, to: 'dibs' | 'group' = 'dibs') => {
+    const signal = async (sig: NodeJS.Signals, to: 'dibs' | 'group' = 'dibs', limitMs = LIMIT_MS) => {
       const sent = Date.now();
       process.kill(to === 'group' ? -p.pid! : p.pid!, sig);
       const r = await ended;
-      assert.ok(Date.now() - sent < LIMIT_MS, `ended ${Date.now() - sent} ms after ${sig}`);
+      assert.ok(Date.now() - sent < limitMs, `ended ${Date.now() - sent} ms after ${sig}`);
       return r;
     };
     return { ended, signal };
@@ -242,6 +242,38 @@ test('a call that ends before its devices are ready, while another call of its o
       assert.deepEqual([m.tools.booted(), m.tools.emus()], [[SIM], {}]);
     }),
 
+    t.test('SIGTERM: a simulator it starts after a take without --boot was answered with it stays on and leased', async () => {
+      const m = machine();
+      const first = await waitingForEmulator(m, 'take', 'emu', 'sim', '--boot', '--run', 'x');
+      expectExit(await m.dibs('take', 'sim', '--run', 'x'), 0);
+      m.tools.set('hang-bootstatus.txt');
+      emulatorReady(m);
+      await until('the first call waits for the simulator', () => m.tools.callLog().includes('bootstatus'));
+      interrupted(await first.signal('SIGTERM'), 143);
+      assert.deepEqual(await m.leases(), [['sim', 'x']]);
+      assert.deepEqual([m.tools.booted(), m.tools.emus()], [[SIM], {}]);
+      expectExit(await m.dibs('give', '--run', 'x'), 0);
+      assert.deepEqual(m.tools.booted(), []);
+    }),
+
+    t.test('SIGTERM to a third call: the first one still gets the simulator, also when a take without --boot came in between', async () => {
+      const m = machine();
+      const first = await waitingForEmulator(m, 'take', 'emu', 'sim', '--boot', '--run', 'x');
+      expectExit(await m.dibs('take', 'sim', '--run', 'x'), 0);
+      const waits = () => m.tools.callLog().match(/bootstatus/g)?.length ?? 0;
+      m.tools.set('hold.txt', 'simctl bootstatus');
+      const third = m.start('take', 'sim', '--boot', '--run', 'x');
+      await until('the third call waits for the simulator it started', () => waits() === 1);
+      emulatorReady(m);
+      await until('the first call waits for it too', () => waits() === 2);
+      interrupted(await third.signal('SIGTERM'), 143);
+      assert.deepEqual(m.tools.booted(), [SIM]);
+      m.tools.set('hold.txt');
+      expectExit(await first.ended, 0);
+      assert.deepEqual(await m.leases(), [['emu', 'x'], ['sim', 'x']]);
+      assert.deepEqual(m.tools.booted(), [SIM]);
+    }),
+
     t.test('SIGINT: a take --boot that still waits for the emulator the first call started gets it', async () => {
       const m = machine();
       const first = await waitingForEmulator(m, 'take', 'emu', '--boot', '--run', 'x');
@@ -279,7 +311,7 @@ test('a call that ends before its devices are ready, while another call of its o
       m.tools.set('emus.json', '{}');
       const second = m.start('take', 'emu', '--boot', '--run', 'x');
       await bothWaitFor(m, 'emu');
-      interrupted(await first.signal('SIGTERM'), 143);
+      interrupted(await first.signal('SIGTERM', 'dibs', 10_000), 143); // README: a caller sends SIGKILL 10 s later
       assert.equal(alive(m.emulator()), false);
       interrupted(await second.signal('SIGTERM'), 143);
       assert.deepEqual(await m.leases(), []);

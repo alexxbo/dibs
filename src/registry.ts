@@ -82,7 +82,7 @@ const TAKEN_IN_RUNS = `(
 const OPEN_CALLS = `(
   resource TEXT NOT NULL REFERENCES leases (resource) ON DELETE CASCADE,
   call     TEXT NOT NULL,    -- the dibs process, as a process owner id: a killed one no longer counts
-  since    TEXT NOT NULL,    -- a device booted from then on was booted for these calls only
+  since    TEXT NOT NULL,    -- a device booted from then on was booted for these calls only; 'never' sorts after every time
   gives    INTEGER NOT NULL, -- 1: the lease was taken for these calls only, and goes when all of them fail
   PRIMARY KEY (resource, call)
 )`;
@@ -255,15 +255,17 @@ const otherCalls = (db: DatabaseSync, resource: string, call: string | undefined
   openCalls(db, resource).filter((c) => c.call !== call && !processGone(c.call, deps.processStart));
 
 // Notes a take on each lease it answers, so that no other call of the owner gives the lease back or ends the device under it. A call that may
-// still fail joins the ones that do. Any other take has its answer now: the lease stands, with what has been booted under it so far.
+// still fail joins the ones that do. Any other take has its answer now: the lease stands, with what the open calls have booted under it and
+// what they boot later. They stay noted, so that each still sees that another one waits for the device.
 function noteCall(db: DatabaseSync, leases: Lease[], plan: BootPlan | undefined, now: string, deps: Pick<Deps, 'processStart'>): void {
   for (const l of leases) {
     const others = otherCalls(db, l.resource, plan?.call, deps);
     if (plan?.call && (plan.boot || others[0]?.gives)) {
       if (!others.length) db.prepare('DELETE FROM open_calls WHERE resource = ?').run(l.resource); // killed calls: their leases stand
-      const { since, gives } = others[0] ?? { since: now, gives: plan.created.includes(l) ? 1 : 0 };
-      db.prepare('INSERT INTO open_calls (resource, call, since, gives) VALUES (?, ?, ?, ?)').run(l.resource, plan.call, since, gives);
-    } else db.prepare('UPDATE open_calls SET since = ?, gives = 0 WHERE resource = ?').run(now, l.resource);
+      // `port port port+1` answers with one lease twice, as two objects: hence the comparison by name and OR REPLACE.
+      const { since, gives } = others[0] ?? { since: now, gives: plan.created.some((c) => c.resource === l.resource) ? 1 : 0 };
+      db.prepare('INSERT OR REPLACE INTO open_calls (resource, call, since, gives) VALUES (?, ?, ?, ?)').run(l.resource, plan.call, since, gives);
+    } else db.prepare("UPDATE open_calls SET since = 'never', gives = 0 WHERE resource = ?").run(l.resource);
   }
 }
 

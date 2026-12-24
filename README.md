@@ -157,9 +157,9 @@ the call had not started yet are free for the next take. A call whose lease is g
 it had booted by then runs until the next take or `limits.idle_minutes`.
 
 Overlapping calls of one owner share a lease: the second call gets the one that the first call took. If the first call then
-fails or gets a signal, it leaves the leases and devices that the second call got or still waits for. The second call starts
-what the first had not started yet. If all of them fail, the last one shuts down what they started and gives back what they
-leased. A `dibs run` that shares such a lease uses it until its command ends.
+fails or gets a signal, it leaves the leases and devices that the second call got or still waits for. With `--boot`, the
+second call also starts what the first had not started yet. If all of them fail, the last one shuts down what they started
+and gives back what they leased. A `dibs run` that shares such a lease uses it until its command ends.
 
 `--headless` starts an emulator with `-no-window -gpu swiftshader_indirect`; it is also the default outside a graphical
 session (over ssh, from a daemon). A simulator has no window of its own, so `--headless` changes nothing for iOS: dibs
