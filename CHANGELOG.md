@@ -20,8 +20,8 @@ All notable changes to this project are documented here. The format follows
   device exits 2, not 0, and a second `give` that names it exits 4, not 9.
 - When `dibs give`, `dibs run` or `dibs reap` is killed while it shuts a device down, the next `take`, `run --take`, `give`, `doctor` or
   `reap` ends that device. Before, a device that ran on was no longer known to dibs, and a take of it exited 6.
-- When you give a device back and take it again while your first `dibs take --boot` of it still runs, the failure of that first call no
-  longer deletes your new lease or shuts the device down. Before, the second call exited 0 and printed a lease that was gone soon after,
+- When you give a device back and take it again while your first `dibs take --boot` of it still runs, that first call no longer
+  deletes your new lease or shuts the device down when it fails or gets a signal. Before, the second call exited 0 and printed a lease that was gone soon after,
   so another owner could take the device.
 - The end of `dibs run` no longer gives back a device that its owner gave back and took again in another shell while the command ran.
   A device that the command itself gave back and took again is still given back and shut down with the run. To tell the two apart, dibs
