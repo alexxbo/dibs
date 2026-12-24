@@ -195,7 +195,8 @@ else if (args[0] === '-s') {
   if (has('ending-' + serial + '.txt')) process.exit(0); // what a real one answers: nothing
   if (args[2] === 'shell') console.log(has('still-booting.txt') ? '' : '1');
   else if (args[2] === 'emu' && args[3] === 'avd') console.log(name + '\\nOK');
-  else if (args[2] === 'emu' && args[3] === 'kill') { heldShutdown(); try { process.kill(Number(read('pid-' + serial + '.txt')), 'SIGTERM'); } catch {} if (has('slow-end.txt')) fs.writeFileSync(state + '/ending-' + serial + '.txt', String(Date.now() + Number(read('slow-end.txt')))); else { delete e[serial]; saveEmus(e); } console.log('OK: killing emulator, bye bye'); }
+  // An emulator listed only by a test's emus.json has no recorded process: its id reads as 0, which means adb's whole process group.
+  else if (args[2] === 'emu' && args[3] === 'kill') { heldShutdown(); const pid = Number(read('pid-' + serial + '.txt')); try { if (pid) process.kill(pid, 'SIGTERM'); } catch {} if (has('slow-end.txt')) fs.writeFileSync(state + '/ending-' + serial + '.txt', String(Date.now() + Number(read('slow-end.txt')))); else { delete e[serial]; saveEmus(e); } console.log('OK: killing emulator, bye bye'); }
   else process.exit(1);
 } else process.exit(1);
 `);
