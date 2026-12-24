@@ -3,7 +3,7 @@
 // memory budget is refused, and `run` holds leases for the life of its command and kills the command's process group.
 // The tools are stateful stand-ins (stubLifecycle): no test boots a real simulator or emulator.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -409,4 +409,60 @@ test('a retried take --boot of a held emulator that is still booting does not st
   const second = await m.dibs(['take', 'Pixel_10', '--boot', '--run', 'a']);
   assert.equal(calls(m, /^emulator -avd/).length, 1);
   expectExit(second, 13); // the stand-in emulator never registers again: the wait ends in a boot failure, not a second process
+});
+
+const until = async (what: string, done: () => boolean) => {
+  for (let i = 0; i < 200; i++) {
+    if (done()) return;
+    await new Promise((res) => setTimeout(res, 50));
+  }
+  assert.fail(`never happened: ${what}`);
+};
+const emulatorSteps = (m: ReturnType<typeof machine>) => calls(m, /^emulator -avd|emu kill/).map((l) => (l.startsWith('emulator') ? 'start' : 'kill'));
+
+// Source: a caller of `take --boot` got an emulator another run had booted minutes before, listed as booted, with that run's app still open.
+test('an emulator its last holder left running is ended and booted again for the next take --boot, and the new holder\'s own retry leaves it alone', async () => {
+  const m = machine();
+  expectExit(await m.dibs(['take', 'Pixel_10', '--boot', '--run', 'a']), 0);
+  expectExit(await m.dibs(['give', '--run', 'a', '--keep-booted']), 0);
+  const b = await m.dibs(['take', 'android:phone', '--boot', '--run', 'b']);
+  expectExit(b, 0);
+  assert.deepEqual(json(b).booted, [{ resource: 'Pixel_10', platform: 'android', serial: 'emulator-5554' }]);
+  assert.deepEqual(emulatorSteps(m), ['start', 'kill', 'start']);
+  expectExit(await m.dibs(['take', 'Pixel_10', '--boot', '--run', 'b']), 0);
+  assert.deepEqual(emulatorSteps(m), ['start', 'kill', 'start']);
+  assert.deepEqual(json(await m.dibs(['give', '--run', 'b'])).shutdown, [{ resource: 'Pixel_10', ok: true }]);
+  assert.deepEqual(m.tools.emus(), {});
+});
+
+test('a left-running emulator that cannot be ended fails the next take --boot with exit 13, leaves no lease, and the next reap ends it', async () => {
+  const m = machine();
+  expectExit(await m.dibs(['take', 'Pixel_10', '--boot', '--run', 'a']), 0);
+  expectExit(await m.dibs(['give', '--run', 'a', '--keep-booted']), 0);
+  const adb = join(m.tools.bin, 'adb');
+  const working = readFileSync(adb);
+  writeFileSync(join(m.tools.bin, 'adb.real'), working, { mode: 0o755 });
+  writeFileSync(adb, '#!/bin/sh\ncase "$*" in *"emu kill"*) echo broken >&2; exit 1 ;; esac\nexec "$(dirname "$0")/adb.real" "$@"\n', { mode: 0o755 });
+  const b = await m.dibs(['take', 'Pixel_10', '--boot', '--run', 'b']);
+  expectExit(b, 13);
+  assert.match(errorJson(b).message, /left Pixel_10 running/);
+  assert.deepEqual(json(await m.dibs(['list'])).leases, []);
+  assert.deepEqual(emulatorSteps(m), ['start']);
+  writeFileSync(adb, working, { mode: 0o755 });
+  assert.deepEqual(json(await m.dibs(['reap'])).shutdown, [{ resource: 'Pixel_10', ok: true }]);
+  assert.deepEqual(m.tools.emus(), {});
+});
+
+test('a take --boot whose owner is gone and whose emulator the next holder restarted does not end the new holder\'s emulator when it fails', async () => {
+  const m = machine();
+  m.tools.set('still-booting.txt');
+  const a = m.dibs(['take', 'Pixel_10', '--boot', '--checkout', join(m.home, 'gone worktree')]); // a path that does not exist: dead owner
+  await until('the first emulator is listed', () => 'emulator-5554' in m.tools.emus());
+  const b = m.dibs(['take', 'Pixel_10', '--boot', '--run', 'b']);
+  await until('the restart', () => emulatorSteps(m).length === 3);
+  expectExit(await a, 13);
+  rmSync(join(m.tools.state, 'still-booting.txt'));
+  expectExit(await b, 0);
+  assert.deepEqual(m.tools.emus(), { 'emulator-5554': 'Pixel_10' });
+  assert.deepEqual(json(await m.dibs(['give', '--run', 'b'])).shutdown, [{ resource: 'Pixel_10', ok: true }]); // still accounted for
 });

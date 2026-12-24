@@ -137,7 +137,7 @@ export function stubDiscovery(o: { simctl: unknown; capabilities: Record<string,
 
 // Stand-ins that keep state, so a boot and a shutdown change what the next probe answers. State lives in <bin>/state:
 // ios-booted.txt (udids), emus.json (serial -> avd name), listening.txt (ports), session.txt (launchctl managername),
-// and the switches fail-boot.txt, hang-bootstatus.txt and name-of-<serial>.txt. Every call is appended to calls.log.
+// and the switches fail-boot.txt, hang-bootstatus.txt, still-booting.txt and name-of-<serial>.txt. Every call is appended to calls.log.
 // The stand-in emulator stays alive until `adb emu kill` ends it, as a real one does.
 export function stubLifecycle(o: Parameters<typeof stubDiscovery>[0] & { runtimes?: unknown; aqua?: boolean }) {
   const t = stubDiscovery(o);
@@ -174,7 +174,7 @@ else if (args[0] === '-s') {
   const serial = args[1];
   const name = read('name-of-' + serial + '.txt').trim() || e[serial];
   if (!(serial in e)) { console.error('adb: device \\'' + serial + '\\' not found'); process.exit(1); }
-  if (args[2] === 'shell') console.log('1');
+  if (args[2] === 'shell') console.log(has('still-booting.txt') ? '' : '1');
   else if (args[2] === 'emu' && args[3] === 'avd') console.log(name + '\\nOK');
   else if (args[2] === 'emu' && args[3] === 'kill') { try { process.kill(Number(read('pid-' + serial + '.txt')), 'SIGTERM'); } catch {} delete e[serial]; saveEmus(e); console.log('OK: killing emulator, bye bye'); }
   else process.exit(1);

@@ -136,6 +136,13 @@ what that call started, gives back what it leased and exits 13. `--headless` sta
 swiftshader_indirect`; it is also the default outside a graphical session (over ssh, from a daemon). A simulator has no window of its own, so
 `--headless` changes nothing for iOS: dibs never opens Simulator.app.
 
+An emulator that its last holder left running (with `--keep-booted`, or because the owner died) still has that holder's
+apps open. If dibs booted it less than `limits.boot_timeout_sec` ago (default 300), `take --boot` ends it and boots it
+again for the next holder. A retry of your own take does not restart it. An older emulator is handed over as it runs and
+is not in the `booted` list, so give it back without `--keep-booted` and take it again if you need a fresh start. A
+simulator is always handed over as it runs. A restart ends what runs, not what is saved: installed apps and their data
+stay on the emulator's disk, as after every shutdown, because dibs never erases a device.
+
 No daemon watches the clock: `take`, `give`, `doctor` and `reap` shut down idle devices first. An emulator is
 killed by its recorded serial only when `adb -s <serial> emu avd name` still answers with the AVD dibs started.
 

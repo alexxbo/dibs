@@ -19,6 +19,9 @@ All notable changes to this project are documented here. The format follows
 - The Homebrew formula depends on `node@24`, not `node`. An install of dibs no longer pulls Node 26.
 - `dibs run` ends its command within 10 seconds of a SIGTERM, also when the command ignores the signal: what is left of the process group gets SIGKILL, and the leases and the pool slot are free again. Before, `dibs run` waited for the command with no limit. This holds for the command of a nested `dibs run`, and a second SIGTERM no longer ends `dibs` before the group is gone.
 - What a command leaves running when it ends now has 10 seconds to end on SIGTERM before SIGKILL, not 3. A nested `dibs run` has half the time of the run around it.
+- `dibs take --boot` no longer hands over an emulator that dibs booted within `limits.boot_timeout_sec` (default 300) and
+  its last holder left running, with that holder's apps still open and listed as `booted`. dibs ends it and boots it again.
+  Data saved on the emulator's disk stays, as after every shutdown.
 
 ## [0.1.0] - 2026-12-23
 

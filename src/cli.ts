@@ -12,7 +12,7 @@ import { bootedSims, listeningPorts } from './devices.ts';
 import { EXIT, MachineError } from './errors.ts';
 import { adopt, devices, give, giveOwn, list, openRegistry, prune, realDeps, take, takeWaiting, tx, type BootPlan } from './registry.ts';
 import { bootDevice, realBootIo, type BootIo } from './boot.ts';
-import { afterGive, bootRows, emulatorLog, reap, rowOf, shutdownRows } from './lifecycle.ts';
+import { afterGive, bootRows, emulatorLog, endLeftRunning, reap, shutdownRows, type BootRow } from './lifecycle.ts';
 import { simulatorHygiene } from './hygiene.ts';
 import { run as runTool } from './devices.ts';
 import { resolveOwner } from './owner.ts';
@@ -46,7 +46,8 @@ lease, then one dibs booted, then a shut-down one, newest runtime first. dibs ne
 on its own; only doctor --delete-unavailable and --delete-stale-runtimes delete, and only what doctor flagged.
 take --boot boots the simulators and emulators it leases (simctl boot and bootstatus; an emulator on a free even console
 port from 5554, headless with --headless or outside a graphical session) and answers when they are ready; it refuses a boot
-past limits.max_booted or limits.memory_budget_gb (exit 14). give shuts down only what dibs booted, unless --keep-booted.
+past limits.max_booted or limits.memory_budget_gb (exit 14). An emulator dibs booted within limits.boot_timeout_sec that its
+last holder left running is ended and booted again for the next one; its saved data stays. give shuts down only what dibs booted, unless --keep-booted.
 run holds its --take leases and pool slot while the command runs and kills the command's whole process group at the end.
 SIGTERM to run ends the group early: what still runs 10 s later gets SIGKILL.
 Output is JSON on stdout. A resource a|b takes the first free of a and b; busy when none is. port+N is the port N above
@@ -139,21 +140,24 @@ async function main(argv: string[]): Promise<number> {
   // Boots what a take planned. A failed boot shuts down what this call started and gives back what it leased, so a
   // refused take leaves nothing behind.
   const bootPlanned = async (plan: BootPlan, o: ReturnType<typeof owner>) => {
-    const started: typeof plan.targets = [];
+    const rows = new Map(bootRows(db).map((r) => [r.key, r]));
+    const started: BootRow[] = [];
     try {
       for (const t of plan.targets) {
-        if (!t.resume) started.push(t);
+        const row = rows.get(t.key)!;
+        if (!t.resume) started.push(row);
+        if (t.restart) started.push(await endLeftRunning(db, row, io(), deps.now));
         await bootDevice(t, io(), { headless: values.headless, timeoutSec: plan.limits.boot_timeout_sec, logPath: emulatorLog(home, t.key) });
       }
     } catch (e) {
-      // A shutdown that fails keeps its row (due), so reap ends the device later; a boot of an earlier call is not ours to end.
-      const keys = new Set(started.map((t) => t.key));
-      const rows = tx(db, () => {
-        const mine = bootRows(db).filter((r) => keys.has(r.key));
+      // A shutdown that fails keeps its row (due), so reap ends the device later; a boot of an earlier call is not ours to end,
+      // nor is one of a later holder who restarted the emulator under us: that one has the same serial and another booted_at.
+      const failed = tx(db, () => {
+        const mine = bootRows(db).filter((r) => started.some((s) => s.key === r.key && s.booted_at === r.booted_at));
         for (const r of mine) db.prepare('DELETE FROM booted WHERE key = ?').run(r.key);
         return mine;
       });
-      if (rows.length) shutdownRows(db, rows, io(), deps.now());
+      if (failed.length) shutdownRows(db, failed, io(), deps.now());
       giveOwn(db, o, plan.created);
       throw e;
     }

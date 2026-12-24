@@ -5,7 +5,7 @@ import type { Limits } from './inventory.ts';
 import type { Platform } from './devices.ts';
 import { MachineError } from './errors.ts';
 import { sweep, tx, type Deps, type Lease } from './registry.ts';
-import { shutdownDevice, type BootIo, type BootTarget, type ShutdownResult } from './boot.ts';
+import { emulatorEnded, shutdownDevice, type BootIo, type BootTarget, type ShutdownResult } from './boot.ts';
 
 // A device dibs booted. The row is written before the boot starts, so a crash in between leaves a trace that `reap` and
 // `doctor` read instead of a simulator nobody can account for. `idle_since` is null while someone holds the lease.
@@ -16,7 +16,17 @@ export const rowOf = (r: BootRow): BootTarget => ({ resource: r.resource, platfo
 // A row of a device that is not running is dropped, but not while its boot may still be in progress.
 export const BOOT_GRACE_MS = 10 * 60_000;
 
+// `due` of an emulator the last holder left running and the new one must not get as it is. It stays until the restart has
+// begun, so a take killed before that restarts it when it is run again.
+export const RESTART_DUE = 2;
+
 export const bootRows = (db: DatabaseSync): BootRow[] => db.prepare('SELECT * FROM booted ORDER BY booted_at').all() as BootRow[];
+
+const putRow = (db: DatabaseSync, r: BootRow): void => {
+  db.prepare('INSERT OR REPLACE INTO booted (key, resource, platform, serial, port, booted_at, idle_since, due) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(
+    r.key, r.resource, r.platform, r.serial, r.port, r.booted_at, r.idle_since, r.due,
+  );
+};
 
 // hw.memsize, which is what Node reports as total memory on macOS.
 export const memoryBudgetGb = (l: Limits, totalBytes = totalmem()): number => l.memory_budget_gb ?? totalBytes / 2 ** 30 / 2;
@@ -64,13 +74,19 @@ export function afterGive(db: DatabaseSync, given: Lease[], keep: boolean, now: 
 export function shutdownRows(db: DatabaseSync, rows: BootRow[], io: BootIo, now: string): ShutdownResult[] {
   return rows.map((r) => {
     const res = shutdownDevice(rowOf(r), io);
-    if (!res.ok) {
-      db.prepare('INSERT OR REPLACE INTO booted (key, resource, platform, serial, port, booted_at, idle_since, due) VALUES (?, ?, ?, ?, ?, ?, ?, 1)').run(
-        r.key, r.resource, r.platform, r.serial, r.port, r.booted_at, now,
-      );
-    }
+    if (!res.ok) putRow(db, { ...r, idle_since: now, due: 1 });
     return res;
   });
+}
+
+// Ends an emulator its last holder left running, and returns the row of the boot that follows on the same console port.
+export async function endLeftRunning(db: DatabaseSync, r: BootRow, io: BootIo, now: () => string): Promise<BootRow> {
+  const res = shutdownRows(db, [r], io, now())[0]!;
+  if (!res.ok) throw new MachineError('boot-failed', `the last holder left ${r.resource} running and it could not be ended: ${res.error}`, { resource: r.resource });
+  await emulatorEnded(rowOf(r), io);
+  const next = { ...r, booted_at: now(), idle_since: null, due: 0 };
+  putRow(db, next);
+  return next;
 }
 
 // Shuts down what dibs booted and nobody has held for idle_minutes; drops rows of devices that no longer run.

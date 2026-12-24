@@ -30,8 +30,9 @@ export function run(tool: string, cmd: string, args: string[], okStatuses: numbe
 // Not netstat: started by node it lists no TCP socket at all (2026-11-23).
 // shortcut: lsof without root sees only this user's processes; the person and the agents are one user on a typical Mac.
 // Upgrade to a bind probe when a runner runs as another user.
+export const LISTENING_ARGS = ['-nP', '-iTCP', '-sTCP:LISTEN', '-Fn'];
 export function listeningPorts(deadline?: number): Set<number> {
-  return parseListening(run('lsof', 'lsof', ['-nP', '-iTCP', '-sTCP:LISTEN', '-Fn'], [0, 1], TIMEOUT_MS, deadline)); // exit 1 when none: empty
+  return parseListening(run('lsof', 'lsof', LISTENING_ARGS, [0, 1], TIMEOUT_MS, deadline)); // exit 1 when none: empty
 }
 
 // `lsof -Fn`: one `n<address>:<port>` line per socket.
