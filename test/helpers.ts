@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
@@ -147,7 +147,8 @@ export function stubDiscovery(o: { simctl: unknown; capabilities: Record<string,
 // ios-booted.txt (udids), emus.json (serial -> avd name), listening.txt (ports), session.txt (launchctl managername),
 // and the switches fail-boot.txt, hang-bootstatus.txt, still-booting.txt, name-of-<serial>.txt and slow-end.txt (ms an emulator stays
 // listed after a kill, silent on its console, as a real one does for about 1500). Every call is appended to calls.log.
-// The stand-in emulator stays alive until `adb emu kill` ends it, as a real one does.
+// The stand-in emulator stays alive until `adb emu kill` ends it, as a real one does, or until the test process that made
+// it is gone: dibs starts it detached, so an interrupt does not reach it, and nothing else knows every one that was started.
 export function stubLifecycle(o: Parameters<typeof stubDiscovery>[0] & { runtimes?: unknown; aqua?: boolean }) {
   const t = stubDiscovery(o);
   const state = join(t.bin, 'state');
@@ -200,7 +201,7 @@ if (has('fail-emulator.txt')) process.exit(1);
 saveEmus({ ...emus(), ['emulator-' + port]: avd });
 fs.writeFileSync(state + '/pid-emulator-' + port + '.txt', String(process.pid));
 fs.rmSync(state + '/ending-emulator-' + port + '.txt', { force: true });
-setInterval(() => {}, 1000);
+setInterval(() => { try { process.kill(${process.pid}, 0); } catch { process.exit(); } }, 200);
 `);
   // One line per caller, so a test can tell how many dibs processes wait for a port.
   node('lsof', `
@@ -218,15 +219,5 @@ for (const p of ports) console.log('n*:' + p);
       return '';
     }
   };
-  // Ends the stand-in emulators a test left running.
-  const cleanup = () => {
-    for (const f of readdirSync(state).filter((n) => n.startsWith('pid-'))) {
-      try {
-        process.kill(Number(readFileSync(join(state, f), 'utf8')), 'SIGKILL');
-      } catch {
-        // already gone
-      }
-    }
-  };
-  return { ...t, state, set, callLog, cleanup, booted: () => readFileSync(join(state, 'ios-booted.txt'), 'utf8').split('\n').filter(Boolean), emus: () => JSON.parse(readFileSync(join(state, 'emus.json'), 'utf8')) as Record<string, string> };
+  return { ...t, state, set, callLog, booted: () => readFileSync(join(state, 'ios-booted.txt'), 'utf8').split('\n').filter(Boolean), emus: () => JSON.parse(readFileSync(join(state, 'emus.json'), 'utf8')) as Record<string, string> };
 }
