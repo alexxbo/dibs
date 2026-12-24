@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Sets the release url and sha256 in a Homebrew formula: update-formula.sh <formula.rb> <version> <sha256>.
-# The release workflow runs it on a checkout of the tap. Only those two lines change.
+# The release workflow runs it on Linux, on a checkout of the tap. Only those two lines change.
 set -euo pipefail
 (( $# == 3 )) || { echo "usage: $0 <formula.rb> <version> <sha256>" >&2; exit 2; }
 FORMULA="$1" VERSION="$2" SHA="$3"

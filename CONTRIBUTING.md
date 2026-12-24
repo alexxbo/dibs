@@ -39,6 +39,13 @@ a scratch home folder. Never point a test at your real `~/.machine`. `AGENTS.md`
   section of the tag's version and fails when there is none.
 - Code comments record decisions, not what the code says.
 
+## When GitHub has no free macOS machine
+
+GitHub cancels a job that gets no machine for 15 minutes, before any step runs. The workflow *Rerun unacquired jobs* then
+reruns it, up to attempt 10, for CI and for releases. Wait for that: a merge needs a green `build`, and a release needs no
+new tag. After attempt 10, a maintainer selects *Re-run failed jobs* on the run. A job that started and failed is not
+rerun: read its log.
+
 ## Releases
 
 A maintainer moves *Unreleased* under the new version in `CHANGELOG.md`, then pushes a tag `vX.Y.Z` (a tag with a `-`

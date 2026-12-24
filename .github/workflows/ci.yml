@@ -10,7 +10,9 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-15
+    # In December 2026, 18 of 25 jobs on macos-15 (arm64) got no machine, against 4 of 22 on macos-15-intel. dibs has no
+    # native code, and the gate a contributor runs before a pull request covers arm64.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

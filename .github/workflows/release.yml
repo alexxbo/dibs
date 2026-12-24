@@ -9,7 +9,8 @@ permissions:
 
 jobs:
   release:
-    runs-on: macos-15
+    # The same image as CI; ci.yml has the reason.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -44,7 +45,7 @@ jobs:
   # A separate job so "Re-run failed jobs" repeats only the formula bump: the release above already exists.
   formula:
     needs: release
-    runs-on: macos-15
+    runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
