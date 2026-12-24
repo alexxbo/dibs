@@ -174,7 +174,8 @@ async function main(argv: string[]): Promise<number> {
     if (failed.length) shutdownRows(db, failed, io(), deps.now());
     // The call that claimed a restart may still be booting it: the lease stays with that boot.
     const theirs = bootRows(db).map((r) => r.resource).filter((r) => yielded.includes(r));
-    giveOwn(db, o, plan.created.filter((r) => !theirs.includes(r)));
+    // A device this call did not start keeps running: its idle time starts again, or no reap would ever end it.
+    afterGive(db, giveOwn(db, o, plan.created.filter((r) => !theirs.includes(r))), true, deps.now());
     throw failure;
   };
   const newPlan = (): BootPlan => ({ limits: inventory().limits, boot: values.boot, targets: [], created: [] });

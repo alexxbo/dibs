@@ -9,6 +9,8 @@ All notable changes to this project are documented here. The format follows
 ### Fixed
 
 - When the registry stays locked for 15 seconds just after `dibs run --pool` started its command, dibs ends the command's process group, then gives the leases back and exits 11. Before, it gave the leases and the slot back while the command ran on, and did not exit until the command ended.
+- When `dibs take --boot` or `dibs run --boot` fails, a device it leased that was already running starts its idle time again,
+  so dibs shuts it down after `limits.idle_minutes`. Before, that device ran until someone took it and gave it back.
 
 ## [0.2.1] - 2026-12-24
 
