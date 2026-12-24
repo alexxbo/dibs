@@ -452,6 +452,21 @@ test('a simulator a failed take --boot never started, and that someone booted by
   assert.deepEqual(m.tools.booted(), [SE]);
 });
 
+// Source: the same rule, found in review for a simulator that still has the record of an earlier boot.
+test('a simulator dibs booted earlier, shut down by hand and then only recorded by a failed take --boot, is not reaped once someone boots it by hand', async () => {
+  const m = machine('limits: {idle_minutes: 10}\n');
+  expectExit(await m.dibs(['take', SE, '--boot', '--run', 'a']), 0);
+  expectExit(await m.dibs(['give', '--run', 'a', '--keep-booted']), 0);
+  m.tools.set('ios-booted.txt', '');
+  m.tools.set('fail-emulator.txt');
+  expectExit(await m.dibs(['take', 'Pixel_10', SE, '--boot', '--run', 'b']), 13);
+  assert.equal(calls(m, /simctl boot /).length, 1);
+  m.tools.set('ios-booted.txt', SE);
+  writeFileSync(join(m.home, 'inventory.yaml'), withBudget('limits: {idle_minutes: 0.0001}\n')); // any idle time is over now
+  assert.deepEqual(json(await m.dibs(['reap'])).shutdown, []);
+  assert.deepEqual(m.tools.booted(), [SE]);
+});
+
 test('a shutdown that fails is retried by the next reap with no idle time left to wait', async () => {
   const m = machine('limits: {idle_minutes: 0}\n');
   expectExit(await m.dibs(['take', SE, '--boot', '--run', 'a']), 0);
