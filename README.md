@@ -143,7 +143,7 @@ SIGTERM, SIGINT (Ctrl-C) or SIGHUP while `take --boot` or `run --boot` waits for
 shuts down what the call started, gives back what it leased and exits 143, 130 or 129; `run` does not start its command. A
 device that another owner has leased since, or that a later call of the same owner took again after a give, stays with that
 holder. A device or port that another call of the same owner uses stays too (see "Overlapping calls" below). This takes a few
-seconds, so a caller that also sends SIGKILL should wait 10 seconds first.
+seconds, so a caller that also sends SIGKILL should wait 15 seconds first.
 
 ### Booting, limits and idle shutdown
 
