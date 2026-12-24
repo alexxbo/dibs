@@ -41,6 +41,15 @@ All notable changes to this project are documented here. The format follows
   killed or stopped by a signal.
 - A second `take --boot` of the same owner that comes while the first one still boots another device starts its device at once and
   keeps it when the first call fails. Before, it waited for a boot that never started, and its lease was given back.
+- When a `dibs take --boot` or `dibs run --boot` fails or gets a signal, it no longer shuts down a device or gives back a lease that
+  another call of the same owner got or still waits for. Before, that second call exited 0, and its device and lease were gone soon
+  after, so another owner could take the device. If all the calls fail, the last one shuts down what they started and gives back
+  what they leased. dibs notes the calls in a new table of the registry. The schema stays 4, so version 0.2.1 can go on using the
+  same registry.
+- A take of a device that a failed `take --boot` of the same owner is still shutting down is busy (exit 2), so `take --wait` waits
+  and then gets it. Before, it exited 0 with a device that was about to go.
+- A `take --boot` whose emulator does not boot exits once that emulator has ended, which can take up to 10 seconds. Before, it
+  exited while the emulator could still run for 16 seconds, and a take in that time could not start it again.
 - A `take --boot` whose lease is gone, given back or leased by another owner, starts no more devices and exits 13. The next holder
   starts them itself; it no longer depends on that call. What the call had booted by then runs until the next take or
   `limits.idle_minutes`.

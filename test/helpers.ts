@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -219,7 +219,11 @@ if (ports.length === 0) process.exit(1);
 for (const p of ports) console.log('n*:' + p);
 `);
   node('launchctl', `console.log(read('session.txt'));`);
-  const set = (file: string, text = '') => writeFileSync(join(state, file), text);
+  // Renamed into place: a held stand-in that read a half-written hold.txt would go on.
+  const set = (file: string, text = '') => {
+    writeFileSync(join(t.bin, 'next'), text);
+    renameSync(join(t.bin, 'next'), join(state, file));
+  };
   const callLog = () => {
     try {
       return readFileSync(t.log, 'utf8');

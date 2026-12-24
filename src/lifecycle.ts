@@ -56,7 +56,7 @@ export const markIdle = (db: DatabaseSync, resources: string[], now: string): vo
 
 // This process as a lease owner. Where a sandbox blocks `ps` the start time stays empty, and sweep judges the owner by its
 // pid alone.
-const self = (): string => {
+export const thisProcess = (): string => {
   try {
     return processOwnerId(process.pid, processStart(process.pid) ?? '');
   } catch {
@@ -69,7 +69,7 @@ const self = (): string => {
 // on, so when this process is killed the next reap finishes the shutdown.
 function claimForShutdown(db: DatabaseSync, r: BootRow, now: string): void {
   putRow(db, { ...r, idle_since: now, due: 1 });
-  db.prepare("INSERT INTO leases (resource, owner_type, owner_id, note, taken_at) VALUES (?, 'process', ?, 'dibs is shutting it down', ?)").run(r.resource, self(), now);
+  db.prepare("INSERT INTO leases (resource, owner_type, owner_id, note, taken_at) VALUES (?, 'process', ?, 'dibs is shutting it down', ?)").run(r.resource, thisProcess(), now);
 }
 
 // After a give: a device dibs booted that nobody holds now. With keep it stays running and starts its idle time;
@@ -101,7 +101,7 @@ export function shutdownRows(db: DatabaseSync, rows: BootRow[], io: BootIo, now:
       const newer = bootRows(db).some((x) => x.key === r.key && x.due !== 1);
       if (!newer && res.ok) db.prepare('DELETE FROM booted WHERE key = ?').run(r.key);
       else if (!newer) putRow(db, { ...r, idle_since: now, due: 1 });
-      db.prepare("DELETE FROM leases WHERE resource = ? AND owner_type = 'process' AND owner_id = ?").run(r.resource, self());
+      db.prepare("DELETE FROM leases WHERE resource = ? AND owner_type = 'process' AND owner_id = ?").run(r.resource, thisProcess());
     });
     return res;
   });

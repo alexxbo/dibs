@@ -67,12 +67,13 @@ test('after the migration a process owner can lease, and a second open changes n
   assert.equal(got[0]!.owner_type, 'process');
 });
 
-// Source: dibs is upgraded while version 0.2.1 has leases in the file, which has schema 4 but no table of what a run's command took.
+// Source: dibs is upgraded while version 0.2.1 has leases in the file, which has schema 4 but neither the table of what a run's
+// command took nor the one of the calls that still boot.
 test('a registry that 0.2.1 wrote tells what the command of one run took from what another run took, until that lease is given back', () => {
   const { home, db: old, deps } = setup();
   const owner = { type: 'run', id: 'a' } as const;
   const first = take(old, inv, owner, ['iphone-real'], null, deps);
-  old.exec('DROP TABLE taken_in_runs');
+  old.exec('DROP TABLE taken_in_runs; DROP TABLE open_calls');
   old.close();
   const db = openRegistry(home);
   give(db, owner, [], false);

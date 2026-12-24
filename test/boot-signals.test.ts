@@ -1,5 +1,6 @@
 // Intent: a dibs that gets SIGTERM, SIGINT or SIGHUP while it boots a device gives back what it leased and shuts down what it started.
 // Source: a caller whose timeout fired during a slow `dibs run --take ... --boot` left the lease and the simulator behind.
+// What another call of the same owner uses stays: the second group.
 // The tools are stateful stand-ins (stubLifecycle): no test boots a real simulator or emulator.
 import assert from 'node:assert/strict';
 import type { ChildProcess } from 'node:child_process';
@@ -193,6 +194,156 @@ test('a signal while dibs boots a device', { concurrency: true }, async (t) => {
       await until('the second try', () => probes() === before + 2);
       interrupted(await take.signal('SIGTERM'), 143);
       assert.deepEqual(await m.leases(), [['emu', 'holder'], ['sim', 'holder']]);
+    }),
+  ]);
+});
+
+// Source: while a take --boot waited for its emulator, a second one of the same owner exited 0 with the simulator that was ready. Then the
+// emulator failed, and the first call shut that simulator down and gave its lease back. Other owners could take it.
+test('a call that ends before its devices are ready, while another call of its owner uses one of them', { concurrency: true }, async (t) => {
+  type Machine = ReturnType<typeof machine>;
+  // Devices boot in the order they are named, so a simulator named before the emulator is ready once this returns.
+  const waitingForEmulator = async (m: Machine, ...args: string[]) => {
+    m.tools.set('still-booting.txt');
+    const call = m.start(...args);
+    await until('the emulator is listed', () => SERIAL in m.tools.emus());
+    return call;
+  };
+  const emulatorReady = (m: Machine) => rmSync(join(m.tools.state, 'still-booting.txt'));
+  const bothWaitFor = async (m: Machine, resource: string) => {
+    const calls = openRegistry(m.home).prepare('SELECT count(*) AS n FROM open_calls WHERE resource = ?');
+    await until(`two calls boot ${resource}`, () => (calls.get(resource) as { n: number }).n === 2);
+  };
+  const starts = (m: Machine) => m.tools.callLog().match(/emulator -avd/g)!.length;
+
+  await Promise.all([
+    t.test('its boot fails: the simulator another take --boot was answered with stays on and leased', async () => {
+      const m = machine();
+      const first = await waitingForEmulator(m, 'take', 'sim', 'emu', '--boot', '--run', 'x');
+      expectExit(await m.dibs('take', 'sim', '--boot', '--run', 'x'), 0);
+      process.kill(m.emulator(), 'SIGKILL');
+      expectExit(await first.ended, 13);
+      assert.deepEqual(await m.leases(), [['sim', 'x']]);
+      assert.deepEqual(m.tools.booted(), [SIM]);
+      expectExit(await m.dibs('take', 'sim', '--run', 'y'), 2);
+      expectExit(await m.dibs('give', '--run', 'x'), 0);
+      assert.deepEqual(m.tools.booted(), []);
+    }),
+
+    t.test('SIGTERM: the simulator and the port a take without --boot was answered with stay', async () => {
+      const m = machine();
+      const first = await waitingForEmulator(m, 'take', 'sim', 'port', 'emu', '--boot', '--run', 'x');
+      const second = await m.dibs('take', 'sim', 'port', '--run', 'x');
+      expectExit(second, 0);
+      interrupted(await first.signal('SIGTERM'), 143);
+      const answered = json(second).leases.map((l: { resource: string }) => [l.resource, 'x']);
+      assert.equal(answered.length, 2);
+      assert.deepEqual(await m.leases(), answered.sort());
+      assert.deepEqual([m.tools.booted(), m.tools.emus()], [[SIM], {}]);
+    }),
+
+    t.test('SIGINT: a take --boot that still waits for the emulator the first call started gets it', async () => {
+      const m = machine();
+      const first = await waitingForEmulator(m, 'take', 'emu', '--boot', '--run', 'x');
+      const second = m.start('take', 'emu', '--boot', '--run', 'x');
+      await bothWaitFor(m, 'emu');
+      interrupted(await first.signal('SIGINT'), 130);
+      emulatorReady(m);
+      expectExit(await second.ended, 0);
+      assert.equal(alive(m.emulator()), true);
+      assert.equal(starts(m), 1);
+      assert.deepEqual(await m.leases(), [['emu', 'x']]);
+    }),
+
+    t.test('its time is up: a take --boot with time left gets the emulator', async () => {
+      const m = machine();
+      writeFileSync(join(m.home, 'inventory.yaml'), INVENTORY.replace('boot_timeout_sec: 60', 'boot_timeout_sec: 10'));
+      const first = await waitingForEmulator(m, 'take', 'emu', '--boot', '--run', 'x');
+      writeFileSync(join(m.home, 'inventory.yaml'), INVENTORY);
+      const second = m.start('take', 'emu', '--boot', '--run', 'x');
+      await bothWaitFor(m, 'emu');
+      const failed = await first.ended;
+      expectExit(failed, 13);
+      assert.match(errorJson(failed).message, /did not boot within 10s/);
+      emulatorReady(m);
+      expectExit(await second.ended, 0);
+      assert.equal(alive(m.emulator()), true);
+      assert.equal(starts(m), 1);
+      assert.deepEqual(await m.leases(), [['emu', 'x']]);
+    }),
+
+    // The first call has the only handle on an emulator adb does not know: left running, nobody could end it.
+    t.test('SIGTERM: an emulator adb does not list ends, also when another call waits for it', async () => {
+      const m = machine();
+      const first = await waitingForEmulator(m, 'take', 'emu', '--boot', '--run', 'x');
+      m.tools.set('emus.json', '{}');
+      const second = m.start('take', 'emu', '--boot', '--run', 'x');
+      await bothWaitFor(m, 'emu');
+      interrupted(await first.signal('SIGTERM'), 143);
+      assert.equal(alive(m.emulator()), false);
+      interrupted(await second.signal('SIGTERM'), 143);
+      assert.deepEqual(await m.leases(), []);
+    }),
+
+    ...(['SIGTERM', 'SIGKILL'] as const).map((sig) =>
+      t.test(`${sig}, then the call that also waited gets SIGTERM: nothing is left`, async () => {
+        const m = machine();
+        const first = await waitingForEmulator(m, 'take', 'sim', 'emu', '--boot', '--run', 'x');
+        const second = m.start('take', 'sim', 'emu', '--boot', '--run', 'x');
+        await bothWaitFor(m, 'emu');
+        await first.signal(sig);
+        assert.deepEqual(await m.leases(), [['emu', 'x'], ['sim', 'x']]);
+        interrupted(await second.signal('SIGTERM'), 143);
+        assert.deepEqual(await m.leases(), []);
+        assert.deepEqual([m.tools.booted(), m.tools.emus()], [[], {}]);
+        assert.equal(alive(m.emulator()), false);
+      })),
+
+    t.test('SIGTERM to the second call: the first one goes on and keeps its devices', async () => {
+      const m = machine();
+      const first = await waitingForEmulator(m, 'take', 'sim', 'emu', '--boot', '--run', 'x');
+      const second = m.start('take', 'sim', 'emu', '--boot', '--run', 'x');
+      await bothWaitFor(m, 'emu');
+      interrupted(await second.signal('SIGTERM'), 143);
+      emulatorReady(m);
+      expectExit(await first.ended, 0);
+      assert.deepEqual(await m.leases(), [['emu', 'x'], ['sim', 'x']]);
+      assert.deepEqual([m.tools.booted(), Object.keys(m.tools.emus())], [[SIM], [SERIAL]]);
+    }),
+
+    t.test('SIGTERM: a dibs run keeps the simulator while its command runs, and gives it back at the end', async () => {
+      const m = machine();
+      const first = await waitingForEmulator(m, 'take', 'sim', 'emu', '--boot', '--run', 'x');
+      const [started, go] = [join(m.home, 'started.txt'), join(m.home, 'go.txt')];
+      // At most 30 s: if this test fails before it writes the file, the command must still end.
+      const command = 'echo > "$1"; i=0; while [ ! -e "$2" ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done';
+      const run = m.start('run', '--take', 'sim', '--run', 'x', '--', '/bin/sh', '-c', command, 'sh', started, go);
+      await until('the command runs', () => existsSync(started));
+      interrupted(await first.signal('SIGTERM'), 143);
+      assert.deepEqual(await m.leases(), [['sim', 'x']]);
+      assert.deepEqual(m.tools.booted(), [SIM]);
+      writeFileSync(go, '');
+      expectExit(await run.ended, 0);
+      assert.deepEqual(await m.leases(), []);
+      assert.deepEqual(m.tools.booted(), []);
+    }),
+
+    t.test('a take that comes while the ended call shuts the simulator down is busy, and with --wait it boots the simulator again', async () => {
+      const m = machine();
+      m.tools.set('hang-bootstatus.txt');
+      m.tools.set('hold-shutdown.txt');
+      const first = m.start('take', 'sim', '--boot', '--run', 'x');
+      await until('simctl waits', () => m.tools.callLog().includes('bootstatus'));
+      const ended = first.signal('SIGTERM');
+      await until('the shutdown began', () => m.tools.callLog().includes('simctl shutdown'));
+      expectExit(await m.dibs('take', 'sim', '--run', 'x'), 2);
+      const next = m.start('take', 'sim', '--boot', '--wait', '30', '--run', 'x');
+      rmSync(join(m.tools.state, 'hang-bootstatus.txt'));
+      rmSync(join(m.tools.state, 'hold-shutdown.txt'));
+      interrupted(await ended, 143);
+      expectExit(await next.ended, 0);
+      assert.deepEqual(m.tools.booted(), [SIM]);
+      assert.deepEqual(await m.leases(), [['sim', 'x']]);
     }),
   ]);
 });

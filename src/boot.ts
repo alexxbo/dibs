@@ -79,8 +79,8 @@ export function freeConsolePort(listening: Set<number>, claimed: Set<number>): n
 const failed = (what: string, detail: unknown) => new MachineError('boot-failed', what, detail);
 const avdNameOf = (io: BootIo, serial: string, limitMs: number) => io.tool('adb', 'adb', ['-s', serial, 'emu', 'avd', 'name'], [0], limitMs).split('\n')[0]?.trim();
 
-// Boots one device and returns when it is ready. A failure leaves whatever started running: the caller shuts it down.
-// `started` gets the emulator process once it runs.
+// Boots one device and returns when it is ready. A failure leaves whatever started running: the caller decides whether another call
+// still waits for the device and ends it otherwise. `started` gets the emulator process once it runs.
 export async function bootDevice(
   t: BootTarget, io: BootIo, o: { headless: boolean; timeoutSec: number; logPath: string; started?: (proc: EmulatorProcess) => void },
 ): Promise<void> {
@@ -105,27 +105,20 @@ export async function bootDevice(
         o.logPath,
       );
   if (proc) o.started?.(proc);
-  try {
-    const deadline = io.now() + limitMs;
-    for (;;) {
-      if (proc?.exited()) throw failed(`the emulator of ${t.resource} exited before it booted; see ${o.logPath}`, { resource: t.resource, log: o.logPath });
-      if (io.now() >= deadline) throw failed(`${t.resource} did not boot within ${o.timeoutSec}s; see ${o.logPath}`, { resource: t.resource, log: o.logPath });
-      try {
-        if (io.tool('adb', 'adb', ['-s', serial, 'shell', 'getprop', 'sys.boot_completed'], [0], 5000).trim() === '1') break;
-      } catch (e) {
-        if (!(e instanceof MachineError)) throw e; // adb answers an error while the emulator has not registered yet
-      }
-      await io.sleep(2000);
+  const deadline = io.now() + limitMs;
+  for (;;) {
+    if (proc?.exited()) throw failed(`the emulator of ${t.resource} exited before it booted; see ${o.logPath}`, { resource: t.resource, log: o.logPath });
+    if (io.now() >= deadline) throw failed(`${t.resource} did not boot within ${o.timeoutSec}s; see ${o.logPath}`, { resource: t.resource, log: o.logPath });
+    try {
+      if (io.tool('adb', 'adb', ['-s', serial, 'shell', 'getprop', 'sys.boot_completed'], [0], 5000).trim() === '1') break;
+    } catch (e) {
+      if (!(e instanceof MachineError)) throw e; // adb answers an error while the emulator has not registered yet
     }
-    // A console port can be taken by another emulator between the probe and our start: never record a serial that is not ours.
-    const name = avdNameOf(io, serial, 5000);
-    if (name !== t.key) throw failed(`${serial} is "${name}", not ${t.key}`, { resource: t.resource, serial });
-  } catch (e) {
-    // The process dibs started may not be listed by adb yet, so no serial can end it: end the process itself.
-    // Not after a signal: the boot itself has not failed, and the next holder of the device may be waiting for it.
-    if (!io.stop.aborted) proc?.kill();
-    throw e;
+    await io.sleep(2000);
   }
+  // A console port can be taken by another emulator between the probe and our start: never record a serial that is not ours.
+  const name = avdNameOf(io, serial, 5000);
+  if (name !== t.key) throw failed(`${serial} is "${name}", not ${t.key}`, { resource: t.resource, serial });
 }
 
 // `adb emu kill` answers before the emulator has ended, and until then neither its AVD nor its console port can be started again.
@@ -171,4 +164,18 @@ export async function endStarting(t: BootTarget, proc: EmulatorProcess, io: Boot
   const limit = ENDING_MS / 1000;
   for (const deadline = io.now() + ENDING_MS; !proc.exited() && io.now() < deadline; await sleep(100)) shutdownDevice(t, io, limit);
   if (proc.pid) await killGroup(proc.pid, ENDING_MS);
+}
+
+// Whether a starting emulator can be left to another call, which has only its serial to end it by. adb may list it a second from now;
+// one that has exited, or that adb does not know by then, is no boot to wait for.
+export async function endableBySerial(t: BootTarget, proc: EmulatorProcess, io: BootIo): Promise<boolean> {
+  for (const deadline = io.now() + ENDING_MS; !proc.exited() && io.now() < deadline; await sleep(100)) {
+    try {
+      const name = avdNameOf(io, t.serial!, ENDING_MS);
+      if (name) return name === t.key;
+    } catch (e) {
+      if (!(e instanceof MachineError)) throw e;
+    }
+  }
+  return false;
 }
