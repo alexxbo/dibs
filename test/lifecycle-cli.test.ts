@@ -413,21 +413,24 @@ for (const [how, command] of Object.entries(AGAIN)) {
   });
 }
 
-test('the end of run leaves a device its owner gave back and took again in another shell while the command ran', async () => {
-  const m = machine();
-  const [runs, end] = [join(m.home, 'runs'), join(m.home, 'end')];
-  const run = m.dibs(['run', '--take', SE, '--boot', '--run', 'a', '--', 'sh', '-c', `touch "${runs}"; until [ -e "${end}" ]; do sleep 0.05; done`]);
-  try {
-    await until('the command runs', () => existsSync(runs));
-    expectExit(await m.dibs(['give', '--run', 'a']), 0);
-    expectExit(await m.dibs(['take', SE, '--boot', '--run', 'a']), 0);
-  } finally {
-    writeFileSync(end, '');
-  }
-  expectExit(await run, 0);
-  assert.deepEqual(await holders(m), [`${SE} a`]);
-  assert.deepEqual(m.tools.booted(), [SE]);
-});
+// Source of the case without a give: "the normal end of a dibs run does not take back a lease that another call of the same owner was answered with".
+for (const [how, before] of [['took', []], ['gave back and took again', [['give', '--run', 'a']]]] as const) {
+  test(`the end of run leaves a device its owner ${how} in another shell while the command ran`, async () => {
+    const m = machine();
+    const [runs, end] = [join(m.home, 'runs'), join(m.home, 'end')];
+    const run = m.dibs(['run', '--take', SE, '--boot', '--run', 'a', '--', 'sh', '-c', `touch "${runs}"; until [ -e "${end}" ]; do sleep 0.05; done`]);
+    try {
+      await until('the command runs', () => existsSync(runs));
+      for (const args of before) expectExit(await m.dibs([...args]), 0);
+      expectExit(await m.dibs(['take', SE, '--boot', '--run', 'a']), 0);
+    } finally {
+      writeFileSync(end, '');
+    }
+    expectExit(await run, 0);
+    assert.deepEqual(await holders(m), [`${SE} a`]);
+    assert.deepEqual(m.tools.booted(), [SE]);
+  });
+}
 
 test('a failed boot ends the emulator process dibs started, not only a serial adb lists', async () => {
   const m = machine();

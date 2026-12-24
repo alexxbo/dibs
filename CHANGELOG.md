@@ -15,6 +15,14 @@ All notable changes to this project are documented here. The format follows
 - When a `take --boot` or `run --boot` of several devices fails or gets a signal, the lease of an emulator that was ready by then goes
   back once that emulator has ended. The same holds for an emulator that another call of the same owner had started. Before, the lease
   went back a few seconds too early, and a take in that time could fail to start the emulator again.
+- When the command of a `dibs run` ends, dibs no longer gives back a device or port that the same owner got in another shell with
+  `take` or `adopt`, and no longer shuts that device down. It stays until you give it back with `dibs give`. A device that two
+  `dibs run` calls share, or that a `take --boot` still waits for, stays until the last of them ends. Before, the second call
+  exited 0, and its device and lease were gone when the command of the first `dibs run` ended. A `take` or `adopt` by the command
+  itself still does not keep the device: it goes with the run.
+- `dibs adopt` of a device that a `take --boot` or `run --boot` of the same owner has leased keeps the device when that call fails
+  or gets a signal. If that call is already shutting the device down, `adopt` is busy (exit 2), as a take is. Before, `adopt` exited
+  0, and its device and lease were gone soon after.
 
 ## [0.2.2] - 2026-12-25
 

@@ -3,7 +3,6 @@ import { parseArgs } from 'node:util';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { existsSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
 import { loadInventory, type Inventory } from './inventory.ts';
 import { buildCatalog, deviceSelectors, isClassSelector, isGroupSelector, platformsOf } from './catalog.ts';
 import { discover, realIo } from './discover.ts';
@@ -11,7 +10,7 @@ import { probeDeadline, type Platform } from './devices.ts';
 import { bootedSims, listeningPorts } from './devices.ts';
 import { EXIT, MachineError } from './errors.ts';
 import { Interrupted, catchSignals, pause, signalsSeen } from './interrupt.ts';
-import { RUNS_ENV, adopt, answerCall, devices, endCall, give, giveOwn, holds, leasedSince, list, openCall, openRegistry, prune, realDeps, take, takeWaiting, tx, type BootPlan, type Lease } from './registry.ts';
+import { RUNS_ENV, adopt, answerCall, devices, endCall, endRun, give, holds, leasedSince, list, openCall, openRegistry, prune, realDeps, startRun, take, takeWaiting, tx, type BootPlan, type Lease } from './registry.ts';
 import { bootDevice, endEmulator, endableBySerial, realBootIo, type BootIo, type BootTarget, type EmulatorProcess } from './boot.ts';
 import { RESTART_DUE, START_DUE, afterGive, bootRows, claimBoot, emulatorLog, endLeftRunning, reap, rowOf, shutdownRows, thisProcess, type BootRow } from './lifecycle.ts';
 import { simulatorHygiene } from './hygiene.ts';
@@ -50,7 +49,8 @@ port from 5554, headless with --headless or outside a graphical session) and ans
 past limits.max_booted or limits.memory_budget_gb (exit 14). An emulator dibs booted within limits.boot_timeout_sec that its
 last holder left running is ended and booted again for the next one; its saved data stays. give shuts down only what dibs booted, unless --keep-booted.
 run holds its --take leases and pool slot while the command runs and kills the command's whole process group at the end. Then it
-gives the leases back, also one that the command itself gave back and took again.
+gives the leases back, also one that the command itself gave back and took again, but not what another call of the same owner
+got or still waits for.
 SIGTERM to run ends the group early: what still runs 10 s later gets SIGKILL. A signal while take --boot or run --boot boots a
 device shuts down what the call started and gives its leases back, except what another call of the same owner uses (exit 128
 plus the signal number).
@@ -188,13 +188,13 @@ async function main(argv: string[]): Promise<number> {
     // Without a lease nothing is ours to end: whoever ended the lease has shut the device down or started its idle time, and a take that has
     // just swept it is about to lease the device. Only a boot cut short goes all the same, or the next take would wait for it. A device
     // the next holder has leased but not restarted still has our booted_at: only the lease tells.
-    // Under a lease the last of its open calls ends what was booted for them. A boot of an earlier call is not theirs, and an emulator
+    // Under a lease the last of the calls that boot ends what was booted for them. A boot of an earlier call is not theirs, and an emulator
     // its last holder left running is only if they leased it: a retry leaves the mark for the next one.
     const ends = (r: BootRow): boolean => {
       if (!holds(db, names(r), own)) return same(r, boot?.row) && !leasedSince(db, r.resource, own);
       const open = own.filter((l) => names(r).includes(l.resource)).map((l) => openCall(db, l, call, deps)).find(Boolean);
       if (!open?.last) return false;
-      return r.due === 0 ? r.booted_at >= open.since : r.due === RESTART_DUE && open.gives && r.key === boot?.target.key;
+      return r.due === 0 ? r.booted_at >= open.since : r.due === RESTART_DUE && open.goes && r.key === boot?.target.key;
     };
     // In one transaction, or a take that is still probing joins a boot that has just been given up. The devices this call has to end stay
     // leased and due until they are down: a take of the same owner is busy until then, and a dibs killed before that leaves them to reap.
@@ -267,7 +267,7 @@ async function main(argv: string[]): Promise<number> {
         if (values.boot) catchSignals(stop);
         const leases = await takeUntilStop(attempt, wait);
         await bootPlanned(plan, leases);
-        if (call) answerCall(db, leases, call);
+        if (call) answerCall(db, leases, call, deps);
         out({ leases, ...(values.boot && { booted: bootRows(db).filter((r) => plan.targets.some((t) => t.key === r.key)).map((r) => ({ resource: r.resource, platform: r.platform, serial: r.serial })) }) });
         return 0;
       }
@@ -299,10 +299,8 @@ async function main(argv: string[]): Promise<number> {
         const takes = values.take ?? [];
         if (!values.pool && takes.length === 0) throw new Error('run needs --pool <name> or --take <selector>');
         const o = owner();
-        let given: Lease[] = [];
-        let joined: Lease[] = []; // taken by a call that still boots: this run ends without them as that call would
+        let own: Lease[] = []; // the leases that go with this run
         const call = thisProcess();
-        const run = randomUUID();
         const hooks = takes.length === 0 ? {} : {
           setup: async () => {
             const inv = withDevices(takes);
@@ -316,16 +314,14 @@ async function main(argv: string[]): Promise<number> {
             if (values.boot) catchSignals(stop);
             const leases = await takeUntilStop(attempt, wait);
             await bootPlanned(p, leases); // gives back by itself what a failed boot leased, and only what no other call still uses
-            given = p.created;
-            joined = leases.filter((l) => !given.some((g) => g.resource === l.resource) && openCall(db, l, call, deps)?.gives);
-            answerCall(db, leases.filter((l) => !joined.includes(l)), call);
-            return { ...Object.fromEntries(envVars(ownerEnv(db, inv, o))), [RUNS_ENV]: [...(deps.runs ?? []), run].join(',') };
+            own = leases; // for the teardown, if startRun finds the registry locked
+            own = startRun(db, leases, call, deps);
+            return { ...Object.fromEntries(envVars(ownerEnv(db, inv, o))), [RUNS_ENV]: [...(deps.runs ?? []), call].join(',') };
           },
-          // Only what this run or its command took is given back, and only a device dibs booted is shut down.
+          // Only a device dibs booted is shut down.
           teardown: async () => {
-            if (given.length + joined.length === 0) return;
-            const leases = [...giveOwn(db, given, run), ...tx(db, () => endCall(db, joined, call, deps))];
-            const claimed = afterGive(db, leases, values['keep-booted'], deps.now());
+            if (own.length === 0) return;
+            const claimed = afterGive(db, endRun(db, own, call, deps), values['keep-booted'], deps.now());
             if (claimed.length) shutdownRows(db, claimed, io(), deps.now());
           },
         };

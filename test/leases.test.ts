@@ -7,7 +7,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseListening } from '../src/devices.ts';
-import { MachineError, devices, endCall, give, list, openRegistry, take, tx, type BootPlan, type Deps, type Owner } from '../src/registry.ts';
+import { MachineError, adopt, answerCall, devices, endCall, endRun, give, list, openRegistry, startRun, take, tx, type BootPlan, type Deps, type Owner } from '../src/registry.ts';
 import { alive, cli, cliHome, code, errorJson, inv, json, scratch, setup } from './helpers.ts';
 
 const run1: Owner = { type: 'run', id: '101' };
@@ -129,6 +129,91 @@ test('a take --boot that fails gives back every port, also with one port in the 
   const leases = bootWithPorts(db, deps, '1:');
   tx(db, () => endCall(db, leases, '1:', deps));
   assert.deepEqual(list(db, alive), []);
+});
+
+// The calls of one owner in several shells, as the CLI makes them. `call` is the id of the dibs process, `inside` the runs whose command makes the call.
+function shells() {
+  let booted = new Set<string>();
+  const { db, deps } = setup({ booted: () => booted });
+  const sim = 'factory-iPhone-16';
+  const noted = (call: string, wanted: string[], boot: boolean, inside: string[]) =>
+    take(db, inv, run1, wanted, null, { ...deps, runs: inside }, { limits: { ...inv.limits, memory_budget_gb: 18 }, boot, call, targets: [], rows: [], created: [] });
+  return {
+    db, deps, sim,
+    on: () => (booted = new Set(['UDID-1'])),
+    held: () => list(db, alive).map((l) => l.resource),
+    noted,
+    take: (inside: string[] = []) => take(db, inv, run1, [sim], null, { ...deps, runs: inside }),
+    takeBoot: (inside: string[] = []) => answerCall(db, noted('9:', [sim], true, inside), '9:', { ...deps, runs: inside }),
+    adopt: (inside: string[] = []) => adopt(db, inv, run1, sim, { ...deps, runs: inside }),
+    // Starts the command of a run and returns what ends it: the answer names what that gave back.
+    run: (call: string, wanted = [sim], inside: string[] = []) => {
+      const own = startRun(db, noted(call, wanted, false, inside), call, { ...deps, runs: inside });
+      return () => endRun(db, own, call, deps).map((l) => l.resource);
+    },
+  };
+}
+
+// Source: "the normal end of a dibs run does not take back a lease that another call of the same owner was answered with".
+for (const how of ['take', 'takeBoot', 'adopt'] as const) {
+  test(`the end of a dibs run leaves the device another shell of its owner got by ${how}, and gives back the port that shell did not ask for`, () => {
+    const s = shells();
+    const end = s.run('1:', [s.sim, 'port']);
+    s.on();
+    s[how]();
+    assert.deepEqual(end(), ['port:19000']);
+    assert.deepEqual(s.held(), [s.sim]);
+  });
+}
+
+test('a dibs run leaves the device another shell got while the run itself still booted', () => {
+  const s = shells();
+  const leases = s.noted('1:', [s.sim, 'port'], true, []);
+  s.takeBoot();
+  const own = startRun(s.db, leases, '1:', s.deps);
+  assert.deepEqual(endRun(s.db, own, '1:', s.deps).map((l) => l.resource), ['port:19000']);
+  assert.deepEqual(s.held(), [s.sim]);
+});
+
+test('a lease that two dibs runs share goes with the last of them, whichever that is', () => {
+  for (const firstEndsFirst of [true, false]) {
+    const s = shells();
+    const [one, two] = [s.run('1:'), s.run('2:')];
+    assert.deepEqual((firstEndsFirst ? one : two)(), []);
+    assert.deepEqual(s.held(), [s.sim]);
+    assert.deepEqual((firstEndsFirst ? two : one)(), [s.sim]);
+  }
+});
+
+// Source: README, when the command ends dibs run gives back what --take leased. A test script that calls dibs itself must not change that.
+test('what the command of a dibs run gets for itself goes with the run', () => {
+  const ways: Record<string, (s: ReturnType<typeof shells>) => unknown> = {
+    take: (s) => s.take(['1:']),
+    'take --boot': (s) => s.takeBoot(['1:']),
+    adopt: (s) => s.adopt(['1:']),
+    'a nested run and a take in it': (s) => {
+      const end = s.run('2:', [s.sim], ['1:']);
+      s.take(['1:', '2:']);
+      assert.deepEqual(end(), []);
+    },
+  };
+  for (const [how, call] of Object.entries(ways)) {
+    const s = shells();
+    const end = s.run('1:');
+    s.on();
+    call(s);
+    assert.deepEqual(end(), [s.sim], how);
+  }
+});
+
+test('the end of a dibs run leaves a device its command gave back and took again, once another shell of its owner got it', () => {
+  const s = shells();
+  const end = s.run('1:');
+  give(s.db, run1, [], false);
+  s.take(['1:']);
+  s.take();
+  assert.deepEqual(end(), []);
+  assert.deepEqual(s.held(), [s.sim]);
 });
 
 test('port+4000 skips a base whose derived port is leased or listening, and needs a port beside it', () => {
