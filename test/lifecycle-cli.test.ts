@@ -189,6 +189,12 @@ const ageIdle = (home: string, minutes: number) => {
   db.prepare('UPDATE booted SET idle_since = ?').run(new Date(Date.now() - minutes * 60_000).toISOString());
   db.close();
 };
+const idleSince = (home: string) => {
+  const db = new DatabaseSync(join(home, 'leases.db'));
+  const row = db.prepare('SELECT idle_since FROM booted').get() as { idle_since: string | null };
+  db.close();
+  return row.idle_since;
+};
 
 test('reap shuts down a device dibs booted once it has been idle for limits.idle_minutes, and not before', async () => {
   const m = machine('limits: {idle_minutes: 30}\n');
@@ -372,18 +378,42 @@ test('a failed boot ends the emulator process dibs started, not only a serial ad
 test('reap starts the idle time of a device whose worktree is gone, then shuts it down once the time is over', async () => {
   const m = machine('limits: {idle_minutes: 10}\n');
   expectExit(await m.dibs(['take', SE, '--boot', '--checkout', join(m.home, 'gone worktree')]), 0);
-  const idle = () => {
-    const db = new DatabaseSync(join(m.home, 'leases.db'));
-    const row = db.prepare('SELECT idle_since FROM booted').get() as { idle_since: string | null };
-    db.close();
-    return row.idle_since;
-  };
-  assert.equal(idle(), null); // the owner is dead but nothing has swept yet
+  assert.equal(idleSince(m.home), null); // the owner is dead but nothing has swept yet
   expectExit(await m.dibs(['reap']), 0);
-  assert.notEqual(idle(), null);
+  assert.notEqual(idleSince(m.home), null);
   assert.deepEqual(m.tools.booted(), [SE]);
   ageIdle(m.home, 11);
   assert.deepEqual(json(await m.dibs(['reap'])).shutdown, [{ resource: SE, ok: true }]);
+});
+
+// Source: review of the emulator restart; a warm simulator leased together with an emulator that did not boot ran on for good.
+for (const [call, args] of [
+  ['take', ['take', SE, 'Pixel_10', '--boot', '--run', 'b']],
+  ['run', ['run', '--take', SE, '--take', 'Pixel_10', '--boot', '--run', 'b', '--', 'true']],
+] as const) {
+  test(`a ${call} --boot that fails starts the idle time of a device it leased that was already running, and reap ends the device after it`, async () => {
+    const m = machine('limits: {idle_minutes: 10}\n');
+    expectExit(await m.dibs(['take', SE, '--boot', '--run', 'a']), 0);
+    expectExit(await m.dibs(['give', '--run', 'a', '--keep-booted']), 0);
+    m.tools.set('fail-emulator.txt');
+    expectExit(await m.dibs([...args]), 13);
+    assert.notEqual(idleSince(m.home), null);
+    assert.deepEqual(json(await m.dibs(['reap'])).shutdown, []);
+    assert.deepEqual(m.tools.booted(), [SE]);
+    ageIdle(m.home, 11);
+    assert.deepEqual(json(await m.dibs(['reap'])).shutdown, [{ resource: SE, ok: true }]);
+  });
+}
+
+// Source: review of that fix; dibs may end only what it booted, and the failed take had only recorded this simulator.
+test('a simulator a failed take --boot never started, and that someone booted by hand since, is not reaped', async () => {
+  const m = machine('limits: {idle_minutes: 0.0001}\n');
+  m.tools.set('fail-emulator.txt');
+  expectExit(await m.dibs(['take', 'Pixel_10', SE, '--boot', '--run', 'a']), 13);
+  assert.deepEqual(calls(m, /simctl boot /), []);
+  m.tools.set('ios-booted.txt', SE);
+  assert.deepEqual(json(await m.dibs(['reap'])).shutdown, []);
+  assert.deepEqual(m.tools.booted(), [SE]);
 });
 
 test('a shutdown that fails is retried by the next reap with no idle time left to wait', async () => {
