@@ -19,8 +19,9 @@ dibs is a macOS CLI (Node.js 24+, TypeScript compiled to `dist/cli.js`, npm pack
   runtime images.
 - `test/` — `node:test` files run directly from the sources; `scripts/` — release notes and the Homebrew formula bump;
   `packaging/dibs.rb` — the formula seed the release workflow copies into the tap on every release.
-- `.github/workflows` — `ci.yml` (tests, typecheck, build, packed install) and `release.yml` (a `v*` tag publishes a
-  release with the npm tarball, then bumps the formula in `alexxbo/homebrew-tap` over the `TAP_DEPLOY_KEY` secret).
+- `.github/workflows` — `ci.yml` (tests, typecheck, build, packed install), `release.yml` (a `v*` tag publishes a
+  release with the npm tarball, then bumps the formula in `alexxbo/homebrew-tap` over the `TAP_DEPLOY_KEY` secret) and
+  `rerun.yml` (reruns a CI or release run whose failed jobs got no machine from GitHub).
 
 Gate: `npm test`, `npm run typecheck`, `npm run build`.
 

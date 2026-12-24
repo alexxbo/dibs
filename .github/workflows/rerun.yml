@@ -1,0 +1,41 @@
+name: Rerun unacquired jobs
+
+# When GitHub has no free macOS machine for 15 minutes, it cancels the job before any step runs: "The job was not
+# acquired by Runner of type hosted even after multiple attempts". This workflow then reruns the failed jobs. A run in
+# which a job started and failed stays red.
+# GitHub takes a workflow_run workflow from the default branch only, so an edit on another branch changes nothing.
+on:
+  workflow_run:
+    workflows: [CI, Release]
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  rerun:
+    # A run with an unacquired job concludes as failure; one that a person cancelled concludes as cancelled.
+    # Ten attempts cover about two and a half hours without a machine.
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 10
+    runs-on: ubuntu-latest
+    steps:
+      - name: Rerun if no failed job got a machine
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          unacquired=$(gh api "repos/$GH_REPO/actions/runs/$RUN/attempts/$ATTEMPT/jobs?per_page=100" --jq '
+            [.jobs[] | select(.conclusion != "success" and .conclusion != "skipped")]
+            | length > 0 and all(.[]; .conclusion == "cancelled" and (.steps | length) == 0)')
+          if [[ "$unacquired" != true ]]; then
+            echo "A job started and failed: run $RUN stays as it is."
+            exit 0
+          fi
+          # A person can rerun it first; GitHub then refuses this request, and there is nothing left to do.
+          if ! gh run rerun "$RUN" --failed; then
+            # Its own assignment, so a failed read fails the step; inside [[ ]] it would read as "not completed".
+            status=$(gh run view "$RUN" --json status --jq .status)
+            [[ "$status" != completed ]]
+          fi

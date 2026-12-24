@@ -5,6 +5,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } fro
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parse } from 'yaml';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const SHA = 'a'.repeat(64);
@@ -80,4 +81,54 @@ test('formula bump: refuses a bad version, a bad checksum and a formula without 
   const bare = join(mkdtempSync(join(tmpdir(), 'dibs formula ')), 'x.rb');
   writeFileSync(bare, 'class X < Formula\nend\n');
   assert.equal(bump(bare, '1.2.3', SHA).status, 1);
+});
+
+// The rerun workflow must repeat a run that got no machine and leave a real failure red. A stand-in gh answers the job
+// list through the workflow's own --jq filter and logs the rerun it is asked for.
+function rerunStep(jobs: object[], gh: { rerunExit?: number; status?: string; viewExit?: number } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'dibs rerun '));
+  const log = join(dir, 'log');
+  writeFileSync(log, '');
+  writeFileSync(join(dir, 'jobs.json'), JSON.stringify({ jobs }));
+  writeFileSync(
+    join(dir, 'gh'),
+    `#!/bin/sh
+case "$1 $2" in
+  "run rerun") shift 2; echo "$*" >> "$LOG"; exit ${gh.rerunExit ?? 0} ;;
+  "run view") echo ${gh.status ?? ''}; exit ${gh.viewExit ?? 0} ;;
+  "api "*) while [ "$1" != --jq ]; do shift; done; exec jq -r "$2" "$JOBS" ;;
+  *) exit 64 ;;
+esac
+`,
+    { mode: 0o755 },
+  );
+  const workflow = parse(readFileSync(join(root, '.github/workflows/rerun.yml'), 'utf8'));
+  // Node gives bash a socket as stdin; bash then takes itself for a remote shell and reads ~/.bashrc, which on GitHub's
+  // macOS image puts the real gh ahead of the stand-in. --norc stops that.
+  const r = spawnSync('bash', ['--norc', '-e', '-c', workflow.jobs.rerun.steps[0].run], {
+    encoding: 'utf8',
+    env: { PATH: `${dir}:${process.env.PATH}`, LOG: log, JOBS: join(dir, 'jobs.json'), GH_REPO: 'o/r', RUN: '7', ATTEMPT: '1' },
+  });
+  return { status: r.status, reruns: readFileSync(log, 'utf8').trim(), stderr: r.stderr };
+}
+const unacquired = { conclusion: 'cancelled', steps: [] };
+const failed = { conclusion: 'failure', steps: [{ name: 'Tests' }] };
+const passed = { conclusion: 'success', steps: [{ name: 'Tests' }] };
+const skipped = { conclusion: 'skipped', steps: [] };
+
+test('rerun: a run whose failed jobs got no machine is rerun once', () => {
+  assert.deepEqual(rerunStep([unacquired]), { status: 0, reruns: '7 --failed', stderr: '' });
+  assert.equal(rerunStep([unacquired, skipped]).reruns, '7 --failed');
+  assert.equal(rerunStep([passed, unacquired]).reruns, '7 --failed');
+});
+
+test('rerun: a run in which a job started and failed stays red', () => {
+  for (const jobs of [[failed], [failed, unacquired], [{ conclusion: 'cancelled', steps: [{ name: 'Tests' }] }]])
+    assert.deepEqual(rerunStep(jobs), { status: 0, reruns: '', stderr: '' });
+});
+
+test('rerun: a refused request is an error only when nobody else reran the run', () => {
+  assert.equal(rerunStep([unacquired], { rerunExit: 1, status: 'queued' }).status, 0);
+  assert.equal(rerunStep([unacquired], { rerunExit: 1, status: 'completed' }).status, 1);
+  assert.equal(rerunStep([unacquired], { rerunExit: 1, viewExit: 1 }).status, 1);
 });
