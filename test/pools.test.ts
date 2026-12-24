@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { validateInventory } from '../src/inventory.ts';
 import { openRegistry } from '../src/registry.ts';
 import { disk, slots, tryAcquire } from '../src/pools.ts';
+import { until } from './helpers.ts';
 
 const cli = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
 const node = process.execPath;
@@ -37,6 +38,11 @@ const job = (log: string, ms: number) => [
   `const f=require('fs');f.appendFileSync(${JSON.stringify(log)},'s '+Date.now()+'\\n');setTimeout(()=>f.appendFileSync(${JSON.stringify(log)},'e '+Date.now()+'\\n'),${ms})`,
 ];
 
+// A command that runs until the test calls endHold, so no step of a test races its end. It ends by itself after a minute
+// or so, which leaves nothing behind when the test process is killed.
+const HOLD = ['sh', '-c', 'for i in $(seq 600); do [ -e "$DIBS_HOME/end" ] && exit; sleep 0.1; done'];
+const endHold = (h: string) => writeFileSync(join(h, 'end'), '');
+
 const maxOverlap = (log: string) => {
   const ev = readFileSync(log, 'utf8').trim().split('\n').map((l) => l.split(' ')).map(([k, t]) => ({ k, t: Number(t) }));
   ev.sort((a, b) => a.t - b.t || (a.k === 'e' ? -1 : 1));
@@ -54,11 +60,17 @@ test('third command of pool test (N=2) waits for a free slot', async () => {
   assert.equal(slots(openRegistry(h)).length, 0, 'slots are freed');
 });
 
+// Source: README, exit code 5.
 test('pool timeout is an error with exit 5', async () => {
   const h = home();
-  const holder = machine(h, ['run', '--pool', 'native-build', '--', node, '-e', 'setTimeout(()=>{},2500)']);
-  await new Promise((r) => setTimeout(r, 700));
-  assert.equal(await machine(h, ['run', '--pool', 'native-build', '--timeout', '0.5', '--', node, '-e', '']), 5);
+  const db = openRegistry(h);
+  const holder = machine(h, ['run', '--pool', 'native-build', '--', ...HOLD]);
+  try {
+    await until('the holder has the slot', () => slots(db).length === 1);
+    assert.equal(await machine(h, ['run', '--pool', 'native-build', '--timeout', '0.5', '--', node, '-e', '']), 5);
+  } finally {
+    endHold(h);
+  }
   assert.equal(await holder, 0);
 });
 
@@ -73,19 +85,25 @@ test('unknown pool is refused; no command is a usage error', async () => {
   assert.equal(await machine(home(), ['run', '--pool', 'test', '--']), 1);
 });
 
+// Source: README, `dibs run` holds the pool slot for as long as the command runs.
 test('slot stays busy while the command lives after dibs is SIGKILLed', async () => {
   const h = home();
-  const p = spawn(node, ['--disable-warning=ExperimentalWarning', cli, 'run', '--pool', 'native-build', '--', node, '-e', 'setTimeout(()=>{},1500)'], {
+  const db = openRegistry(h);
+  const p = spawn(node, ['--disable-warning=ExperimentalWarning', cli, 'run', '--pool', 'native-build', '--', ...HOLD], {
     env: { ...process.env, DIBS_HOME: h, MACHINE_HOME: h, MACHINE_POOLS_HELD: '' },
     stdio: 'ignore',
   });
-  await new Promise((r) => setTimeout(r, 600));
-  p.kill('SIGKILL');
-  await new Promise((r) => p.on('exit', r));
-  const [s] = slots(openRegistry(h));
-  assert.ok(s && s.pid !== p.pid, 'slot moved to the child and survives');
-  await new Promise((r) => setTimeout(r, 1500));
-  assert.equal(slots(openRegistry(h)).length, 0, 'freed after the child ends');
+  const exited = new Promise((r) => p.on('exit', r));
+  try {
+    // dibs holds the slot itself until the command has started. Killed before that, it takes the slot with it.
+    await until('the slot moves to the command', () => slots(db).some((s) => s.pid !== p.pid));
+    p.kill('SIGKILL');
+    await exited;
+    assert.equal(slots(db).length, 1, 'the slot survives dibs');
+  } finally {
+    endHold(h);
+  }
+  await until('the slot is freed after the command ends', () => slots(db).length === 0);
 });
 
 test('command killed by a signal exits 128 + signo', async () => {

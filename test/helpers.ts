@@ -103,6 +103,14 @@ export function stubTools(o: { iosBooted?: string[]; androidBooted?: Record<stri
   return { bin, env: { PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin` } };
 }
 
+export const until = async (what: string, done: () => boolean) => {
+  for (let i = 0; i < 200; i++) {
+    if (done()) return;
+    await new Promise((res) => setTimeout(res, 50));
+  }
+  assert.fail(`never happened: ${what}`);
+};
+
 export function expectExit(r: Run, want: number) {
   assert.equal(r.code, want, `exit ${r.code}, stdout: ${r.stdout}, stderr: ${r.stderr}`);
 }
