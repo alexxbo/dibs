@@ -120,8 +120,10 @@ const io = (log: string[], fail = false): BootIo => ({
     if (fail) throw new MachineError('probe-failed', 'simctl probe failed', { tool: 'simctl', kind: 'failed' });
     return '';
   },
+  slowTool: async () => '',
   startEmulator: () => ({ exited: () => false, kill: () => {} }),
   sleep: async () => {},
+  stop: new AbortController().signal,
   now: Date.now,
   aqua: true,
   emulatorBin: 'emulator',

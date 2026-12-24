@@ -2,7 +2,9 @@ import { spawn, spawnSync } from 'node:child_process';
 import { closeSync, openSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { MachineError } from './errors.ts';
-import { LISTENING_ARGS, parseListening, run, type Platform } from './devices.ts';
+import { ENDING_MS, LISTENING_ARGS, parseListening, run, runUntil, type Platform } from './devices.ts';
+import { pause } from './interrupt.ts';
+import { killGroup } from './pools.ts';
 
 // A device dibs boots or shuts down. `key` is what the platform tool takes: the simulator udid or the AVD name.
 // `resume`: a boot an earlier call started and that may still be going on; it is waited for, not started again.
@@ -12,11 +14,17 @@ export type BootTarget = { resource: string; platform: Platform; key: string; se
 // Console ports of emulators: even, and the adb port is the console port + 1 (Android emulator documentation).
 export const CONSOLE_PORTS = { from: 5554, to: 5682 };
 
+// The emulator process dibs started. It leads a process group of its own; there is no `pid` when it could not start.
+export type EmulatorProcess = { pid?: number; exited: () => boolean; kill: () => void };
+
 export type BootIo = {
   tool: (tool: string, cmd: string, args: string[], okStatuses: number[], limitMs: number) => string;
+  // The same for a tool that can take minutes: `stop` ends it.
+  slowTool: (tool: string, cmd: string, args: string[], okStatuses: number[], limitMs: number) => Promise<string>;
   // Starts an emulator that outlives this process; `exited` is true once it has ended, `kill` ends the process dibs started.
-  startEmulator: (args: string[], logPath: string) => { exited: () => boolean; kill: () => void };
-  sleep: (ms: number) => Promise<void>;
+  startEmulator: (args: string[], logPath: string) => EmulatorProcess;
+  sleep: (ms: number) => Promise<void>; // rejects when `stop` aborts
+  stop: AbortSignal; // aborted by a signal to dibs
   now: () => number;
   aqua: boolean;
   emulatorBin: string;
@@ -26,9 +34,10 @@ export type BootIo = {
 // Background or System, and an emulator window cannot open there.
 export const inAquaSession = (): boolean => spawnSync('launchctl', ['managername'], { encoding: 'utf8' }).stdout?.trim() === 'Aqua';
 
-export function realBootIo(emulatorBin: string): BootIo {
+export function realBootIo(emulatorBin: string, stop: AbortSignal): BootIo {
   return {
     tool: (tool, cmd, args, ok, limitMs) => run(tool, cmd, args, ok, limitMs),
+    slowTool: (tool, cmd, args, ok, limitMs) => runUntil(tool, cmd, args, ok, limitMs, stop),
     startEmulator: (args, logPath) => {
       const fd = openSync(logPath, 'a');
       let exited = false;
@@ -38,6 +47,7 @@ export function realBootIo(emulatorBin: string): BootIo {
       child.on('error', () => (exited = true));
       child.unref();
       return {
+        pid: child.pid,
         exited: () => exited,
         kill: () => {
           try {
@@ -48,7 +58,8 @@ export function realBootIo(emulatorBin: string): BootIo {
         },
       };
     },
-    sleep: (ms) => sleep(ms),
+    sleep: (ms) => pause(ms, stop),
+    stop,
     now: Date.now,
     aqua: inAquaSession(),
     emulatorBin,
@@ -68,13 +79,16 @@ const failed = (what: string, detail: unknown) => new MachineError('boot-failed'
 const avdNameOf = (io: BootIo, serial: string, limitMs: number) => io.tool('adb', 'adb', ['-s', serial, 'emu', 'avd', 'name'], [0], limitMs).split('\n')[0]?.trim();
 
 // Boots one device and returns when it is ready. A failure leaves whatever started running: the caller shuts it down.
-export async function bootDevice(t: BootTarget, io: BootIo, o: { headless: boolean; timeoutSec: number; logPath: string }): Promise<void> {
+// `started` gets the emulator process once it runs.
+export async function bootDevice(
+  t: BootTarget, io: BootIo, o: { headless: boolean; timeoutSec: number; logPath: string; started?: (proc: EmulatorProcess) => void },
+): Promise<void> {
   const limitMs = o.timeoutSec * 1000;
   if (t.platform === 'ios') {
     // 149: already booted (another call raced us): the next step waits for it all the same.
     try {
-      if (!t.resume) io.tool('simctl', 'xcrun', ['simctl', 'boot', t.key], [0, 149], limitMs);
-      io.tool('simctl', 'xcrun', ['simctl', 'bootstatus', t.key, '-b'], [0], limitMs);
+      if (!t.resume) await io.slowTool('simctl', 'xcrun', ['simctl', 'boot', t.key], [0, 149], limitMs);
+      await io.slowTool('simctl', 'xcrun', ['simctl', 'bootstatus', t.key, '-b'], [0], limitMs);
     } catch (e) {
       throw failed(`${t.resource} did not boot: ${(e as Error).message}`, { resource: t.resource });
     }
@@ -89,6 +103,7 @@ export async function bootDevice(t: BootTarget, io: BootIo, o: { headless: boole
         ['-avd', t.key, '-port', String(t.port), '-no-snapshot-save', ...(headless ? ['-no-window', '-gpu', 'swiftshader_indirect'] : [])],
         o.logPath,
       );
+  if (proc) o.started?.(proc);
   try {
     const deadline = io.now() + limitMs;
     for (;;) {
@@ -106,7 +121,8 @@ export async function bootDevice(t: BootTarget, io: BootIo, o: { headless: boole
     if (name !== t.key) throw failed(`${serial} is "${name}", not ${t.key}`, { resource: t.resource, serial });
   } catch (e) {
     // The process dibs started may not be listed by adb yet, so no serial can end it: end the process itself.
-    proc?.kill();
+    // Not after a signal: the boot itself has not failed, and the next holder of the device may be waiting for it.
+    if (!io.stop.aborted) proc?.kill();
     throw e;
   }
 }
@@ -145,4 +161,13 @@ export function shutdownDevice(t: BootTarget, io: BootIo, timeoutSec = 60): Shut
   } catch (e) {
     return { resource: t.resource, ok: false, error: (e as Error).message };
   }
+}
+
+// Ends an emulator dibs started that is not ready yet. A real one ends 2 s after `adb emu kill` but 16 s after SIGTERM, also when
+// the SIGTERM follows the kill, and adb lists it within about a second of its start (2026-12-24). So adb is asked until the
+// process has ended, and signals are only for one that adb cannot end.
+export async function endStarting(t: BootTarget, proc: EmulatorProcess, io: BootIo): Promise<void> {
+  const limit = ENDING_MS / 1000;
+  for (const deadline = io.now() + ENDING_MS; !proc.exited() && io.now() < deadline; await sleep(100)) shutdownDevice(t, io, limit);
+  if (proc.pid) await killGroup(proc.pid, ENDING_MS);
 }
