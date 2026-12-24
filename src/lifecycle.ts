@@ -107,13 +107,16 @@ export function shutdownRows(db: DatabaseSync, rows: BootRow[], io: BootIo, now:
   });
 }
 
-// Claims the boot of a device this call has planned, and returns its row. Null when another call that shares the lease has started it since:
-// that boot is waited for. Another call may also have planned it again, or dropped the row when it failed; this one starts it all
-// the same. Only the lease says whether the device is still this call's to start.
+// Claims the boot of a device this call has planned, and returns its row. Null when another call that shares the lease has started it
+// since: that boot is waited for. Another call may also have planned it again, or dropped the row when it failed; this one starts it all
+// the same. Only the lease says whether the device is still this call's to start. A device another call failed to boot and could not
+// end (due 1) is no boot to wait for: this call fails too, and the next take ends the device first.
 export function claimBoot(db: DatabaseSync, t: BootTarget, own: Lease[], planned: BootRow | undefined, now: string): BootRow | null {
+  const failed = (why: string) => new MachineError('boot-failed', `${t.resource} was not started: ${why}`, { resource: t.resource });
   return tx(db, () => {
-    if (!holds(db, [t.resource, t.key], own)) throw new MachineError('boot-failed', `${t.resource} was not started: its lease is gone`, { resource: t.resource });
+    if (!holds(db, [t.resource, t.key], own)) throw failed('its lease is gone');
     const r = bootRows(db).find((x) => x.key === t.key);
+    if (r?.due === 1) throw failed('another call gave up on it');
     if (r && r.due !== START_DUE && r.booted_at !== planned?.booted_at) return null;
     const { serial, port } = r ?? t;
     const next = { key: t.key, resource: t.resource, platform: t.platform, serial, port, booted_at: now, idle_since: null, due: 0 };

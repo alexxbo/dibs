@@ -202,8 +202,8 @@ async function main(argv: string[]): Promise<number> {
     for (const r of starting) await endStarting(rowOf(r), unready.get(r.key)!, io());
     const others = failed.filter((r) => !starting.includes(r));
     if (others.length) shutdownRows(db, others, io(), deps.now());
-    // Another call of this owner may still boot what it has planned or claimed since: the lease stays with that boot, unless that call
-    // has failed too and could not end the device (due 1). One transaction, or a take that is still probing plans a boot in between.
+    // Another call of this owner may still boot what it has planned or claimed since: the lease stays with that boot. A shutdown that
+    // has begun (due 1) is no boot: that call has failed too. One transaction, or a take that is still probing plans a boot in between.
     const given = tx(db, () => {
       const theirs = bootRows(db).filter((r) => r.due !== 1 && plan.targets.some((t) => t.key === r.key && !t.resume) && !among(started, r) && !among(planned, r));
       return dropOwn(db, plan.created.filter((l) => !theirs.some((r) => r.resource === l.resource)));

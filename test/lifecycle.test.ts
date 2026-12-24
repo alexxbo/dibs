@@ -282,6 +282,10 @@ test('a recorded boot is claimed by the first call of its owner that reaches it,
   assert.equal(retry.target.resume, undefined); // nobody has started it: nothing to wait for
   assert.equal(claimBoot(db, first.target, first.own, first.row, '2026-11-16T00:00:20Z')!.booted_at, '2026-11-16T00:00:20Z');
   assert.equal(claimBoot(db, retry.target, retry.own, retry.row, '2026-11-16T00:00:30Z'), null);
+  const failed = bootRows(db); // the first call fails and cannot end the device
+  db.exec('DELETE FROM booted');
+  shutdownRows(db, failed, io([], true), '2026-11-16T00:00:40Z');
+  assert.equal(code(() => claimBoot(db, retry.target, retry.own, retry.row, '2026-11-16T00:00:50Z')), 'boot-failed');
 
   const late = planned('2026-11-16T00:06:00Z'); // past boot_timeout_sec and not running: planned again
   db.exec('DELETE FROM leases');
