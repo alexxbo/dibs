@@ -149,8 +149,7 @@ async function main(argv: string[]): Promise<number> {
       throw e;
     }
   };
-  // Before each attempt of a take: a device whose dibs was killed while shutting it down is ended first. Its row is as young as
-  // that of a boot in progress, and the take would wait for a boot nobody started.
+  // Before each attempt of a take: a device whose dibs was killed while shutting it down stays busy until a reap has ended it.
   const reapDue = () => {
     if (bootRows(db).some((r) => r.due === 1)) reapIdle(false);
   };

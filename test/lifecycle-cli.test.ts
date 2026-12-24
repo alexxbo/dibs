@@ -462,7 +462,7 @@ for (const [what, id, end] of [
   ['give of a simulator', SE, ['give', '--run', 'a']],
   ['reap of an idle simulator', SE, ['reap']],
 ] as const) {
-  test(`a device stays busy until the ${what} has shut it down, and a waiting take --boot boots it then`, async () => {
+  test(`a device stays busy until the ${what} has shut it down, and a waiting take --boot boots it then`, async (t) => {
     const m = machine('limits: {idle_minutes: 30}\n');
     expectExit(await m.dibs(['take', id, '--boot', '--run', 'a']), 0);
     if (end[0] === 'reap') {
@@ -470,13 +470,15 @@ for (const [what, id, end] of [
       ageIdle(m.home, 31);
     }
     m.tools.set('hold-shutdown.txt');
+    const release = () => rmSync(join(m.tools.state, 'hold-shutdown.txt'), { force: true });
+    t.after(release);
     const ending = m.dibs([...end]);
     await until('the shutdown began', () => calls(m, /simctl shutdown|emu kill/).length === 1);
     const waiting = m.dibs(['take', id, '--boot', '--wait', '30', '--run', 'b']);
     const plain = await m.dibs(['take', id, '--boot', '--run', 'c']);
     expectExit(plain, 2);
     assert.equal(errorJson(plain).detail[0].note, 'dibs is shutting it down');
-    rmSync(join(m.tools.state, 'hold-shutdown.txt'));
+    release();
     expectExit(await ending, 0);
     const b = await waiting;
     expectExit(b, 0);
@@ -486,16 +488,18 @@ for (const [what, id, end] of [
   });
 }
 
-// Source: review of the lease dibs holds while it shuts a device down; these two do not reap before they plan, and took the killed
-// give's record for a boot in progress, which they waited for until boot_timeout_sec.
+// Source: review of the lease dibs holds while it shuts a device down. Without a reap before each attempt these two callers wait for a
+// boot nobody started, or for a lease nobody gives.
 for (const [what, next] of [
   ['dibs run --take --boot', ['run', '--take', 'Pixel_10', '--boot', '--run', 'b', '--', 'true']],
   ['take --wait --boot that already waits', ['take', 'Pixel_10', '--boot', '--wait', '30', '--run', 'b']],
 ] as const) {
-  test(`after a give that was killed once the emulator was ending, a ${what} boots it again`, async () => {
+  test(`after a give that was killed once the emulator was ending, a ${what} boots it again`, async (t) => {
     const m = machine('limits: {boot_timeout_sec: 10}\n');
     expectExit(await m.dibs(['take', 'Pixel_10', '--boot', '--run', 'a']), 0);
     m.tools.set('hold-shutdown.txt');
+    const release = () => rmSync(join(m.tools.state, 'hold-shutdown.txt'), { force: true });
+    t.after(release);
     const give = m.dibs(['give', '--run', 'a']);
     await until('the kill was sent', () => emulatorSteps(m).includes('kill'));
     const waiting = next[0] === 'take' ? m.dibs([...next]) : null;
@@ -503,7 +507,7 @@ for (const [what, next] of [
     expectExit(busy, 2);
     process.kill(Number(errorJson(busy).detail[0].owner_id.split(':')[0]), 'SIGKILL');
     await give;
-    rmSync(join(m.tools.state, 'hold-shutdown.txt'));
+    release();
     await until('the old emulator has ended', () => Object.keys(m.tools.emus()).length === 0);
     expectExit(await (waiting ?? m.dibs([...next])), 0);
     assert.equal(emulatorSteps(m).filter((x) => x === 'start').length, 2);

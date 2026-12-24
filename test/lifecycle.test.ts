@@ -174,6 +174,21 @@ test('a device whose dibs was killed while shutting it down is ended by the next
   assert.deepEqual([db.prepare('SELECT * FROM leases').all(), bootRows(db)], [[], []]);
 });
 
+// Source: a take --wait reaped just before the giving dibs was killed and planned just after: it waited for a boot nobody had started.
+test('a take leaves the lease of a dibs that was killed while shutting a device down to the reap that ends the device', () => {
+  const { db, deps } = setup();
+  const a = { type: 'run', id: 'a' } as const;
+  const b = { type: 'run', id: 'b' } as const;
+  take(db, inv, a, ['pixel-emu'], null, deps, plan());
+  afterGive(db, give(db, a, [], false), false, deps.now());
+  const dead = { ...deps, processStart: () => null };
+  assert.equal(code(() => take(db, inv, b, ['pixel-emu'], null, dead, plan())), 'busy');
+  reap(db, DEFAULT_LIMITS, new Set(), new Set(['android']), io([]), deps.now(), dead);
+  const p = plan();
+  take(db, inv, b, ['pixel-emu'], null, dead, p);
+  assert.deepEqual(p.targets, [{ resource: 'pixel-emu', platform: 'android', key: 'factory_pixel', serial: 'emulator-5554', port: 5554 }]); // started, not resumed
+});
+
 // Source: review of the lease dibs holds while it shuts a device down; `give --force` drops it, and the device can have a new holder
 // before the first shutdown answers.
 test('a shutdown whose claim was forced away leaves the next holder its lease and its boot record, whether it succeeds or fails', () => {
