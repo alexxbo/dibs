@@ -30,7 +30,6 @@ jobs:
           npm pack --pack-destination "$RUNNER_TEMP"
           npm install --prefix "$RUNNER_TEMP/prefix" -g "$RUNNER_TEMP"/dibs-cli-*.tgz
           "$RUNNER_TEMP/prefix/bin/dibs" --help
-          "$RUNNER_TEMP/prefix/bin/machine" --help
           HOME="$RUNNER_TEMP/home" "$RUNNER_TEMP/prefix/bin/dibs" skill install
           test -f "$RUNNER_TEMP/home/.claude/skills/dibs/SKILL.md"
           HOME="$RUNNER_TEMP/home" "$RUNNER_TEMP/prefix/bin/dibs" skill remove

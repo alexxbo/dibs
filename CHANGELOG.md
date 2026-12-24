@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Removed
+
+- The alias `machine` is gone: the command is `dibs`, with the same arguments and output. Scripts that still call `machine` must call `dibs`.
+
 ### Fixed
 
 - The Homebrew formula depends on `node@24`, not `node`. An install of dibs no longer pulls Node 26.

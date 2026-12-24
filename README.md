@@ -46,8 +46,7 @@ Or from a release tarball:
 npm install -g https://github.com/alexxbo/dibs/releases/download/v<version>/dibs-cli-<version>.tgz
 ```
 
-The npm name `dibs` belongs to another package; this one is `dibs-cli`. Both install the command `dibs` and the older
-name `machine` as an alias, which stays until the projects that called `machine` have moved to `dibs`.
+The npm name `dibs` belongs to another package; this one is `dibs-cli`. It installs the command `dibs`.
 
 That is all: `inventory.yaml` is optional. Create `~/.machine/inventory.yaml` only to override the defaults (exclude a
 simulator you use yourself, pin an id, tag devices, change the port range, pools or disk thresholds). See
