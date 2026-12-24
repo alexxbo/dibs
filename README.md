@@ -204,7 +204,7 @@ Success prints JSON on stdout:
 A failure prints one JSON line on stderr: `{ "error": "busy", "message": "...", "detail": ... }`, where `error` is
 `busy`, `unknown-resource`, `booted-without-lease`, `no-free-port`, `not-owner`, `pool-timeout`, `probe-failed`, `unknown-lease`, `registry-locked`, `not-booted`, `boot-failed`, `capacity` or `error`, and
 `detail` depends on the error: the holder leases (a list) for `busy` on named resources and for `not-owner`; `{ resource }` for
-`busy` on an `a|b` choice, `unknown-resource`, `booted-without-lease`, `not-booted` and `boot-failed` (`boot-failed` adds `log` or `serial` when it has one); `{ pool, holders }` for
+`busy` on an `a|b` choice, `unknown-resource` on a resource name, `booted-without-lease`, `not-booted` and `boot-failed` (`boot-failed` adds `log` or `serial` when it has one); `{ pool, holders }` for
 `pool-timeout`; `{ tool, kind }` (kind `missing`, `timeout` or `failed`) for `probe-failed`, except a `give` whose shutdown failed, where it is the list of shutdown results `[ { resource, ok, error? } ]`; `{ resources }` for `unknown-lease`; `{ pool }` for an unknown pool; `{ running, adding, max_booted, memory_gb, memory_budget_gb }` for `capacity`; absent otherwise.
 
 ## Use with agents
