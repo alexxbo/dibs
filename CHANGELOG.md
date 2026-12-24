@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `dibs take --boot` no longer exits 13 with "another call gave up on it" when an earlier `take --boot` of the same emulator,
+  whose owner is gone, fails while this call restarts the emulator.
+
 ## [0.2.0] - 2026-12-24
 
 ### Added

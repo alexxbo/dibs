@@ -156,8 +156,12 @@ async function main(argv: string[]): Promise<number> {
     } catch (e) {
       // A shutdown that fails keeps its row (due), so reap ends the device later; a boot of an earlier call is not ours to end,
       // nor is one of a later holder who restarted the emulator under us: that one has the same serial and another booted_at.
+      // Until that restart has begun the row still has our booted_at, and only the lease tells whose restart is due.
       const failed = tx(db, () => {
-        const mine = bootRows(db).filter((r) => started.some((s) => s.key === r.key && s.booted_at === r.booted_at));
+        const heldByOther = db.prepare('SELECT 1 FROM leases WHERE resource = ? AND NOT (owner_type = ? AND owner_id = ?)');
+        const mine = bootRows(db).filter(
+          (r) => started.some((s) => s.key === r.key && s.booted_at === r.booted_at) && !(r.due === RESTART_DUE && heldByOther.get(r.resource, o.type, o.id)),
+        );
         for (const r of mine) db.prepare('DELETE FROM booted WHERE key = ?').run(r.key);
         return mine;
       });

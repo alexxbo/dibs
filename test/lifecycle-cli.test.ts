@@ -441,16 +441,13 @@ test('an emulator its last holder left running is ended and booted again for the
 test('a left-running emulator that cannot be ended fails the next take --boot with exit 13, leaves no lease, and the next reap ends it', async () => {
   const m = machine();
   await leftRunning(m);
-  const adb = join(m.tools.bin, 'adb');
-  const working = readFileSync(adb);
-  writeFileSync(join(m.tools.bin, 'adb.real'), working, { mode: 0o755 });
-  writeFileSync(adb, '#!/bin/sh\ncase "$*" in *"emu kill"*) echo broken >&2; exit 1 ;; esac\nexec "$(dirname "$0")/adb.real" "$@"\n', { mode: 0o755 });
+  m.tools.set('fail-kill.txt');
   const b = await m.dibs(['take', 'Pixel_10', '--boot', '--run', 'b']);
   expectExit(b, 13);
   assert.match(errorJson(b).message, /left Pixel_10 running .*broken/s); // the cause, not a time-out a minute later
   assert.deepEqual(json(await m.dibs(['list'])).leases, []);
-  assert.deepEqual(emulatorSteps(m), ['start']);
-  writeFileSync(adb, working, { mode: 0o755 });
+  assert.deepEqual(m.tools.emus(), { 'emulator-5554': 'Pixel_10' });
+  rmSync(join(m.tools.state, 'fail-kill.txt'));
   assert.deepEqual(json(await m.dibs(['reap'])).shutdown, [{ resource: 'Pixel_10', ok: true }]);
   assert.deepEqual(m.tools.emus(), {});
 });
@@ -467,6 +464,42 @@ test('a take --boot whose owner is gone and whose emulator the next holder resta
   expectExit(await b, 0);
   assert.deepEqual(m.tools.emus(), { 'emulator-5554': 'Pixel_10' });
   assert.deepEqual(json(await m.dibs(['give', '--run', 'b'])).shutdown, [{ resource: 'Pixel_10', ok: true }]); // still accounted for
+});
+
+// Source: a failed release run; the first call failed before the next holder had claimed the restart, and its cleanup deleted that holder's row.
+test('a take --boot whose owner is gone and that fails before the next holder has restarted its emulator leaves that restart alone', async () => {
+  const m = machine();
+  m.tools.set('still-booting.txt');
+  const a = m.dibs(['take', 'Pixel_10', '--boot', '--checkout', join(m.home, 'gone worktree')]);
+  await until('the first emulator is listed', () => 'emulator-5554' in m.tools.emus());
+  m.tools.set('listening.txt', '5554\n'); // the ended emulator keeps its port, so the next holder waits until the first call has failed
+  const b = m.dibs(['take', 'Pixel_10', '--boot', '--run', 'b']);
+  expectExit(await a, 13);
+  assert.deepEqual(emulatorSteps(m), ['start', 'kill']);
+  rmSync(join(m.tools.state, 'still-booting.txt'));
+  m.tools.set('listening.txt');
+  expectExit(await b, 0);
+  assert.deepEqual(emulatorSteps(m), ['start', 'kill', 'start']);
+  assert.deepEqual(json(await m.dibs(['list'])).leases.map((l: { owner_id: string }) => l.owner_id), ['b']);
+  assert.deepEqual(json(await m.dibs(['give', '--run', 'b'])).shutdown, [{ resource: 'Pixel_10', ok: true }]);
+});
+
+// Source: the same failure when the first call is itself a restart: both calls then hold the same row with the same mark.
+test('a take --boot whose owner is gone and that cannot end a left-running emulator leaves the restart to the next holder', async () => {
+  const m = machine();
+  await leftRunning(m);
+  m.tools.set('listening.txt', '5554\n');
+  m.tools.set('fail-kill.txt');
+  const b = m.dibs(['take', 'Pixel_10', '--boot', '--checkout', join(m.home, 'gone worktree')]);
+  await until('the first call failed to end the emulator and looks again', () => /emu kill\n(.*\n)*adb devices/.test(m.tools.callLog()));
+  rmSync(join(m.tools.state, 'fail-kill.txt'));
+  const c = m.dibs(['take', 'Pixel_10', '--boot', '--run', 'c']);
+  expectExit(await b, 13);
+  assert.deepEqual(emulatorSteps(m), ['start', 'kill', 'kill']);
+  m.tools.set('listening.txt');
+  expectExit(await c, 0);
+  assert.deepEqual(emulatorSteps(m), ['start', 'kill', 'kill', 'start']);
+  assert.deepEqual(json(await m.dibs(['list'])).leases.map((l: { owner_id: string }) => l.owner_id), ['c']);
 });
 
 const portWaiters = (m: ReturnType<typeof machine>) => new Set(readFileSync(join(m.tools.state, 'lsof-callers.txt'), 'utf8').trim().split('\n')).size;
