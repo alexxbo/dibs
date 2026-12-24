@@ -158,7 +158,8 @@ export function stubDiscovery(o: { simctl: unknown; capabilities: Record<string,
 // Stand-ins that keep state, so a boot and a shutdown change what the next probe answers. State lives in <bin>/state:
 // ios-booted.txt (udids), emus.json (serial -> avd name), listening.txt (ports), session.txt (launchctl managername),
 // and the switches fail-boot.txt, hang-bootstatus.txt, still-booting.txt, name-of-<serial>.txt, slow-end.txt (ms an emulator stays
-// listed after a kill, silent on its console, as a real one does for about 1500), hold-shutdown.txt (while it exists, a shutdown or
+// listed after a kill, silent on its console, as a real one does for about 1500), slow-exit.txt (ms its process runs on after a SIGTERM
+// or a kill; a real one takes about 2000 after a kill), hold-shutdown.txt (while it exists, a shutdown or
 // a kill does not answer and the device runs on) and hold.txt (xcrun commands, one per line, that do not answer until their line is
 // gone). Every call is appended to calls.log before it is held.
 // The stand-in emulator stays alive until `adb emu kill` ends it, as a real one does, or until the test process that made
@@ -218,6 +219,7 @@ if (has('fail-emulator.txt')) process.exit(1);
 fs.writeFileSync(state + '/pid-emulator-' + port + '.txt', String(process.pid)); // before the listing: a test that sees it listed reads its pid
 saveEmus({ ...emus(), ['emulator-' + port]: avd });
 fs.rmSync(state + '/ending-emulator-' + port + '.txt', { force: true });
+process.on('SIGTERM', () => setTimeout(() => process.exit(), Number(read('slow-exit.txt', '0'))));
 setInterval(endWithTest, 200);
 `);
   // One line per caller, so a test can tell how many dibs processes wait for a port.

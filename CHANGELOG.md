@@ -59,6 +59,9 @@ All notable changes to this project are documented here. The format follows
   and then gets it. Before, it exited 0 with a device that was about to go.
 - A `take --boot` whose emulator does not boot exits once that emulator has ended, which can take up to 10 seconds. Before, it
   exited while the emulator could still run for 16 seconds, and a take in that time could not start it again.
+- When a `take --boot` or `run --boot` of several devices fails or gets a signal, the lease of an emulator that was ready by then goes
+  back once that emulator has ended. The same holds for an emulator that another call of the same owner had started. Before, the lease
+  went back a few seconds too early, and a take in that time could fail to start the emulator again.
 - A `take --boot` whose lease is gone, given back or leased by another owner, starts no more devices and exits 13. The next holder
   starts them itself; it no longer depends on that call. What the call had booted by then runs until the next take or
   `limits.idle_minutes`.

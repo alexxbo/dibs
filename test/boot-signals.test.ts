@@ -331,6 +331,24 @@ test('a call that ends before its devices are ready, while another call of its o
         assert.equal(alive(m.emulator()), false);
       })),
 
+    // Source: a failed boot gave its lease back while its emulator still ran. The second call has only the serial of that emulator, which
+    // adb lists until it has ended.
+    t.test('SIGTERM, then another device of the call that also waited fails: the lease stays until the emulator has ended', async () => {
+      const m = machine();
+      const first = await waitingForEmulator(m, 'take', 'emu', '--boot', '--run', 'x');
+      const second = m.start('take', 'emu', 'sim', '--boot', '--run', 'x');
+      await bothWaitFor(m, 'emu');
+      interrupted(await first.signal('SIGTERM'), 143);
+      m.tools.set('fail-boot.txt');
+      m.tools.set('slow-end.txt', '1500');
+      emulatorReady(m);
+      const lease = openRegistry(m.home).prepare("SELECT 1 FROM leases WHERE resource = 'emu'");
+      await until('the lease is gone', () => !lease.get());
+      assert.ok(Date.now() >= Number(readFileSync(join(m.tools.state, `ending-${SERIAL}.txt`), 'utf8')));
+      expectExit(await second.ended, 13);
+      assert.deepEqual(m.tools.booted(), []);
+    }),
+
     t.test('SIGTERM to the second call: the first one goes on and keeps its devices', async () => {
       const m = machine();
       const first = await waitingForEmulator(m, 'take', 'sim', 'emu', '--boot', '--run', 'x');

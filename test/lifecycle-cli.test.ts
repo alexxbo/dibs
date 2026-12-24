@@ -476,6 +476,26 @@ for (const [call, args] of [
   });
 }
 
+// Source: the lease of an emulator that was ready went back as soon as adb had answered the kill, and a take in that time could not start
+// the emulator again: its process still ran.
+for (const [call, args] of [
+  ['take', ['take', 'Pixel_10', SE, '--boot', '--run', 'a']],
+  ['run', ['run', '--take', 'Pixel_10', '--take', SE, '--boot', '--run', 'a', '--', 'true']],
+] as const) {
+  test(`a ${call} --boot whose second device fails keeps the lease of the emulator that was ready until that emulator has ended`, async () => {
+    const m = machine();
+    m.tools.set('fail-boot.txt');
+    m.tools.set('slow-exit.txt', '2000');
+    const failed = m.dibs([...args]);
+    await until('the emulator is told to end', () => calls(m, /emu kill/).length > 0);
+    const pid = Number(readFileSync(join(m.tools.state, 'pid-emulator-5554.txt'), 'utf8'));
+    const lease = new DatabaseSync(join(m.home, 'leases.db')).prepare("SELECT 1 FROM leases WHERE resource = 'Pixel_10'");
+    await until('the lease is gone', () => !lease.get());
+    assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+    expectExit(await failed, 13);
+  });
+}
+
 // Source: review of that fix; dibs may end only what it booted, and the failed take had only recorded this simulator.
 test('a simulator a failed take --boot never started, and that someone booted by hand since, is not reaped', async () => {
   const m = machine('limits: {idle_minutes: 0.0001}\n');

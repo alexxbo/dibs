@@ -12,7 +12,7 @@ import { bootedSims, listeningPorts } from './devices.ts';
 import { EXIT, MachineError } from './errors.ts';
 import { Interrupted, catchSignals, pause, signalsSeen } from './interrupt.ts';
 import { RUNS_ENV, adopt, answerCall, devices, endCall, give, giveOwn, holds, leasedSince, list, openCall, openRegistry, prune, realDeps, take, takeWaiting, tx, type BootPlan, type Lease } from './registry.ts';
-import { bootDevice, endStarting, endableBySerial, realBootIo, type BootIo, type BootTarget, type EmulatorProcess } from './boot.ts';
+import { bootDevice, endEmulator, endableBySerial, realBootIo, type BootIo, type BootTarget, type EmulatorProcess } from './boot.ts';
 import { RESTART_DUE, START_DUE, afterGive, bootRows, claimBoot, emulatorLog, endLeftRunning, reap, rowOf, shutdownRows, thisProcess, type BootRow } from './lifecycle.ts';
 import { simulatorHygiene } from './hygiene.ts';
 import { run as runTool } from './devices.ts';
@@ -162,6 +162,7 @@ async function main(argv: string[]): Promise<number> {
   const bootPlanned = async (plan: BootPlan, own: Lease[]) => {
     // The boot this call is in the middle of: `row` once it has claimed the start, `proc` once its emulator runs.
     let boot = null as { target: BootTarget; row: BootRow | null; proc?: EmulatorProcess } | null;
+    const started: { row: BootRow; proc: EmulatorProcess }[] = [];
     let failure: unknown;
     try {
       for (const t of plan.targets) {
@@ -171,7 +172,7 @@ async function main(argv: string[]): Promise<number> {
         current.row = t.resume ? null : t.restart ? await endLeftRunning(db, t, own, io(), deps.now) : claimBoot(db, t, own, planned, deps.now());
         // Another call of this owner may have planned the boot again, on another console port.
         const { serial, port } = current.row ?? bootRows(db).find((r) => r.key === t.key) ?? t;
-        await bootDevice({ ...t, serial, port, resume: !current.row }, io(), { headless: values.headless, timeoutSec: plan.limits.boot_timeout_sec, logPath: emulatorLog(home, t.key), started: (proc) => (current.proc = proc) });
+        await bootDevice({ ...t, serial, port, resume: !current.row }, io(), { headless: values.headless, timeoutSec: plan.limits.boot_timeout_sec, logPath: emulatorLog(home, t.key), started: (proc) => started.push({ row: current.row!, proc: (current.proc = proc) }) });
         boot = null;
       }
     } catch (e) {
@@ -213,15 +214,19 @@ async function main(argv: string[]): Promise<number> {
     });
     let endable: boolean | null = null;
     const { ending, busy, given } = release(null) ?? release((endable = await endableBySerial(rowOf(boot!.row!), boot!.proc!, io())))!;
-    const starting = ending.filter((r) => boot?.proc && same(r, boot.row));
     // A failed boot ends with its process, whoever has leased the device by now. After a signal that holder may still wait for it.
-    if (boot?.proc && !stop.signal.aborted && !holds(db, names(boot.target), own) && !starting.length) boot.proc.kill();
-    for (const r of starting) await endStarting(rowOf(r), boot!.proc!, io(), endable !== false);
+    if (boot?.proc && !stop.signal.aborted && !holds(db, names(boot.target), own) && !ending.some((r) => same(r, boot?.row))) boot.proc.kill();
+    // One that exited by itself after it was ready is left to adb: its process id may belong to another program by now.
+    const procOf = (r: BootRow) => started.find((s) => same(r, s.row) && (s.proc === boot?.proc || !s.proc.exited()))?.proc;
+    const emulators = ending.filter((r) => r.platform === 'android').map((row) => ({ row, proc: procOf(row) }));
+    // Side by side: whoever signalled this call may send SIGKILL 15 s later.
+    await Promise.all(emulators.map(({ row, proc }) => endEmulator(rowOf(row), proc, io(), !same(row, boot?.row) || endable !== false)));
+    const ended = emulators.filter((e) => e.proc).map((e) => e.row);
     // A shutdown that fails keeps its row (due), so reap ends the device later.
-    const others = ending.filter((r) => !starting.includes(r));
+    const others = ending.filter((r) => !ended.includes(r));
     if (others.length) shutdownRows(db, others, io(), deps.now());
     given.push(...tx(db, () => {
-      for (const r of starting) db.prepare('DELETE FROM booted WHERE key = ? AND booted_at = ? AND due = 1').run(r.key, r.booted_at);
+      for (const r of ended) db.prepare('DELETE FROM booted WHERE key = ? AND booted_at = ? AND due = 1').run(r.key, r.booted_at);
       return endCall(db, busy, call, deps);
     }));
     // The idle time of a device that was already running starts again, or no reap would ever end it. A device this call was to boot
