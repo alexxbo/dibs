@@ -26,7 +26,7 @@ back. Nobody else gets it meanwhile, and nobody waits in a hidden queue.
 - **Free ports.** `port` returns the first port of your range that no lease and no listening process holds, and the same port again to the same owner. `port+4000` adds the port 4000 above it (Maestro next to Metro).
 - **Owners that clean up after themselves.** No timeouts: a lease lives as long as its owner. A worktree's lease ends when its folder is gone, a process's when the process exits.
 - **Pools and runs.** `dibs run [--take <selector>] [--pool <name>] -- <command>` holds the leases and the pool slot for as long as the command runs, then kills the command's whole process group, so a build tool's leftover children cannot keep a device or port busy.
-- **JSON out.** Every command prints JSON, with a stable exit code per failure.
+- **JSON out.** Commands print JSON (`env --format sh` prints shell exports, `--help` the usage text), with a stable exit code per failure.
 
 ## Requirements
 
@@ -46,9 +46,11 @@ Or from a release tarball:
 npm install -g https://github.com/alexxbo/dibs/releases/download/v<version>/dibs-cli-<version>.tgz
 ```
 
-The npm name `dibs` belongs to another package; this one is `dibs-cli`. It installs the command `dibs`.
+The npm name `dibs` belongs to another package; this one is `dibs-cli`. It installs the command `dibs`. The `machine`
+alias of earlier versions is gone: a script that still calls `machine` must call `dibs`, with the same arguments.
 
-That is all: `inventory.yaml` is optional. Create `~/.machine/inventory.yaml` only to override the defaults (exclude a
+That is all: `inventory.yaml` is optional. Create `inventory.yaml` in the registry folder (`$DIBS_HOME`, else
+`$MACHINE_HOME`, else `~/.machine`) only to override the defaults (exclude a
 simulator you use yourself, pin an id, tag devices, change the port range, pools or disk thresholds). See
 [`inventory.example.yaml`](inventory.example.yaml). A file that lists `devices:` is the old hand-kept inventory and
 still works: only the devices it lists can be leased.
@@ -73,6 +75,7 @@ dibs take ios:iphone --boot               # lease a simulator and boot it; give 
 dibs take android:phone --boot --headless # an emulator without a window
 dibs give --keep-booted                   # give back, leave what dibs booted running
 dibs reap                                 # shut down what dibs booted and nobody held for limits.idle_minutes
+dibs prune                                # drop the leases of dead owners now (take, list and doctor do it too)
 dibs run --take ios:iphone --boot -- npm run e2e   # leases and boots for the command, ends them after it
 dibs doctor [--fix]                       # sweep dead owners, flag old leases, unleased devices, unavailable simulators, unusable runtime images
 dibs doctor --delete-unavailable --delete-stale-runtimes   # delete what doctor flagged (each flag deletes one kind)
