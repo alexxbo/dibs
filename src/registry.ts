@@ -68,6 +68,14 @@ const BOOTED = `(
   due        INTEGER NOT NULL DEFAULT 0 -- 1: a shutdown began and has not succeeded, the next reap ends it; 2: RESTART_DUE in lifecycle.ts
 )`;
 
+// The `dibs run` calls a lease was taken inside of. The table does not raise SCHEMA_VERSION, which would lock older versions of
+// dibs out of the file: they can ignore it, since a row goes with its lease whoever deletes that (node:sqlite enforces foreign keys).
+const TAKEN_IN_RUNS = `(
+  resource TEXT NOT NULL REFERENCES leases (resource) ON DELETE CASCADE,
+  run      TEXT NOT NULL,
+  PRIMARY KEY (resource, run)
+)`;
+
 const userVersion = (db: DatabaseSync) => (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
 
 // v1 and v2 files hold live leases of CI runs, worktrees and people. A CHECK cannot be altered in SQLite, so the tables
@@ -116,6 +124,7 @@ export function openRegistry(home: string): DatabaseSync {
     const version = userVersion(db);
     if (version > SCHEMA_VERSION) throw new Error(`leases.db schema ${version} is newer than this version of dibs (${SCHEMA_VERSION})`);
     if (version < SCHEMA_VERSION) migrate(db);
+    db.exec(`CREATE TABLE IF NOT EXISTS taken_in_runs ${TAKEN_IN_RUNS}`);
     return db;
   } catch (e) {
     db?.close();
@@ -144,6 +153,10 @@ export function tx<T>(db: DatabaseSync, fn: () => T): T {
   }
 }
 
+// The `dibs run` calls this process is inside of, outermost first: each adds an id of its own for its command. The owner cannot
+// tell what that command takes from what the same owner takes in another shell.
+export const RUNS_ENV = 'DIBS_RUNS';
+
 export type Deps = {
   booted: (platforms: Set<Platform>, deadline?: number) => Set<string>;
   listening: (deadline?: number) => Set<number>;
@@ -152,6 +165,7 @@ export type Deps = {
   now: () => string;
   // Ids of devices dibs booted itself; a take also reads the booted table, so this only adds ids (tests).
   toolBooted?: () => Set<string>;
+  runs?: string[]; // ids of RUNS_ENV
 };
 export const realDeps = (booted: Deps['booted'], listening: Deps['listening']): Deps => ({
   booted,
@@ -159,6 +173,7 @@ export const realDeps = (booted: Deps['booted'], listening: Deps['listening']): 
   pathExists: existsSync,
   processStart,
   now: () => new Date().toISOString(),
+  runs: (process.env[RUNS_ENV] ?? '').split(',').filter(Boolean),
 });
 
 // Deletes the leases whose owner is gone, and returns them. Call it inside the write transaction of the caller, so a
@@ -194,14 +209,21 @@ export function sweep(db: DatabaseSync, deps: Pick<Deps, 'pathExists' | 'process
 }
 
 const same = (l: Lease, o: Owner) => l.owner_type === o.type && l.owner_id === o.id;
+const sameOwner = (a: Lease, b: Lease) => a.owner_type === b.owner_type && a.owner_id === b.owner_id;
 // The owner does not tell one lease from another: it can give a device back and take it again. No update changes taken_at.
-const sameLease = (a: Lease, b: Lease) => a.resource === b.resource && a.owner_type === b.owner_type && a.owner_id === b.owner_id && a.taken_at === b.taken_at;
+const sameLease = (a: Lease, b: Lease) => a.resource === b.resource && sameOwner(a, b) && a.taken_at === b.taken_at;
 // A call can outlive its leases (`own`): the owner dies or gives the device back, and another owner or a later call of the same one
 // leases it while the call still runs. From then on that call must not restart the device, end it or give it back.
 export const leasedSince = (db: DatabaseSync, resource: string, own: Lease[]): boolean => {
   const l = db.prepare('SELECT * FROM leases WHERE resource = ?').get(resource) as Lease | undefined;
   return !!l && !own.some((o) => sameLease(o, l));
 };
+function insertLease(db: DatabaseSync, l: Lease, runs: string[] = []): Lease {
+  db.prepare('INSERT INTO leases (resource, owner_type, owner_id, note, taken_at, base_port) VALUES (?, ?, ?, ?, ?, ?)').run(l.resource, l.owner_type, l.owner_id, l.note, l.taken_at, l.base_port);
+  const mark = db.prepare('INSERT INTO taken_in_runs (resource, run) VALUES (?, ?)');
+  for (const run of runs) mark.run(l.resource, run);
+  return l;
+}
 const holder = (l: Lease) => `${l.resource} (${l.owner_type} ${l.owner_id})`;
 const PORT_PLUS = /^port\+(\d+)$/;
 
@@ -315,11 +337,9 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
 
     const now = deps.now();
     if (plan?.boot) planBoots(db, inv, sims, mine, booted, platforms, deadline, deps, plan, () => (listened ??= deps.listening(deadline)), now);
-    const ins = db.prepare('INSERT INTO leases (resource, owner_type, owner_id, note, taken_at, base_port) VALUES (?, ?, ?, ?, ?, ?)');
     const out: Lease[] = [];
     const add = (resource: string, base: number | null) => {
-      ins.run(resource, owner.type, owner.id, note, now, base);
-      const l: Lease = { resource, owner_type: owner.type, owner_id: owner.id, note, taken_at: now, base_port: base };
+      const l = insertLease(db, { resource, owner_type: owner.type, owner_id: owner.id, note, taken_at: now, base_port: base }, deps.runs);
       plan?.created.push(l);
       out.push(l);
     };
@@ -464,13 +484,16 @@ export function give(db: DatabaseSync, owner: Owner | null, resources: string[],
 
 // Gives back those of `leases` that still stand, and ignores the rest: the caller may have given some already
 // (a command that ran `dibs give` itself, a failed boot that rolled back), and its owner may have taken the device again since.
-export function giveOwn(db: DatabaseSync, leases: Lease[]): Lease[] {
+// `run` is the id of the `dibs run` that ends: what its command took again for the same owner goes with it.
+export function giveOwn(db: DatabaseSync, leases: Lease[], run?: string): Lease[] {
   return tx(db, () => {
     const get = db.prepare('SELECT * FROM leases WHERE resource = ?');
     const del = db.prepare('DELETE FROM leases WHERE resource = ?');
-    const mine = leases.filter((l) => {
+    const inRun = db.prepare('SELECT 1 FROM taken_in_runs WHERE resource = ? AND run = ?');
+    const mine = leases.flatMap((l) => {
       const now = get.get(l.resource) as Lease | undefined;
-      return !!now && sameLease(now, l);
+      const takenAgain = now && run && sameOwner(now, l) && inRun.get(now.resource, run);
+      return now && (sameLease(now, l) || takenAgain) ? [now] : [];
     });
     for (const l of mine) del.run(l.resource);
     return mine;
@@ -508,10 +531,9 @@ export function adopt(db: DatabaseSync, inv: Inventory, owner: Owner, id: string
     if (l && same(l, owner)) return l;
     if (l) throw new MachineError('busy', `busy: ${holder(l)}`, [l]);
     if (!deps.booted(new Set([d.platform]), probeDeadline()).has(key)) throw new MachineError('not-booted', `${id} is not booted: take it instead`, { resource: id });
-    const now = deps.now();
-    db.prepare('INSERT INTO leases (resource, owner_type, owner_id, note, taken_at, base_port) VALUES (?, ?, ?, ?, ?, NULL)').run(id, owner.type, owner.id, 'adopted', now);
+    const adopted = insertLease(db, { resource: id, owner_type: owner.type, owner_id: owner.id, note: 'adopted', taken_at: deps.now(), base_port: null }, deps.runs);
     // Adopted as it runs: a restart an interrupted take left due would end the work of the owner who adopted it.
     db.prepare('UPDATE booted SET due = 0 WHERE key = ? AND due = ?').run(key, RESTART_DUE);
-    return { resource: id, owner_type: owner.type, owner_id: owner.id, note: 'adopted', taken_at: now, base_port: null };
+    return adopted;
   });
 }

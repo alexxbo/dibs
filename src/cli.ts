@@ -3,6 +3,7 @@ import { parseArgs } from 'node:util';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { existsSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { loadInventory, type Inventory } from './inventory.ts';
 import { buildCatalog, deviceSelectors, isClassSelector, isGroupSelector, platformsOf } from './catalog.ts';
 import { discover, realIo } from './discover.ts';
@@ -10,7 +11,7 @@ import { probeDeadline, type Platform } from './devices.ts';
 import { bootedSims, listeningPorts } from './devices.ts';
 import { EXIT, MachineError } from './errors.ts';
 import { Interrupted, catchSignals, pause, signalsSeen } from './interrupt.ts';
-import { adopt, devices, give, giveOwn, leasedSince, list, openRegistry, prune, realDeps, take, takeWaiting, tx, type BootPlan, type Lease } from './registry.ts';
+import { RUNS_ENV, adopt, devices, give, giveOwn, leasedSince, list, openRegistry, prune, realDeps, take, takeWaiting, tx, type BootPlan, type Lease } from './registry.ts';
 import { bootDevice, endStarting, realBootIo, type BootIo, type BootTarget, type EmulatorProcess } from './boot.ts';
 import { RESTART_DUE, afterGive, bootRows, emulatorLog, endLeftRunning, reap, rowOf, shutdownRows, type BootRow } from './lifecycle.ts';
 import { simulatorHygiene } from './hygiene.ts';
@@ -48,7 +49,8 @@ take --boot boots the simulators and emulators it leases (simctl boot and bootst
 port from 5554, headless with --headless or outside a graphical session) and answers when they are ready; it refuses a boot
 past limits.max_booted or limits.memory_budget_gb (exit 14). An emulator dibs booted within limits.boot_timeout_sec that its
 last holder left running is ended and booted again for the next one; its saved data stays. give shuts down only what dibs booted, unless --keep-booted.
-run holds its --take leases and pool slot while the command runs and kills the command's whole process group at the end.
+run holds its --take leases and pool slot while the command runs and kills the command's whole process group at the end. Then it
+gives the leases back, also one that the command itself gave back and took again.
 SIGTERM to run ends the group early: what still runs 10 s later gets SIGKILL. A signal while take --boot or run --boot boots a
 device shuts down what the call started and gives its leases back (exit 128 plus the signal number).
 Output is JSON on stdout. A resource a|b takes the first free of a and b; busy when none is. port+N is the port N above
@@ -270,6 +272,7 @@ async function main(argv: string[]): Promise<number> {
         const o = owner();
         let plan: BootPlan | null = null;
         let given: Lease[] = [];
+        const run = randomUUID();
         const hooks = takes.length === 0 ? {} : {
           setup: async () => {
             const inv = withDevices(takes);
@@ -284,12 +287,12 @@ async function main(argv: string[]): Promise<number> {
             const leases = await takeUntilStop(attempt, wait);
             given = p.created;
             await bootPlanned(p, leases);
-            return Object.fromEntries(envVars(ownerEnv(db, inv, o)));
+            return { ...Object.fromEntries(envVars(ownerEnv(db, inv, o))), [RUNS_ENV]: [...(deps.runs ?? []), run].join(',') };
           },
-          // Only what this run took is given back, and only a device this run booted is shut down.
+          // Only what this run or its command took is given back, and only a device dibs booted is shut down.
           teardown: async () => {
             if (given.length === 0) return;
-            const leases = giveOwn(db, given);
+            const leases = giveOwn(db, given, run);
             const claimed = afterGive(db, leases, values['keep-booted'], deps.now());
             if (claimed.length) shutdownRows(db, claimed, io(), deps.now());
           },

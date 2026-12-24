@@ -124,6 +124,12 @@ Leases never wait unless you pass `--wait`. `dibs run` waits for a free pool slo
 command's own code. A nested `dibs run` of a pool the process tree already holds runs at once. A slot of a dead holder
 is freed.
 
+When the command ends, `dibs run` gives back what `--take` leased, and shuts down the devices among it that dibs booted,
+unless you pass `--keep-booted`. That includes a device that the command itself gave back and took again for the same
+owner. A device that the same owner gave back and took again in another shell stays leased. dibs tells the two apart by the
+variable `DIBS_RUNS`, which it sets for the command. If the command clears its environment and then takes the device again,
+the device stays leased until someone gives it back.
+
 To stop a command early, send SIGTERM to `dibs`. It passes the signal to the command's process group and waits up to 10
 seconds. Then it ends what is left of the group with SIGKILL, gives back its leases and frees the slot. A command that
 cleans up in time keeps its exit code; a command that SIGKILL ended gives 137. What a finished command leaves behind gets

@@ -22,7 +22,11 @@ All notable changes to this project are documented here. The format follows
   `reap` ends that device. Before, a device that ran on was no longer known to dibs, and a take of it exited 6.
 - When you give a device back and take it again while your first `dibs take --boot` of it still runs, the failure of that first call no
   longer deletes your new lease or shuts the device down. Before, the second call exited 0 and printed a lease that was gone soon after,
-  so another owner could take the device. The end of `dibs run` leaves such a newer lease alone too.
+  so another owner could take the device.
+- The end of `dibs run` no longer gives back a device that its owner gave back and took again in another shell while the command ran.
+  A device that the command itself gave back and took again is still given back and shut down with the run. To tell the two apart, dibs
+  sets the variable `DIBS_RUNS` for the command and adds a table to the registry. The schema stays 4, so version 0.2.1 can go on using
+  the same registry.
 - A `dibs take --boot` that waits to restart an emulator exits 13 when a later call of the same owner took it again after a give, as it
   did when another owner had leased it. The later call restarts the emulator.
 

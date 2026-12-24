@@ -43,6 +43,7 @@ function machine(inventory = '', o: { aqua?: boolean; runtimes?: unknown; simctl
   return { home, tools, dibs };
 }
 const calls = (m: ReturnType<typeof machine>, re: RegExp) => m.tools.callLog().split('\n').filter((l) => re.test(l));
+const holders = async (m: ReturnType<typeof machine>) => json(await m.dibs(['list'])).leases.map((l: { resource: string; owner_id: string }) => `${l.resource} ${l.owner_id}`).sort();
 
 test('take --boot boots a shut-down simulator with simctl boot then bootstatus -b, and give shuts it down again', async () => {
   const m = machine();
@@ -362,11 +363,35 @@ test('a command that gives its own lease keeps its exit code under run', async (
   expectExit(r, 5);
 });
 
-// Source: the same cleanup as a failed take --boot; the end of a run deleted the lease its owner had given back and taken again.
-test('the end of run leaves a lease its owner gave back and took again while the command ran', async () => {
+// Source: the end of a run ends what its command gave back and took again, for a fresh start, and nothing else that its owner took since.
+const AGAIN: Record<string, (dibs: string) => string> = {
+  take: (dibs) => `${dibs} give --run a && ${dibs} take ${SE} --boot --run a`,
+  adopt: (dibs) => `${dibs} give --keep-booted --run a && ${dibs} adopt ${SE} --run a`,
+  'a take inside a nested run': (dibs) => `${dibs} give --run a && ${dibs} run --take port --run a -- env ${dibs} take ${SE} --boot --run a`,
+};
+for (const [how, command] of Object.entries(AGAIN)) {
+  test(`the end of run gives back and shuts down a device its command gave back and leased again by ${how}`, async () => {
+    const m = machine();
+    expectExit(await m.dibs(['run', '--take', SE, '--boot', '--run', 'a', '--', 'sh', '-c', command(inner(m))]), 0);
+    assert.deepEqual(await holders(m), []);
+    assert.deepEqual(m.tools.booted(), []);
+  });
+}
+
+test('the end of run leaves a device its owner gave back and took again in another shell while the command ran', async () => {
   const m = machine();
-  expectExit(await m.dibs(['run', '--take', 'port', '--run', 'a', '--', 'sh', '-c', `${inner(m)} give --run a && ${inner(m)} take port --run a`]), 0);
-  assert.equal(json(await m.dibs(['list'])).leases.length, 1);
+  const [runs, end] = [join(m.home, 'runs'), join(m.home, 'end')];
+  const run = m.dibs(['run', '--take', SE, '--boot', '--run', 'a', '--', 'sh', '-c', `touch "${runs}"; until [ -e "${end}" ]; do sleep 0.05; done`]);
+  try {
+    await until('the command runs', () => existsSync(runs));
+    expectExit(await m.dibs(['give', '--run', 'a']), 0);
+    expectExit(await m.dibs(['take', SE, '--boot', '--run', 'a']), 0);
+  } finally {
+    writeFileSync(end, '');
+  }
+  expectExit(await run, 0);
+  assert.deepEqual(await holders(m), [`${SE} a`]);
+  assert.deepEqual(m.tools.booted(), [SE]);
 });
 
 test('a failed boot ends the emulator process dibs started, not only a serial adb lists', async () => {
@@ -582,7 +607,6 @@ const LOST = [
     between: async (m: ReturnType<typeof machine>) => expectExit(await m.dibs(['give', '--run', 'b', '--keep-booted']), 0),
   },
 ];
-const holders = async (m: ReturnType<typeof machine>) => json(await m.dibs(['list'])).leases.map((l: { resource: string; owner_id: string }) => `${l.resource} ${l.owner_id}`).sort();
 
 for (const lost of LOST) {
   // Source: a failed release run; the first call failed before the next holder had claimed the restart, and its cleanup deleted that holder's
