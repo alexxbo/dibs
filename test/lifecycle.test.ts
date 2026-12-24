@@ -189,6 +189,23 @@ test('a take leaves the lease of a dibs that was killed while shutting a device 
   assert.deepEqual(p.targets, [{ resource: 'pixel-emu', platform: 'android', key: 'factory_pixel', serial: 'emulator-5554', port: 5554 }]); // started, not resumed
 });
 
+// Source: review of a give killed while its kill was on the way. The emulator was still listed for the reap but no longer told its name;
+// the next take waited boot_timeout_sec for a boot nobody had started.
+test('an emulator that ended after its shutdown counted as failed is no boot in progress: it leaves the cap alone and a take starts it again', () => {
+  const { db, deps } = setup();
+  const a = { type: 'run', id: 'a' } as const;
+  take(db, inv, a, ['pixel-emu'], null, deps, plan());
+  afterGive(db, give(db, a, [], false), false, deps.now());
+  const ending: BootIo = { ...io([]), tool: (_t, _cmd, args) => (args[0] === 'devices' ? 'List of devices attached\nemulator-5554\tdevice\n' : '') };
+  assert.equal(reap(db, DEFAULT_LIMITS, new Set(['factory_pixel']), new Set(['android']), ending, deps.now(), { ...deps, processStart: () => null })[0]!.ok, false);
+  const other = plan({ limits: { ...DEFAULT_LIMITS, max_booted: 1 } });
+  take(db, inv, { type: 'run', id: 'b' }, ['pixel-emu-2'], null, deps, other);
+  assert.equal(other.targets.length, 1);
+  const again = plan();
+  take(db, inv, { type: 'run', id: 'c' }, ['pixel-emu'], null, deps, again);
+  assert.deepEqual(again.targets.map((t) => [t.resource, t.resume, t.restart]), [['pixel-emu', undefined, undefined]]);
+});
+
 // Source: review of the lease dibs holds while it shuts a device down; `give --force` drops it, and the device can have a new holder
 // before the first shutdown answers.
 test('a shutdown whose claim was forced away leaves the next holder its lease and its boot record, whether it succeeds or fails', () => {

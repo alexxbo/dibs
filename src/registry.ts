@@ -249,8 +249,8 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
   const platforms = new Set(candidates.filter((d) => simKey(d)).map((d) => d.platform));
 
   return tx(db, () => {
-    // A dibs killed while it shut a device down leaves its lease and a due row. Only reap drops that lease, in the step that
-    // claims the shutdown: without it the row would pass for a boot in progress here, and the take would wait for that boot.
+    // A dibs killed while it shut a device down leaves its lease and a due row. A take leaves that lease to reap, which ends
+    // the device: without it, this take could hand out a device that is still shutting down.
     sweep(db, deps, new Set(bootRows(db).filter((r) => r.due === 1).map((r) => r.resource)));
     const get = db.prepare('SELECT * FROM leases WHERE resource = ?');
     const leaseOf = (n: string) => deviceKeys(devices.get(n)!).map((k) => get.get(k) as Lease | undefined).find(Boolean);
@@ -369,7 +369,8 @@ function planBoots(
   // A device whose row is within its boot window may still be booting for an earlier call of this owner (a retry after a
   // command timeout): wait for it instead of starting it a second time. An emulator that already runs under a lease this
   // take created was used by the holder before, whose apps still run in it: that one is restarted.
-  const rows = new Map(bootRows(db).map((r) => [r.key, r]));
+  // A row whose shutdown has begun (due 1) is no boot in progress: without a running device it counts for nothing here.
+  const rows = new Map(bootRows(db).filter((r) => r.due !== 1 || booted.has(r.key)).map((r) => [r.key, r]));
   const age = (r: { booted_at: string }) => Date.parse(now) - Date.parse(r.booted_at);
   const planned = new Set<string>();
   for (const d of sims) {
