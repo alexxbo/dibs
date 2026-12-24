@@ -29,6 +29,15 @@ All notable changes to this project are documented here. The format follows
   the same registry.
 - A `dibs take --boot` that waits to restart an emulator exits 13 when a later call of the same owner took it again after a give, as it
   did when another owner had leased it. The later call restarts the emulator.
+- After a `dibs take --boot` of several devices fails, the next `take --boot` of a device it had not started boots that device.
+  Before, the next take of an emulator started nothing, waited for `limits.boot_timeout_sec` (default 300) and exited 13. The
+  device also counted towards `limits.max_booted` for up to 10 minutes. The next take also starts the device when that call was
+  killed or stopped by a signal.
+- A second `take --boot` of the same owner that comes while the first one still boots another device starts its device at once and
+  keeps it when the first call fails. Before, it waited for a boot that never started, and its lease was given back.
+- A `take --boot` whose lease is gone, given back or leased by another owner, starts no more devices and exits 13. The next holder
+  starts them itself; it no longer depends on that call. What the call had booted by then runs until the next take or
+  `limits.idle_minutes`.
 
 ## [0.2.1] - 2026-12-24
 

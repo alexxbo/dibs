@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import type { Limits } from './inventory.ts';
 import { ENDING_MS, type Platform } from './devices.ts';
 import { MachineError } from './errors.ts';
-import { leasedSince, sweep, tx, type Deps, type Lease } from './registry.ts';
+import { holds, sweep, tx, type Deps, type Lease } from './registry.ts';
 import { processOwnerId, processStart } from './owner.ts';
 import { emulatorGone, shutdownDevice, type BootIo, type BootTarget, type ShutdownResult } from './boot.ts';
 
@@ -20,6 +20,10 @@ export const BOOT_GRACE_MS = 10 * 60_000;
 // `due` of an emulator the last holder left running and the new one must not get as it is. It stays until the restart has
 // begun, so a take killed before that restarts it when it is run again.
 export const RESTART_DUE = 2;
+
+// `due` of a device a take has recorded but no call has started. Nobody waits for it: a take that needs the device plans its boot
+// again, and of several calls of one owner the first to reach it starts it.
+export const START_DUE = 3;
 
 export const bootRows = (db: DatabaseSync): BootRow[] => db.prepare('SELECT * FROM booted ORDER BY booted_at').all() as BootRow[];
 
@@ -103,6 +107,24 @@ export function shutdownRows(db: DatabaseSync, rows: BootRow[], io: BootIo, now:
   });
 }
 
+// Claims the boot of a device this call has planned, and returns its row. Null when another call that shares the lease has started it
+// since: that boot is waited for. Another call may also have planned it again, or dropped the row when it failed; this one starts it all
+// the same. Only the lease says whether the device is still this call's to start. A device another call failed to boot and could not
+// end (due 1) is no boot to wait for: this call fails too, and the next take ends the device first.
+export function claimBoot(db: DatabaseSync, t: BootTarget, own: Lease[], planned: BootRow | undefined, now: string): BootRow | null {
+  const failed = (why: string) => new MachineError('boot-failed', `${t.resource} was not started: ${why}`, { resource: t.resource });
+  return tx(db, () => {
+    if (!holds(db, [t.resource, t.key], own)) throw failed('its lease is gone');
+    const r = bootRows(db).find((x) => x.key === t.key);
+    if (r?.due === 1) throw failed('another call gave up on it');
+    if (r && r.due !== START_DUE && r.booted_at !== planned?.booted_at) return null;
+    const { serial, port } = r ?? t;
+    const next = { key: t.key, resource: t.resource, platform: t.platform, serial, port, booted_at: now, idle_since: null, due: 0 };
+    putRow(db, next);
+    return next;
+  });
+}
+
 // Ends an emulator its last holder left running and claims the boot that follows on the same console port: the claimed row is
 // returned. Two calls that share one lease can both be here (a retry while the first call still runs), so only one claims it;
 // the other gets null and waits for that boot.
@@ -111,7 +133,7 @@ export async function endLeftRunning(db: DatabaseSync, t: BootTarget, own: Lease
   const unclaimed = (): BootRow | null => {
     const r = bootRows(db).find((x) => x.key === t.key);
     if (!r || r.due === 1) throw failed('another call gave up on it');
-    if (leasedSince(db, t.resource, own)) throw failed('another call has leased it since');
+    if (!holds(db, [t.resource, t.key], own)) throw failed('its lease is gone');
     return r.due === RESTART_DUE ? r : null;
   };
   // Under the lock, so no call claims the boot between the check and the kill: the new emulator has the same serial. The

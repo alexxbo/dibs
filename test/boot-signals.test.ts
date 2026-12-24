@@ -128,6 +128,21 @@ test('a signal while dibs boots a device', { concurrency: true }, async (t) => {
       assert.deepEqual(m.tools.booted(), [SIM]);
     }),
 
+    // Source: after a SIGTERM during the first boot, the next take of the second emulator waited for a boot nobody had started and exited 13.
+    t.test('SIGTERM while the first of two emulators boots: the next take boots the second, which that call never started', async () => {
+      const m = machine();
+      writeFileSync(join(m.home, 'inventory.yaml'), `${INVENTORY}  - {id: emu2, platform: android, type: sim, avd: Pixel_10a}\n`);
+      m.tools.set('still-booting.txt');
+      const take = m.start('take', 'emu', 'emu2', '--boot', '--run', 'a');
+      await until('the first emulator is listed', () => SERIAL in m.tools.emus());
+      interrupted(await take.signal('SIGTERM'), 143);
+      assert.deepEqual(await m.leases(), []);
+      assert.deepEqual(m.tools.emus(), {});
+      rmSync(join(m.tools.state, 'still-booting.txt'));
+      expectExit(await m.dibs('take', 'emu2', '--boot', '--run', 'b'), 0);
+      assert.deepEqual(Object.values(m.tools.emus()), ['Pixel_10a']);
+    }),
+
     t.test('SIGHUP, as from a closed terminal, ends an emulator that adb cannot end', async () => {
       const m = machine();
       m.tools.set('still-booting.txt');

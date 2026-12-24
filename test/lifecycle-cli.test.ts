@@ -452,6 +452,21 @@ test('a simulator a failed take --boot never started, and that someone booted by
   assert.deepEqual(m.tools.booted(), [SE]);
 });
 
+// Source: the same rule, found in review for a simulator that still has the record of an earlier boot.
+test('a simulator dibs booted earlier, shut down by hand and then only recorded by a failed take --boot, is not reaped once someone boots it by hand', async () => {
+  const m = machine('limits: {idle_minutes: 10}\n');
+  expectExit(await m.dibs(['take', SE, '--boot', '--run', 'a']), 0);
+  expectExit(await m.dibs(['give', '--run', 'a', '--keep-booted']), 0);
+  m.tools.set('ios-booted.txt', '');
+  m.tools.set('fail-emulator.txt');
+  expectExit(await m.dibs(['take', 'Pixel_10', SE, '--boot', '--run', 'b']), 13);
+  assert.equal(calls(m, /simctl boot /).length, 1);
+  m.tools.set('ios-booted.txt', SE);
+  writeFileSync(join(m.home, 'inventory.yaml'), withBudget('limits: {idle_minutes: 0.0001}\n')); // any idle time is over now
+  assert.deepEqual(json(await m.dibs(['reap'])).shutdown, []);
+  assert.deepEqual(m.tools.booted(), [SE]);
+});
+
 test('a shutdown that fails is retried by the next reap with no idle time left to wait', async () => {
   const m = machine('limits: {idle_minutes: 0}\n');
   expectExit(await m.dibs(['take', SE, '--boot', '--run', 'a']), 0);
@@ -472,6 +487,79 @@ test('a retried take --boot of a held emulator that is still booting does not st
   const second = await m.dibs(['take', 'Pixel_10', '--boot', '--run', 'a']);
   assert.equal(calls(m, /^emulator -avd/).length, 1);
   expectExit(second, 13); // the stand-in emulator never registers again: the wait ends in a boot failure, not a second process
+});
+
+// Source: a take of a simulator and an emulator failed on the simulator; the next take of the emulator started nothing, waited the whole
+// boot timeout and exited 13, because the failed one had recorded that boot.
+test('after a take --boot fails on its first device, the next take --boot of the device it never started boots that device', async () => {
+  const m = machine('limits: {boot_timeout_sec: 10}\n');
+  m.tools.set('fail-boot.txt');
+  expectExit(await m.dibs(['take', SE, 'Pixel_10', '--boot', '--run', 'a']), 13);
+  assert.deepEqual(calls(m, /^emulator -avd/), []);
+  const b = await m.dibs(['take', 'Pixel_10', '--boot', '--run', 'b']);
+  expectExit(b, 0);
+  assert.deepEqual(json(b).booted, [{ resource: 'Pixel_10', platform: 'android', serial: 'emulator-5554' }]);
+  assert.deepEqual(m.tools.emus(), { 'emulator-5554': 'Pixel_10' });
+});
+
+// Source: the same failure, when the next take is of the same owner and comes while the first still boots its first device.
+test('a take --boot of a device another call of its holder has not started yet boots it, and keeps it when that call fails', async () => {
+  const m = machine('limits: {boot_timeout_sec: 30}\n');
+  m.tools.set('still-booting.txt');
+  const first = m.dibs(['run', '--take', 'Medium_Tablet', '--take', 'Pixel_10', '--boot', '--run', 'b', '--', 'true']);
+  await until('the first call boots the tablet', () => m.tools.emus()['emulator-5554'] === 'Medium_Tablet');
+  const second = m.dibs(['take', 'Pixel_10', '--boot', '--run', 'b']);
+  await until('the second call starts the phone', () => calls(m, /^emulator -avd Pixel_10/).length === 1);
+  m.tools.set('name-of-emulator-5554.txt', 'Someone_Elses_AVD'); // the first call fails on the tablet
+  rmSync(join(m.tools.state, 'still-booting.txt'));
+  expectExit(await first, 13);
+  expectExit(await second, 0);
+  assert.equal(calls(m, /^emulator -avd Pixel_10/).length, 1);
+  assert.ok(Object.values(m.tools.emus()).includes('Pixel_10'));
+  assert.deepEqual(json(await m.dibs(['list'])).leases.map((l: { resource: string }) => l.resource), ['Pixel_10']);
+});
+
+// Source: review of the same change; the failing call looked for boots of other calls before it gave its leases back, and missed a take
+// that was still probing under the write lock.
+test('a take --boot that is still probing when another call of its holder fails keeps its lease and boots its device', async () => {
+  const m = machine();
+  const probes = () => calls(m, /simctl list devices -j/).length;
+  m.tools.set('fail-boot.txt');
+  m.tools.set('hold-shutdown.txt');
+  const first = m.dibs(['take', SE, 'Pixel_10', '--boot', '--run', 'b']);
+  await until('the first call has failed and shuts the simulator down', () => calls(m, /simctl shutdown/).length === 1);
+  const before = probes();
+  m.tools.set('hold.txt', 'simctl list devices -j');
+  const second = m.dibs(['take', 'Pixel_10', '--boot', '--run', 'b']);
+  await until('the second call probes under the write lock', () => probes() === before + 1);
+  rmSync(join(m.tools.state, 'hold-shutdown.txt'));
+  // The first call now waits for the lock. No tool call shows when, so a machine slower than this passes without testing the order.
+  await new Promise((res) => setTimeout(res, 1000));
+  m.tools.set('hold.txt');
+  expectExit(await first, 13);
+  expectExit(await second, 0);
+  assert.deepEqual(json(await m.dibs(['list'])).leases.map((l: { resource: string }) => l.resource), ['Pixel_10']);
+  assert.deepEqual(m.tools.emus(), { 'emulator-5554': 'Pixel_10' });
+});
+
+// Source: the same review; the record of an emulator that could not be ended kept the lease with a boot nobody runs any more.
+test('a take --boot that fails gives back the lease of a device another call of its holder failed to boot and could not end', async () => {
+  const m = machine('limits: {boot_timeout_sec: 30}\n');
+  m.tools.set('still-booting.txt');
+  const first = m.dibs(['take', 'Medium_Tablet', 'Pixel_10', '--boot', '--run', 'b']);
+  await until('the first call boots the tablet', () => m.tools.emus()['emulator-5554'] === 'Medium_Tablet');
+  const second = m.dibs(['take', 'Pixel_10', '--boot', '--run', 'b']);
+  const phone = () => Object.entries(m.tools.emus()).find(([, avd]) => avd === 'Pixel_10')?.[0];
+  await until('the second call boots the phone', () => !!phone());
+  const serial = phone()!;
+  // The phone's process dies and its serial answers with another AVD, so the boot fails and dibs does not kill what has the serial.
+  m.tools.set(`name-of-${serial}.txt`, 'Someone_Elses_AVD');
+  process.kill(Number(readFileSync(join(m.tools.state, `pid-${serial}.txt`), 'utf8')), 'SIGKILL');
+  expectExit(await second, 13);
+  m.tools.set('name-of-emulator-5554.txt', 'Someone_Elses_AVD');
+  rmSync(join(m.tools.state, 'still-booting.txt'));
+  expectExit(await first, 13);
+  assert.deepEqual(json(await m.dibs(['list'])).leases, []);
 });
 
 const emulatorSteps = (m: ReturnType<typeof machine>) => calls(m, /^emulator -avd|emu kill/).map((l) => (l.startsWith('emulator') ? 'start' : 'kill'));
@@ -633,7 +721,7 @@ for (const lost of LOST) {
 
   // Source: review of the same failure; the first call could claim the restart, and when its boot then failed the next holder got no emulator.
   // Once it gave up instead, nobody started the tablet, whose boot it had recorded and the next holder waited for.
-  test(`a take --boot ${lost.how} leaves a restart to the next holder of the emulator, and still starts the other emulator that holder waits for`, async () => {
+  test(`a take --boot ${lost.how} leaves both emulators to the next holder, who restarts the one and starts the other that call had only recorded`, async () => {
     const m = machine('limits: {boot_timeout_sec: 60}\n');
     await leftRunning(m);
     m.tools.set('listening.txt', '5554\n');
@@ -644,9 +732,9 @@ for (const lost of LOST) {
     await lost.between(m);
     const b = m.dibs(['take', ...devices, '--boot', '--run', 'b']);
     expectExit(await a, 13);
-    assert.match(errorJson(await a).message, /another call has leased it/); // not a time-out on the port it still waits for
-    assert.deepEqual(m.tools.emus(), { 'emulator-5556': 'Medium_Tablet' });
-    assert.deepEqual(calls(m, /simctl boot /), []); // the next holder boots the simulator itself
+    assert.match(errorJson(await a).message, /its lease is gone/); // not a time-out on the port it still waits for
+    assert.deepEqual(m.tools.emus(), {});
+    assert.deepEqual(calls(m, /simctl boot /), []);
     m.tools.set('listening.txt');
     expectExit(await b, 0);
     assert.deepEqual(m.tools.emus(), { 'emulator-5554': 'Pixel_10', 'emulator-5556': 'Medium_Tablet' });
@@ -655,6 +743,65 @@ for (const lost of LOST) {
     assert.deepEqual(await holders(m), [`${SE} b`, 'Medium_Tablet b', 'Pixel_10 b']);
   });
 }
+
+// Starts a take that has reaped, which sweeps the lease of a dead owner, and that leases nothing until `release`.
+const nextTake = async (m: ReturnType<typeof machine>, device: string) => {
+  const discoveries = () => calls(m, /simctl list -j$/).length;
+  const before = discoveries();
+  m.tools.set('hold.txt', 'simctl list -j');
+  const ended = m.dibs(['take', device, '--boot', '--run', 'b']);
+  await until('the next take asks which devices there are', () => discoveries() === before + 1);
+  return { ended, release: () => m.tools.set('hold.txt') };
+};
+
+// Source: the test above failed under load. The first call stopped as soon as the next holder's reap had swept its lease, and dropped the
+// records of its devices: the next holder was refused a simulator that was still shutting down, with exit 6, or started an emulator on
+// another port while the old one of the same AVD was still ending.
+test('a take --boot whose owner is gone and that stops before the next holder has leased its simulator leaves it running for that holder', async () => {
+  const m = machine();
+  m.tools.set('still-booting.txt');
+  const a = m.dibs(['take', SE, 'Pixel_10', 'Medium_Tablet', '--boot', '--checkout', join(m.home, 'gone worktree')]);
+  await until('the first call boots the phone', () => 'emulator-5554' in m.tools.emus());
+  const b = await nextTake(m, SE);
+  rmSync(join(m.tools.state, 'still-booting.txt'));
+  expectExit(await a, 13);
+  b.release();
+  expectExit(await b.ended, 0);
+  assert.deepEqual(m.tools.booted(), [SE]);
+  assert.deepEqual(calls(m, /simctl shutdown/), []);
+});
+
+test('a take --boot whose owner is gone and that stops before the next holder has leased its left-running emulator leaves the restart to that holder', async () => {
+  const m = machine();
+  await leftRunning(m);
+  m.tools.set('listening.txt', '5554\n'); // the ended emulator keeps its port
+  const before = portWaiters(m);
+  const a = m.dibs(['take', 'Pixel_10', '--boot', '--checkout', join(m.home, 'gone worktree')]);
+  await until('the first call waits for the port', () => portWaiters(m) === before + 1);
+  const b = await nextTake(m, 'Pixel_10');
+  expectExit(await a, 13);
+  b.release();
+  await until('the next holder asks for the port', () => portWaiters(m) === before + 2);
+  m.tools.set('listening.txt');
+  expectExit(await b.ended, 0);
+  assert.deepEqual(m.tools.emus(), { 'emulator-5554': 'Pixel_10' });
+});
+
+// Source: the same window, for the rule that the next take boots a device whose boot has failed.
+test('a take --boot whose owner is gone and whose emulator fails to boot before the next holder has leased it leaves no boot to wait for', async () => {
+  const m = machine('limits: {boot_timeout_sec: 10}\n');
+  m.tools.set('still-booting.txt');
+  const a = m.dibs(['take', 'Pixel_10', '--boot', '--checkout', join(m.home, 'gone worktree')]);
+  await until('the first call boots the phone', () => 'emulator-5554' in m.tools.emus());
+  const b = await nextTake(m, 'Pixel_10');
+  process.kill(Number(readFileSync(join(m.tools.state, 'pid-emulator-5554.txt'), 'utf8')));
+  m.tools.set('emus.json', '{}');
+  expectExit(await a, 13);
+  rmSync(join(m.tools.state, 'still-booting.txt'));
+  b.release();
+  expectExit(await b.ended, 0);
+  assert.equal(calls(m, /^emulator -avd Pixel_10/).length, 2);
+});
 
 // Source: review of the restart; a retry while the first call still ran restarted the emulator a second time and lost its lease.
 test('two overlapping take --boot calls of one holder restart a left-running emulator once, and both answer with it leased and accounted for', async () => {
