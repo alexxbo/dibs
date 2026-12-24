@@ -26,13 +26,14 @@ back. Nobody else gets it meanwhile, and nobody waits in a hidden queue.
 - **Free ports.** `port` returns the first port of your range that no lease and no listening process holds, and the same port again to the same owner. `port+4000` adds the port 4000 above it (Maestro next to Metro).
 - **Owners that clean up after themselves.** No timeouts: a lease lives as long as its owner. A worktree's lease ends when its folder is gone, a process's when the process exits.
 - **Pools and runs.** `dibs run [--take <selector>] [--pool <name>] -- <command>` holds the leases and the pool slot for as long as the command runs, then kills the command's whole process group, so a build tool's leftover children cannot keep a device or port busy.
-- **JSON out.** Commands print JSON (`env --format sh` prints shell exports, `--help` the usage text), with a stable exit code per failure.
+- **JSON out.** Commands print JSON, with a stable exit code per failure. Three print text instead: `env --format sh` prints shell exports, `--help` the usage text, and `run` prints the command's own output.
 
 ## Requirements
 
 - macOS with Node.js 24 or later. The registry uses the built-in `node:sqlite`, so there is no native dependency.
-- Xcode command line tools for iOS Simulators, Android platform tools for emulators. The tool calls `xcrun simctl`, `plutil`, `xcrun xctrace`, `emulator -list-avds`,
-  `adb` and `lsof` only to read state.
+- Xcode command line tools for iOS Simulators; Android platform tools and the Android Emulator package for emulators. dibs
+  calls `xcrun simctl`, `plutil`, `xcrun xctrace`, `emulator`, `adb` and `lsof` to read state. `--boot`, `give` and the idle
+  shutdown also boot and shut down simulators and emulators, and `doctor` deletes simulators and runtime images only with its delete flags.
 
 ## Install
 
@@ -46,8 +47,7 @@ Or from a release tarball:
 npm install -g https://github.com/alexxbo/dibs/releases/download/v<version>/dibs-cli-<version>.tgz
 ```
 
-The npm name `dibs` belongs to another package; this one is `dibs-cli`. It installs the command `dibs`. The `machine`
-alias of earlier versions is gone: a script that still calls `machine` must call `dibs`, with the same arguments.
+The npm name `dibs` belongs to another package; this one is `dibs-cli`. It installs the command `dibs`.
 
 That is all: `inventory.yaml` is optional. Create `inventory.yaml` in the registry folder (`$DIBS_HOME`, else
 `$MACHINE_HOME`, else `~/.machine`) only to override the defaults (exclude a
@@ -195,15 +195,17 @@ Success prints JSON on stdout:
 - `devices` prints `{ "devices": [ { "id", "platform", "type", "class", "name", "runtime"?, "state", "udid"?, "avd"?, "serial"?, "tags"?, "lease": <lease or null> } ], "warnings": [...] }`. `class` is null when the device fits no class; `state` is `booted`, `shutdown` or `transitional`; a platform whose tool is not installed is left out with a warning.
 - `adopt` prints `{ "leases": [<lease>] }`.
 - `env` prints `{ "owner", "devices": [ { "id", "platform", "type", "udid"?, "avd"?, "serial"?, "booted_serial"? } ], "ports": [ { "port", "derived_from" } ] }`; with `--format sh` it prints `export` lines.
-- `reap` prints `{ "shutdown": [ { "resource", "ok" } ] }`.
-- `doctor` prints `{ "swept": [...], "fixed": [...], "deleted"?: [ { "kind", "id" } ], "findings": [ { "kind", "resource"?, "message" } ] }` and exits 10 while there are findings.
+- `reap` prints `{ "shutdown": [ { "resource", "ok", "error"? } ] }`.
+- `doctor` prints `{ "swept": [...], "fixed": [...], "deleted"?: [ { "kind", "id" } ], "findings": [ { "kind", "resource"?, "message", "detail"? } ] }` and exits 10 while there are findings.
+- `prune` prints `{ "leases": [...] }` with the leases of dead owners it dropped.
+- `skill install|remove` prints `{ "dry_run": <true with --dry-run, else false>, "skill": [ { "target", "action", "backup" } ] }`; `action` is `install`, `update`, `remove`, `unchanged` or `absent`, and `backup` is the moved folder or null.
 - `disk` prints `{ "path", "free_gb", "dispatch_min_gb", "run_min_gb", "dispatch_ok", "run_ok" }`.
 
 A failure prints one JSON line on stderr: `{ "error": "busy", "message": "...", "detail": ... }`, where `error` is
 `busy`, `unknown-resource`, `booted-without-lease`, `no-free-port`, `not-owner`, `pool-timeout`, `probe-failed`, `unknown-lease`, `registry-locked`, `not-booted`, `boot-failed`, `capacity` or `error`, and
 `detail` depends on the error: the holder leases (a list) for `busy` on named resources and for `not-owner`; `{ resource }` for
-`busy` on an `a|b` choice, `unknown-resource` on a resource name and `booted-without-lease`; `{ pool, holders }` for
-`pool-timeout`, `{ tool, kind }` (kind `missing`, `timeout` or `failed`) for `probe-failed`, `{ resources }` for `unknown-lease` and `{ pool }` for an unknown pool; absent otherwise.
+`busy` on an `a|b` choice, `unknown-resource`, `booted-without-lease`, `not-booted` and `boot-failed` (`boot-failed` adds `log` or `serial` when it has one); `{ pool, holders }` for
+`pool-timeout`; `{ tool, kind }` (kind `missing`, `timeout` or `failed`) for `probe-failed`, except a `give` whose shutdown failed, where it is the list of shutdown results `[ { resource, ok, error? } ]`; `{ resources }` for `unknown-lease`; `{ pool }` for an unknown pool; `{ running, adding, max_booted, memory_gb, memory_budget_gb }` for `capacity`; absent otherwise.
 
 ## Use with agents
 
