@@ -9,10 +9,13 @@ export const PROBE_BUDGET_MS = 12_000;
 export const probeDeadline = (): number => Date.now() + PROBE_BUDGET_MS;
 
 // A probe that cannot answer is an error, never "nothing": handing out a device that is in fact booted breaks someone's run.
-export function run(tool: string, cmd: string, args: string[], okStatuses: number[] = [0], limitMs = TIMEOUT_MS, deadline = Infinity): string {
+// `ownGroup` keeps a signal to dibs' process group, such as Ctrl-C, from the tool. Node's documentation does not list `detached` for
+// spawnSync, but spawnSync acts on it.
+export function run(tool: string, cmd: string, args: string[], okStatuses: number[] = [0], limitMs = TIMEOUT_MS, deadline = Infinity, ownGroup = false): string {
   const timeoutMs = Math.min(limitMs, deadline - Date.now());
   if (timeoutMs <= 0) throw new MachineError('probe-failed', `${tool} probe timeout: the probes of this call used up their ${PROBE_BUDGET_MS / 1000}s`, { tool, kind: 'timeout' });
-  return answerOf(tool, cmd, args, okStatuses, timeoutMs, spawnSync(cmd, args, { encoding: 'utf8', timeout: timeoutMs, stdio: ['ignore', 'pipe', 'pipe'] }));
+  const group = { detached: ownGroup };
+  return answerOf(tool, cmd, args, okStatuses, timeoutMs, spawnSync(cmd, args, { encoding: 'utf8', timeout: timeoutMs, stdio: ['ignore', 'pipe', 'pipe'], ...group }));
 }
 
 // For a tool that can take minutes. spawnSync holds back every signal to dibs until the tool ends; this ends the tool when `stop` aborts.

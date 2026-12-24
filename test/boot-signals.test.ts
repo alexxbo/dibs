@@ -13,7 +13,7 @@ import { cli, cliHome, errorJson, expectExit, json, stubLifecycle, until } from 
 const SIM = '7DFC7024-088F-46B6-80D2-15216D206FA6'; // a simulator of the recorded list
 const SERIAL = 'emulator-5554';
 // Devices listed here need no discovery. The budget is fixed because half of a small CI machine's memory refuses these boots.
-const INVENTORY = `limits: {memory_budget_gb: 18}
+const INVENTORY = `limits: {memory_budget_gb: 18, boot_timeout_sec: 60}
 devices:
   - {id: sim, platform: ios, type: sim, udid: ${SIM}}
   - {id: emu, platform: android, type: sim, avd: Pixel_10}
@@ -82,6 +82,23 @@ test('a signal while dibs boots a device', { concurrency: true }, async (t) => {
       interrupted(await take.signal('SIGINT', 'group'), 130);
       assert.deepEqual(await m.leases(), []);
       assert.deepEqual(m.tools.booted(), []);
+    }),
+
+    // Source: two Ctrl-C on a real simulator; the second one ended `simctl shutdown` and the simulator stayed booted.
+    t.test('a second Ctrl-C while the simulator shuts down does not leave it running', async () => {
+      const m = machine();
+      m.tools.set('hang-bootstatus.txt');
+      const xcrun = join(m.tools.bin, 'xcrun');
+      writeFileSync(join(m.tools.bin, 'xcrun.real'), readFileSync(xcrun), { mode: 0o755 });
+      writeFileSync(xcrun, '#!/bin/sh\ncase "$*" in *"simctl shutdown"*) echo > "$(dirname "$0")/state/ending.txt"; sleep 1 ;; esac\nexec "$(dirname "$0")/xcrun.real" "$@"\n', { mode: 0o755 });
+      const take = m.start('take', 'sim', '--boot', '--run', 'a');
+      await until('simctl waits', () => m.tools.callLog().includes('bootstatus'));
+      const first = take.signal('SIGINT', 'group');
+      await until('the shutdown began', () => existsSync(join(m.tools.state, 'ending.txt')));
+      await take.signal('SIGINT', 'group');
+      interrupted(await first, 130);
+      assert.deepEqual(m.tools.booted(), []);
+      assert.deepEqual(await m.leases(), []);
     }),
 
     t.test('SIGTERM while the second device boots ends the emulator that is starting and the simulator that is ready, and the next take boots both', async () => {

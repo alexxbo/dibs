@@ -36,7 +36,8 @@ export const inAquaSession = (): boolean => spawnSync('launchctl', ['managername
 
 export function realBootIo(emulatorBin: string, stop: AbortSignal): BootIo {
   return {
-    tool: (tool, cmd, args, ok, limitMs) => run(tool, cmd, args, ok, limitMs),
+    // In a group of its own: a second Ctrl-C would end the simctl or adb that shuts a device down after the first.
+    tool: (tool, cmd, args, ok, limitMs) => run(tool, cmd, args, ok, limitMs, Infinity, true),
     slowTool: (tool, cmd, args, ok, limitMs) => runUntil(tool, cmd, args, ok, limitMs, stop),
     startEmulator: (args, logPath) => {
       const fd = openSync(logPath, 'a');
