@@ -69,12 +69,12 @@ const takeAndStart = (db: DatabaseSync, owner: Owner, wanted: string[], deps: De
 test('take with a boot plan records a row and a console port for each shut-down device, and plans no boot for a running one', () => {
   const { db, deps } = setup();
   const p = plan();
-  take(db, inv, { type: 'run', id: 'a' }, ['factory-iPhone-16', 'pixel-emu', 'pixel-emu-2'], null, { ...deps, booted: () => new Set(['factory_pixel_2']), toolBooted: () => new Set(['pixel-emu-2']) }, p);
+  take(db, inv, { type: 'run', id: 'a' }, ['iphone-16', 'pixel-emu', 'pixel-emu-2'], null, { ...deps, booted: () => new Set(['pixel_avd_2']), toolBooted: () => new Set(['pixel-emu-2']) }, p);
   assert.deepEqual(p.targets, [
-    { resource: 'factory-iPhone-16', platform: 'ios', key: 'UDID-1', serial: null, port: null },
-    { resource: 'pixel-emu', platform: 'android', key: 'factory_pixel', serial: 'emulator-5554', port: 5554 },
+    { resource: 'iphone-16', platform: 'ios', key: 'UDID-1', serial: null, port: null },
+    { resource: 'pixel-emu', platform: 'android', key: 'pixel_avd', serial: 'emulator-5554', port: 5554 },
   ]);
-  assert.deepEqual(bootRows(db).map((r) => [r.key, r.resource, r.idle_since]), [['UDID-1', 'factory-iPhone-16', null], ['factory_pixel', 'pixel-emu', null]]);
+  assert.deepEqual(bootRows(db).map((r) => [r.key, r.resource, r.idle_since]), [['UDID-1', 'iphone-16', null], ['pixel_avd', 'pixel-emu', null]]);
 });
 
 test('two concurrent takes never get the same console port: the second sees the first one\'s row', () => {
@@ -89,7 +89,7 @@ test('two concurrent takes never get the same console port: the second sees the 
 test('a take that would pass the cap writes nothing: no lease and no row', () => {
   const { db, deps } = setup();
   const p = plan({ limits: { ...DEFAULT_LIMITS, max_booted: 1 } });
-  assert.equal(code(() => take(db, inv, { type: 'run', id: 'a' }, ['factory-iPhone-16', 'pixel-emu'], null, deps, p)), 'capacity');
+  assert.equal(code(() => take(db, inv, { type: 'run', id: 'a' }, ['iphone-16', 'pixel-emu'], null, deps, p)), 'capacity');
   assert.deepEqual(db.prepare('SELECT * FROM leases').all(), []);
   assert.deepEqual(bootRows(db), []);
 });
@@ -102,7 +102,7 @@ test('a Mac without adb counts no emulators and can still boot an iOS simulator'
     },
   });
   const p = plan();
-  take(db, inv, { type: 'run', id: 'a' }, ['factory-iPhone-16'], null, deps, p);
+  take(db, inv, { type: 'run', id: 'a' }, ['iphone-16'], null, deps, p);
   assert.equal(p.targets.length, 1);
 });
 
@@ -113,12 +113,12 @@ test('a probe that fails for another reason refuses the boot instead of guessing
       return new Set();
     },
   });
-  assert.equal(code(() => take(db, inv, { type: 'run', id: 'a' }, ['factory-iPhone-16'], null, deps, plan())), 'probe-failed');
+  assert.equal(code(() => take(db, inv, { type: 'run', id: 'a' }, ['iphone-16'], null, deps, plan())), 'probe-failed');
 });
 
 test('a lease whose owner died leaves its booted device running and idle from the sweep', () => {
   const { db, deps } = setup();
-  takeAndStart(db, { type: 'checkout', id: '/gone' }, ['factory-iPhone-16'], deps);
+  takeAndStart(db, { type: 'checkout', id: '/gone' }, ['iphone-16'], deps);
   sweep(db, { pathExists: () => false, processStart: () => null, now: () => '2026-11-16T01:00:00Z' });
   assert.equal(bootRows(db)[0]!.idle_since, '2026-11-16T01:00:00Z');
 });
@@ -142,7 +142,7 @@ const idleFor = (db: DatabaseSync, minutes: number, now: string) =>
 
 test('reap: a shutdown that fails keeps the row and the next reap tries again at once, even with idle_minutes 0', () => {
   const { db, deps } = setup();
-  takeAndStart(db, { type: 'run', id: 'a' }, ['factory-iPhone-16'], deps);
+  takeAndStart(db, { type: 'run', id: 'a' }, ['iphone-16'], deps);
   const now = '2026-11-16T02:00:00Z';
   db.exec('DELETE FROM leases'); // given back with --keep-booted
   idleFor(db, 45, now);
@@ -151,7 +151,7 @@ test('reap: a shutdown that fails keeps the row and the next reap tries again at
   assert.equal(failed[0]!.ok, false);
   assert.equal(bootRows(db)[0]!.idle_since, now);
   const again = reap(db, { ...DEFAULT_LIMITS, idle_minutes: 0 }, new Set(['UDID-1']), new Set(['ios']), io(log), '2026-11-16T02:00:05Z', alive);
-  assert.deepEqual(again, [{ resource: 'factory-iPhone-16', ok: true }]);
+  assert.deepEqual(again, [{ resource: 'iphone-16', ok: true }]);
   assert.deepEqual(log.filter((l) => l.includes('shutdown')), ['xcrun simctl shutdown UDID-1', 'xcrun simctl shutdown UDID-1']);
   assert.deepEqual(bootRows(db), []);
 });
@@ -173,12 +173,12 @@ test('reap drops the row of a device someone shut down, but not while its boot m
 test('a device whose dibs was killed while shutting it down is ended by the next reap, whatever idle_minutes is', () => {
   const { db, deps } = setup();
   const a = { type: 'run', id: 'a' } as const;
-  take(db, inv, a, ['factory-iPhone-16'], null, deps, plan());
+  take(db, inv, a, ['iphone-16'], null, deps, plan());
   afterGive(db, give(db, a, [], false), false, deps.now()); // and no shutdown follows
   const log: string[] = [];
   const again = (processStart: () => string | null) => reap(db, { ...DEFAULT_LIMITS, idle_minutes: 0 }, new Set(['UDID-1']), new Set(['ios']), io(log), '2026-11-16T00:01:00Z', { ...alive, processStart });
   assert.deepEqual(again(() => { throw new Error('ps is blocked'); }), []); // not known to be dead: left to it
-  assert.deepEqual(again(() => null), [{ resource: 'factory-iPhone-16', ok: true }]);
+  assert.deepEqual(again(() => null), [{ resource: 'iphone-16', ok: true }]);
   assert.deepEqual(log, ['xcrun simctl shutdown UDID-1']);
   assert.deepEqual([db.prepare('SELECT * FROM leases').all(), bootRows(db)], [[], []]);
 });
@@ -195,7 +195,7 @@ test('a take leaves the lease of a dibs that was killed while shutting a device 
   reap(db, DEFAULT_LIMITS, new Set(), new Set(['android']), io([]), deps.now(), dead);
   const p = plan();
   take(db, inv, b, ['pixel-emu'], null, dead, p);
-  assert.deepEqual(p.targets, [{ resource: 'pixel-emu', platform: 'android', key: 'factory_pixel', serial: 'emulator-5554', port: 5554 }]); // started, not resumed
+  assert.deepEqual(p.targets, [{ resource: 'pixel-emu', platform: 'android', key: 'pixel_avd', serial: 'emulator-5554', port: 5554 }]); // started, not resumed
 });
 
 // Source: review of a give killed while its kill was on the way. The emulator was still listed for the reap but no longer told its name;
@@ -206,7 +206,7 @@ test('an emulator that ended after its shutdown counted as failed is no boot in 
   take(db, inv, a, ['pixel-emu'], null, deps, plan());
   afterGive(db, give(db, a, [], false), false, deps.now());
   const ending: BootIo = { ...io([]), tool: (_t, _cmd, args) => (args[0] === 'devices' ? 'List of devices attached\nemulator-5554\tdevice\n' : '') };
-  assert.equal(reap(db, DEFAULT_LIMITS, new Set(['factory_pixel']), new Set(['android']), ending, deps.now(), { ...deps, processStart: () => null })[0]!.ok, false);
+  assert.equal(reap(db, DEFAULT_LIMITS, new Set(['pixel_avd']), new Set(['android']), ending, deps.now(), { ...deps, processStart: () => null })[0]!.ok, false);
   const other = plan({ limits: { ...DEFAULT_LIMITS, max_booted: 1 } });
   take(db, inv, { type: 'run', id: 'b' }, ['pixel-emu-2'], null, deps, other);
   assert.equal(other.targets.length, 1);
@@ -231,7 +231,7 @@ for (const [what, listedSec, lsof, error] of [
     let clock = 0;
     const slow: BootIo = {
       ...io([]), now: () => (clock += 10_000),
-      tool: (t, _cmd, args) => (t === 'lsof' ? lsof() : args.includes('emu') ? 'factory_pixel\nOK' : clock < 10_000 + listedSec * 1000 ? 'emulator-5554\tdevice\n' : ''),
+      tool: (t, _cmd, args) => (t === 'lsof' ? lsof() : args.includes('emu') ? 'pixel_avd\nOK' : clock < 10_000 + listedSec * 1000 ? 'emulator-5554\tdevice\n' : ''),
     };
     const shut = shutdownRows(db, afterGive(db, give(db, a, [], false), false, deps.now()), slow, deps.now());
     assert.deepEqual(shut, [{ resource: 'pixel-emu', ...(error ? { ok: false, error } : { ok: true }) }]);
@@ -245,12 +245,12 @@ test('a shutdown whose claim was forced away leaves the next holder its lease an
   for (const fails of [false, true]) {
     const { db, deps } = setup();
     const a = { type: 'run', id: 'a' } as const;
-    take(db, inv, a, ['factory-iPhone-16'], null, deps, plan());
+    take(db, inv, a, ['iphone-16'], null, deps, plan());
     const claimed = afterGive(db, give(db, a, [], false), false, deps.now());
-    shutdownRows(db, afterGive(db, give(db, null, ['factory-iPhone-16'], true), false, deps.now()), io([]), deps.now());
-    takeAndStart(db, { type: 'run', id: 'b' }, ['factory-iPhone-16'], { ...deps, now: () => '2026-11-16T00:01:01Z' });
+    shutdownRows(db, afterGive(db, give(db, null, ['iphone-16'], true), false, deps.now()), io([]), deps.now());
+    takeAndStart(db, { type: 'run', id: 'b' }, ['iphone-16'], { ...deps, now: () => '2026-11-16T00:01:01Z' });
     shutdownRows(db, claimed, io([], fails), '2026-11-16T00:01:02Z');
-    assert.deepEqual(bootRows(db).map((r) => [r.resource, r.booted_at, r.due]), [['factory-iPhone-16', '2026-11-16T00:01:01Z', 0]]);
+    assert.deepEqual(bootRows(db).map((r) => [r.resource, r.booted_at, r.due]), [['iphone-16', '2026-11-16T00:01:01Z', 0]]);
     assert.deepEqual(db.prepare('SELECT owner_id FROM leases').all().map((l) => l.owner_id), ['b']);
   }
 });
@@ -283,7 +283,7 @@ test('the cap counts a boot still in progress: its row is not yet reported by ad
   const limits = { ...DEFAULT_LIMITS, max_booted: 1 };
   take(db, inv, { type: 'run', id: 'a' }, ['pixel-emu'], null, deps, plan({ limits }));
   assert.equal(code(() => take(db, inv, { type: 'run', id: 'b' }, ['pixel-emu-2'], null, deps, plan({ limits }))), 'capacity');
-  assert.deepEqual(bootRows(db).map((r) => r.key), ['factory_pixel']);
+  assert.deepEqual(bootRows(db).map((r) => r.key), ['pixel_avd']);
 });
 
 test('a retried take --boot of a held emulator whose boot is still in progress waits for it: same console port, no second start', () => {
@@ -291,7 +291,7 @@ test('a retried take --boot of a held emulator whose boot is still in progress w
   takeAndStart(db, { type: 'run', id: 'a' }, ['pixel-emu'], deps);
   const retry = plan();
   take(db, inv, { type: 'run', id: 'a' }, ['pixel-emu'], null, deps, retry); // adb does not list it yet
-  assert.deepEqual(retry.targets, [{ resource: 'pixel-emu', platform: 'android', key: 'factory_pixel', serial: 'emulator-5554', port: 5554, resume: true }]);
+  assert.deepEqual(retry.targets, [{ resource: 'pixel-emu', platform: 'android', key: 'pixel_avd', serial: 'emulator-5554', port: 5554, resume: true }]);
   assert.deepEqual(bootRows(db).map((r) => r.port), [5554]);
 });
 
@@ -322,9 +322,9 @@ test('a recorded boot is claimed by the first call of its owner that reaches it,
 
 test('a retried take --boot of a simulator that is still Booting waits for it with bootstatus and does not boot it again', () => {
   const { db, deps } = setup({ booted: () => new Set(['UDID-1']) });
-  takeAndStart(db, { type: 'run', id: 'a' }, ['factory-iPhone-16'], { ...deps, booted: () => new Set() });
+  takeAndStart(db, { type: 'run', id: 'a' }, ['iphone-16'], { ...deps, booted: () => new Set() });
   const retry = plan();
-  take(db, inv, { type: 'run', id: 'a' }, ['factory-iPhone-16'], null, deps, retry);
+  take(db, inv, { type: 'run', id: 'a' }, ['iphone-16'], null, deps, retry);
   assert.equal(retry.targets[0]!.resume, true);
 });
 
@@ -341,9 +341,9 @@ const leftRunning = () => {
   const s = setup();
   takeAndStart(s.db, { type: 'run', id: 'a' }, ['pixel-emu'], s.deps);
   s.db.exec('DELETE FROM leases'); // given back with --keep-booted
-  return { ...s, deps: { ...s.deps, booted: () => new Set(['factory_pixel']) } };
+  return { ...s, deps: { ...s.deps, booted: () => new Set(['pixel_avd']) } };
 };
-const RESTART: BootTarget = { resource: 'pixel-emu', platform: 'android', key: 'factory_pixel', serial: 'emulator-5554', port: 5554, restart: true };
+const RESTART: BootTarget = { resource: 'pixel-emu', platform: 'android', key: 'pixel_avd', serial: 'emulator-5554', port: 5554, restart: true };
 
 test('a take --boot killed before it restarted a left-running emulator plans the restart again when its holder retries', () => {
   const { db, deps } = leftRunning();
@@ -379,7 +379,7 @@ const adopted = (keep = true, catalog = inv) => {
   const b = { type: 'run', id: 'b' } as const;
   const running = new Set(['UDID-1']);
   const log: string[] = [];
-  takeAndStart(db, a, ['factory-iPhone-16'], deps);
+  takeAndStart(db, a, ['iphone-16'], deps);
   shutdownRows(db, afterGive(db, give(db, a, [], false), keep, '2026-11-16T10:00:00Z'), io([], true), '2026-11-16T10:00:00Z');
   adopt(db, catalog, b, 'UDID-1', { ...deps, booted: () => running, now: () => '2026-11-16T10:29:00Z' });
   const reapAt = (time: string) => reap(db, { ...DEFAULT_LIMITS, idle_minutes: 30 }, running, new Set(['ios']), io(log), time, alive);
@@ -389,8 +389,8 @@ const adopted = (keep = true, catalog = inv) => {
 // Source: a device adopted and then given back with --keep-booted was shut down at once instead of after limits.idle_minutes.
 const pinnedSince = { ...inv, devices: inv.devices.map((d) => (d.udid === 'UDID-1' ? { ...d, id: 'warm-sim' } : d)) };
 for (const [state, keep, catalog, name] of [
-  ['its last holder left running', true, inv, 'factory-iPhone-16'],
-  ['whose shutdown failed', false, inv, 'factory-iPhone-16'],
+  ['its last holder left running', true, inv, 'iphone-16'],
+  ['whose shutdown failed', false, inv, 'iphone-16'],
   ['that was pinned under another name since', true, pinnedSince, 'warm-sim'],
 ] as const) {
   test(`an adopted simulator dibs booted, ${state}, is left alone while it is held and for the whole idle time after give --keep-booted`, () => {
@@ -408,10 +408,10 @@ for (const [state, keep, catalog, name] of [
 test('an adopted simulator dibs booted whose old run lease doctor --fix frees is idle from then on, and reap ends it after the idle time', () => {
   const { db, deps, log, reapAt } = adopted();
   const { fixed } = doctor(db, inv, { ...deps, now: () => '2026-11-17T10:29:00Z' }, true);
-  assert.deepEqual(fixed.map((l) => [l.resource, l.owner_id]), [['factory-iPhone-16', 'b']]);
+  assert.deepEqual(fixed.map((l) => [l.resource, l.owner_id]), [['iphone-16', 'b']]);
   assert.deepEqual(reapAt('2026-11-17T10:58:59Z'), []);
   assert.deepEqual(log, []);
-  assert.deepEqual(reapAt('2026-11-17T10:59:00Z'), [{ resource: 'factory-iPhone-16', ok: true }]);
+  assert.deepEqual(reapAt('2026-11-17T10:59:00Z'), [{ resource: 'iphone-16', ok: true }]);
 });
 
 test('an emulator booted longer ago than boot_timeout_sec is handed over running and is not planned, so the answer does not list it as booted', () => {
@@ -435,7 +435,7 @@ test('a restart claims the new boot once adb no longer lists the old emulator an
     const answer = () => seen[Math.min(poll, seen.length - 1)]!;
     const fake: BootIo = {
       ...io([]), now: () => poll * 1000, sleep: async () => void poll++,
-      tool: (_t, cmd, args) => (cmd === 'lsof' ? answer().lsof : args.includes('emu') ? 'factory_pixel\nOK' : answer().adb),
+      tool: (_t, cmd, args) => (cmd === 'lsof' ? answer().lsof : args.includes('emu') ? 'pixel_avd\nOK' : answer().adb),
     };
     const claimed = await endLeftRunning(db, RESTART, own, fake, () => '2026-11-16T00:02:00Z', 30);
     return { polls: poll, claimed, rows: bootRows(db) };
@@ -462,7 +462,7 @@ test('of two calls restarting one emulator one claims the new boot, and the othe
     tool: (_t, cmd, args) => {
       if (args.includes('emu') && running === 'old' && kills.length) return ''; // a real one that is ending answers this, exit 0
       if (args.includes('kill')) kills.push(String(running));
-      if (args.includes('emu')) return 'factory_pixel\nOK';
+      if (args.includes('emu')) return 'pixel_avd\nOK';
       return running === null ? '' : cmd === 'lsof' ? 'n127.0.0.1:5554\n' : 'emulator-5554\tdevice\n';
     },
   };
@@ -490,8 +490,8 @@ test('a call whose lease is gone neither ends nor restarts a left-running emulat
 test('resuming a boot starts no emulator and waits for sys.boot_completed on the recorded serial', async () => {
   const log: string[] = [];
   let started = 0;
-  const fake: BootIo = { ...io(log), startEmulator: () => { started++; return { exited: () => false, kill: () => {} }; }, tool: (_t, cmd, args) => { log.push([cmd, ...args].join(' ')); return args.includes('avd') ? 'factory_pixel\nOK' : '1'; } };
-  await bootDevice({ resource: 'pixel-emu', platform: 'android', key: 'factory_pixel', serial: 'emulator-5554', port: 5554, resume: true }, fake, { headless: false, timeoutSec: 30, logPath: '/dev/null' });
+  const fake: BootIo = { ...io(log), startEmulator: () => { started++; return { exited: () => false, kill: () => {} }; }, tool: (_t, cmd, args) => { log.push([cmd, ...args].join(' ')); return args.includes('avd') ? 'pixel_avd\nOK' : '1'; } };
+  await bootDevice({ resource: 'pixel-emu', platform: 'android', key: 'pixel_avd', serial: 'emulator-5554', port: 5554, resume: true }, fake, { headless: false, timeoutSec: 30, logPath: '/dev/null' });
   assert.equal(started, 0);
   assert.ok(log.includes('adb -s emulator-5554 shell getprop sys.boot_completed'));
 });
@@ -503,7 +503,7 @@ test('a boot that times out leaves the emulator process to the caller, who ends 
   let t = 0;
   let proc: EmulatorProcess | undefined;
   const fake: BootIo = { ...io([]), now: () => (t += 20_000), startEmulator: () => ({ pid: p.pid, exited: () => false, kill: () => p.kill() }), tool: () => { throw new MachineError('probe-failed', 'adb: device not found', { tool: 'adb', kind: 'failed' }); } };
-  const emulator: BootTarget = { resource: 'pixel-emu', platform: 'android', key: 'factory_pixel', serial: 'emulator-5554', port: 5554 };
+  const emulator: BootTarget = { resource: 'pixel-emu', platform: 'android', key: 'pixel_avd', serial: 'emulator-5554', port: 5554 };
   await assert.rejects(
     bootDevice(emulator, fake, { headless: true, timeoutSec: 30, logPath: '/dev/null', started: (e) => (proc = e) }),
     (e: MachineError) => e.code === 'boot-failed',
@@ -515,7 +515,7 @@ test('a boot that times out leaves the emulator process to the caller, who ends 
 
 test('reap starts the idle time of a device whose owner died, for a caller that never takes', () => {
   const { db, deps } = setup();
-  takeAndStart(db, { type: 'checkout', id: '/gone' }, ['factory-iPhone-16'], deps);
+  takeAndStart(db, { type: 'checkout', id: '/gone' }, ['iphone-16'], deps);
   const dead = { pathExists: () => false, processStart: () => null };
   reap(db, DEFAULT_LIMITS, new Set(['UDID-1']), new Set(['ios']), io([]), '2026-11-16T03:00:00Z', dead);
   assert.equal(bootRows(db)[0]!.idle_since, '2026-11-16T03:00:00Z');

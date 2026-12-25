@@ -17,15 +17,15 @@ const human: Owner = { type: 'human', id: 'human' };
 test('takes several resources atomically or none', () => {
   const { db, deps } = setup();
   take(db, inv, run1, ['pixel-emu'], null, deps);
-  assert.equal(code(() => take(db, inv, run2, ['factory-iPhone-16', 'pixel-emu', 'port'], null, deps)), 'busy');
+  assert.equal(code(() => take(db, inv, run2, ['iphone-16', 'pixel-emu', 'port'], null, deps)), 'busy');
   assert.deepEqual(list(db, alive).map((l) => l.resource), ['pixel-emu']); // iPhone and port not taken
 });
 
 test('busy error names the holder and does not wait', () => {
   const { db, deps } = setup();
-  take(db, inv, human, ['factory-iPhone-16'], 'manual test', deps);
+  take(db, inv, human, ['iphone-16'], 'manual test', deps);
   try {
-    take(db, inv, run1, ['factory-iPhone-16'], null, deps);
+    take(db, inv, run1, ['iphone-16'], null, deps);
     assert.fail('expected busy');
   } catch (e) {
     assert.equal((e as MachineError).code, 'busy');
@@ -35,8 +35,8 @@ test('busy error names the holder and does not wait', () => {
 
 test('re-take by the same owner is idempotent', () => {
   const { db, deps } = setup();
-  take(db, inv, run1, ['factory-iPhone-16'], null, deps);
-  assert.equal(take(db, inv, run1, ['factory-iPhone-16'], null, deps).length, 1);
+  take(db, inv, run1, ['iphone-16'], null, deps);
+  assert.equal(take(db, inv, run1, ['iphone-16'], null, deps).length, 1);
 });
 
 test('only inventory resources can be taken', () => {
@@ -45,8 +45,8 @@ test('only inventory resources can be taken', () => {
 });
 
 test('a booted simulator without a lease is not taken; a physical device is not checked', () => {
-  const { db, deps } = setup({ booted: () => new Set(['UDID-1', 'factory_pixel', 'UDID-REAL']) });
-  assert.equal(code(() => take(db, inv, run1, ['factory-iPhone-16'], null, deps)), 'booted-without-lease');
+  const { db, deps } = setup({ booted: () => new Set(['UDID-1', 'pixel_avd', 'UDID-REAL']) });
+  assert.equal(code(() => take(db, inv, run1, ['iphone-16'], null, deps)), 'booted-without-lease');
   assert.equal(code(() => take(db, inv, run1, ['pixel-emu'], null, deps)), 'booted-without-lease');
   assert.equal(code(() => take(db, inv, run1, ['iphone-real'], null, deps)), 'ok');
 });
@@ -54,9 +54,9 @@ test('a booted simulator without a lease is not taken; a physical device is not 
 test('own booted simulator can be re-taken', () => {
   let booted = new Set<string>();
   const { db, deps } = setup({ booted: () => booted });
-  take(db, inv, run1, ['factory-iPhone-16'], null, deps);
+  take(db, inv, run1, ['iphone-16'], null, deps);
   booted = new Set(['UDID-1']);
-  assert.equal(code(() => take(db, inv, run1, ['factory-iPhone-16'], null, deps)), 'ok');
+  assert.equal(code(() => take(db, inv, run1, ['iphone-16'], null, deps)), 'ok');
 });
 
 test('a|b takes the first free of them: leased or booted without a lease is skipped, own lease kept; none free → busy', () => {
@@ -68,14 +68,14 @@ test('a|b takes the first free of them: leased or booted without a lease is skip
   assert.deepEqual(take(db, inv, run2, [any], null, deps).map((l) => l.resource), ['pixel-emu-2']);
   assert.equal(code(() => take(db, inv, human, [any], null, deps)), 'busy');
   give(db, run2, [], false);
-  booted.add('factory_pixel_2'); // an agent outside dibs runs it
+  booted.add('pixel_avd_2'); // an agent outside dibs runs it
   assert.equal(code(() => take(db, inv, human, [any], null, deps)), 'busy');
   // Atomic as ever: a busy named resource leaves the alternative untaken.
   give(db, run1, [], false);
   booted.clear();
-  take(db, inv, run2, ['factory-iPhone-16'], null, deps);
-  assert.equal(code(() => take(db, inv, run1, ['factory-iPhone-16', any], null, deps)), 'busy');
-  assert.deepEqual(list(db, alive).map((l) => l.resource), ['factory-iPhone-16']);
+  take(db, inv, run2, ['iphone-16'], null, deps);
+  assert.equal(code(() => take(db, inv, run1, ['iphone-16', any], null, deps)), 'busy');
+  assert.deepEqual(list(db, alive).map((l) => l.resource), ['iphone-16']);
   // Two alternatives that share a device take two different ones.
   assert.deepEqual(take(db, inv, run1, [any, any], null, deps).map((l) => l.resource), ['pixel-emu', 'pixel-emu-2']);
   assert.equal(code(() => take(db, inv, run1, ['pixel-emu|my-phone'], null, deps)), 'unknown-resource');
@@ -100,7 +100,7 @@ test('take port again by the same owner returns the same port instead of a secon
   assert.equal(list(db, alive).length, 2);
 });
 
-// Source: "allow derived ports such as port+4000 (photo-printer-app runs Maestro on Metro port plus 4000)".
+// Source: "allow derived ports such as port+4000": Maestro runs on the Metro port plus 4000.
 const wide = { ...inv, ports: { from: 19000, to: 19003 } };
 test('port+4000 leases the base and the port 4000 above it together', () => {
   const { db, deps } = setup();
@@ -135,7 +135,7 @@ test('a take --boot that fails gives back every port, also with one port in the 
 function shells() {
   let booted = new Set<string>();
   const { db, deps } = setup({ booted: () => booted });
-  const sim = 'factory-iPhone-16';
+  const sim = 'iphone-16';
   const noted = (call: string, wanted: string[], boot: boolean, inside: string[]) =>
     take(db, inv, run1, wanted, null, { ...deps, runs: inside }, { limits: { ...inv.limits, memory_budget_gb: 18 }, boot, call, targets: [], rows: [], created: [] });
   return {
@@ -335,9 +335,9 @@ test('give of an id that holds no lease is an error and releases nothing, also w
 
 test('give: own only, all of owner, force for the human', () => {
   const { db, deps } = setup();
-  take(db, inv, run1, ['factory-iPhone-16', 'port'], null, deps);
-  assert.equal(code(() => give(db, run2, ['factory-iPhone-16'], false)), 'not-owner');
-  assert.equal(code(() => give(db, human, ['factory-iPhone-16'], false)), 'not-owner');
+  take(db, inv, run1, ['iphone-16', 'port'], null, deps);
+  assert.equal(code(() => give(db, run2, ['iphone-16'], false)), 'not-owner');
+  assert.equal(code(() => give(db, human, ['iphone-16'], false)), 'not-owner');
   assert.equal(give(db, run1, [], false).length, 2);
   take(db, inv, run2, ['pixel-emu'], null, deps);
   assert.equal(give(db, null, ['pixel-emu'], true).length, 1);
@@ -347,9 +347,9 @@ test('give: own only, all of owner, force for the human', () => {
 test('checkout lease is pruned when its path is gone', () => {
   let exists = true;
   const { db, deps } = setup({ pathExists: () => exists });
-  take(db, inv, { type: 'checkout', id: '/wt/feature' }, ['factory-iPhone-16'], null, deps);
+  take(db, inv, { type: 'checkout', id: '/wt/feature' }, ['iphone-16'], null, deps);
   exists = false;
-  assert.equal(code(() => take(db, inv, run1, ['factory-iPhone-16'], null, { ...deps, pathExists: () => exists })), 'ok');
+  assert.equal(code(() => take(db, inv, run1, ['iphone-16'], null, { ...deps, pathExists: () => exists })), 'ok');
 });
 
 test('newer schema is refused', () => {
@@ -363,8 +363,8 @@ test('devices lists every inventory device with its lease, null when free', () =
   const { db, deps } = setup();
   take(db, inv, run1, ['pixel-emu', 'port'], null, deps);
   const ds = devices(db, inv, alive);
-  assert.deepEqual(ds.map((d) => [d.id, d.lease?.owner_id ?? null]), [['factory-iPhone-16', null], ['pixel-emu', '101'], ['pixel-emu-2', null], ['iphone-real', null]]);
-  assert.equal(ds[1]!.avd, 'factory_pixel'); // the platform id comes along, so a caller can boot it
+  assert.deepEqual(ds.map((d) => [d.id, d.lease?.owner_id ?? null]), [['iphone-16', null], ['pixel-emu', '101'], ['pixel-emu-2', null], ['iphone-real', null]]);
+  assert.equal(ds[1]!.avd, 'pixel_avd'); // the platform id comes along, so a caller can boot it
 });
 
 test('concurrent processes: exactly one wins the same device', async () => {

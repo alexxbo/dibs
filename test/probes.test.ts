@@ -95,7 +95,7 @@ test('the booted state is read while the write lock is held', () => {
   const { db, deps, home } = setup();
   const other = new DatabaseSync(join(home, 'leases.db'), { timeout: 0 });
   let locked = '';
-  take(db, inv, { type: 'run', id: '1' }, ['factory-iPhone-16'], null, {
+  take(db, inv, { type: 'run', id: '1' }, ['iphone-16'], null, {
     ...deps,
     booted: () => {
       try {
@@ -132,9 +132,9 @@ test('the probes of one call share a budget below the lock wait, and a spent bud
 test('a take of a device another owner holds answers busy without running any probe', () => {
   let probes = 0;
   const { db, deps } = setup({ booted: () => (probes++, new Set()), listening: () => (probes++, new Set()) });
-  take(db, inv, { type: 'run', id: '1' }, ['factory-iPhone-16'], null, deps);
+  take(db, inv, { type: 'run', id: '1' }, ['iphone-16'], null, deps);
   probes = 0;
-  assert.equal(code(() => take(db, inv, { type: 'run', id: '2' }, ['port', 'factory-iPhone-16'], null, deps)), 'busy');
+  assert.equal(code(() => take(db, inv, { type: 'run', id: '2' }, ['port', 'iphone-16'], null, deps)), 'busy');
   assert.equal(probes, 0);
 });
 
