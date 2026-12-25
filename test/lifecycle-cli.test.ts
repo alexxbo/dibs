@@ -885,7 +885,8 @@ test('two overlapping take --boot calls of one holder restart a left-running emu
 
 // Source: two overlapping calls on a real emulator; the second met the old one while it was ending and exited 8.
 test('a second take --boot of one holder that arrives while the left-running emulator is ending waits for the new one', async () => {
-  // Listed, so dibs skips discovery: with it, on a busy machine, the second call came only after the old emulator had ended.
+  // Listed, so dibs skips discovery: with it, on a slow machine whose first kill got no answer, the second call ended the old emulator too
+  // late for the first, which gives up after 5 s.
   const m = machine('devices: [{id: Pixel_10, platform: android, type: sim, avd: Pixel_10}]\n');
   await leftRunning(m);
   m.tools.set('slow-end.txt', '2000');
