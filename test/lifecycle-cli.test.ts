@@ -946,9 +946,8 @@ test('a take --boot that fails after another call of its holder claimed the rest
   // The other call has claimed the boot; its emulator answers the first call with a wrong name, so that one fails at once.
   m.tools.set('emus.json', JSON.stringify({ 'emulator-5554': 'Someone_Elses_AVD' }));
   const db = openRegistry(m.home);
-  // Noted before the claim, as in dibs: each write may wait for the lock, and the first call gives the lease back if it sees only the claim.
-  db.prepare('INSERT INTO open_calls SELECT resource, ?, since, gives FROM open_calls').run(`${process.pid}:`); // a process that runs
   db.prepare('UPDATE booted SET due = 0, booted_at = ?').run(new Date().toISOString());
+  db.prepare('INSERT INTO open_calls SELECT resource, ?, since, gives FROM open_calls').run(`${process.pid}:`); // a process that runs
   db.close();
   expectExit(await first, 13);
   assert.deepEqual(json(await m.dibs(['list'])).leases.map((l: { resource: string }) => l.resource), ['Pixel_10']);
