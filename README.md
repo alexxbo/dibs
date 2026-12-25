@@ -1,6 +1,6 @@
 # dibs
 
-**Call dibs on a simulator, an emulator, a device or a port, so agents and people stop fighting over them.**
+**Keeps coding agents on one Mac from using the same iOS Simulator, Android emulator or port.**
 
 [![CI](https://github.com/alexxbo/dibs/actions/workflows/ci.yml/badge.svg)](https://github.com/alexxbo/dibs/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/alexxbo/dibs?include_prereleases)](https://github.com/alexxbo/dibs/releases)
@@ -8,52 +8,127 @@
 ![Node 24+](https://img.shields.io/badge/node-24%2B-green)
 ![macOS](https://img.shields.io/badge/macOS-supported-blue)
 
-[Install](#install) · [Use](#use) · [Exit codes](#exit-codes) · [Contributing](CONTRIBUTING.md) · [Support](#support)
+[Install](#install) · [Use with agents](#use-with-agents) · [Commands](#use) · [Exit codes](#exit-codes) · [Contributing](CONTRIBUTING.md) · [Support](#support)
 
-When several coding agents, CI runners and you share one Mac, they all reach for the same iOS Simulator, Android
-emulator or Metro port. `dibs` keeps one registry of who holds what. An owner takes a resource, uses it and gives it
-back. Nobody else gets it meanwhile, and nobody waits in a hidden queue.
+dibs is a command-line tool for macOS. An agent runs `dibs take` before it uses a simulator, an emulator, a cabled phone or a port. Until the agent gives it back, dibs does not give it to anyone else. Another agent gets a different one, or the answer "busy" with the name of the holder.
 
-## Features
+The name comes from the English phrase "to call dibs on something": to claim it before anyone else does.
 
-- **Exclusive leases in one SQLite file.** One registry (`leases.db`), no daemon, no background process.
-- **All or none.** `dibs take a b port` takes every resource or none of them.
-- **No waiting by default.** A busy resource fails at once with the holder named, so an agent can pick another device. `--wait <sec>` retries the same take for you, with no queue.
-- **Refuses a device someone booted without a lease.** A simulator or emulator that runs without a lease is not handed out; `dibs adopt` leases it. If `simctl`, `adb` or `lsof` is missing or does not answer, the take fails with its own error instead of guessing that nothing runs.
-- **Finds your devices.** No list to keep: `dibs devices` discovers iOS simulators, Android AVDs and cabled phones, and `dibs take ios:iphone` or `android:tablet` picks a free one by class. dibs never creates or clones a device, and deletes one only when you pass a `doctor` delete flag.
-- **Boots what it leases.** `dibs take ios:iphone --boot` runs `simctl boot` and `simctl bootstatus -b`; `dibs take android:phone --boot [--headless]` starts the emulator on a free even console port from 5554 with `-no-snapshot-save`, waits for `sys.boot_completed` and checks the serial's AVD name before it answers. `dibs give` shuts down only what dibs booted (`--keep-booted` keeps it), and a device dibs booted that nobody holds is shut down after `limits.idle_minutes` (default 30). A shutdown that failed is retried by the next `reap`.
-- **A cap on what runs.** `limits.max_booted` (default 4) and a memory budget (default half of `hw.memsize`) count every booted simulator and emulator, whoever booted it, at a cost per device you can set. A boot past either is refused with exit 14.
-- **Free ports.** `port` returns the first port of your range that no lease and no listening process holds, and the same port again to the same owner. `port+4000` adds the port 4000 above it (Maestro next to Metro).
-- **Owners that clean up after themselves.** No timeouts: a lease lives as long as its owner. A worktree's lease ends when its folder is gone, a process's when the process exits.
-- **Pools and runs.** `dibs run [--take <selector>] [--pool <name>] -- <command>` holds the leases and the pool slot for as long as the command runs, then kills the command's whole process group, so a build tool's leftover children cannot keep a device or port busy.
-- **JSON out.** Commands print JSON, with a stable exit code per failure. Three print text instead: `env --format sh` prints shell exports, `--help` the usage text, and `run` prints the command's own output.
+## The problem
 
-## Requirements
+Several coding agents work on one Mac, each on its own branch. Each agent starts its app, and all of them find the same simulator. Agent B installs its build over the build of agent A in the middle of a test. Agent A then searches for a bug that its code does not have.
 
-- macOS with Node.js 24 or later. The registry uses the built-in `node:sqlite`, so there is no native dependency.
-- Xcode command line tools for iOS Simulators; Android platform tools and the Android Emulator package for emulators. dibs
-  calls `xcrun simctl`, `plutil`, `xcrun xctrace`, `emulator`, `adb` and `lsof` to read state. `--boot`, `give` and the idle
-  shutdown also boot and shut down simulators and emulators, and `doctor` deletes simulators and runtime images only with its delete flags.
+Ports have the same problem: two Metro servers cannot both use port 8081.
+
+## Who it is for
+
+- You run two or more coding agents, such as Claude Code, Codex or Cursor, on mobile apps on one Mac.
+- You test by hand on a Mac where agents or CI jobs also run.
+
+If only one person or one agent uses the Mac at a time, you do not need dibs. dibs works on one Mac and does not connect several. It works by agreement: it cannot stop a program that does not ask it. For Claude Code, an optional [hook](#claude-code-hook-optional) refuses commands that start a device without dibs.
+
+## Example
+
+Two agents work in two git worktrees, `app-login` and `app-search`:
+
+```sh
+# Agent A takes a free iPhone simulator and a free port. dibs starts the simulator.
+dibs take ios:iphone port --boot
+dibs env                 # shows the simulator's id and the port number to use
+
+# Agent B runs the same command and gets another simulator and another port.
+dibs take ios:iphone port --boot
+
+# Agent B asks for the simulator of agent A. The answer is "busy", with exit code 2.
+dibs take <id>           # busy: <id> (checkout /Users/you/app-login)
+
+# Agent A is done. dibs shuts the simulator down, and anyone can take it again.
+dibs give
+```
 
 ## Install
 
 ```sh
 brew install alexxbo/tap/dibs
+dibs skill install       # tells your coding agents to use dibs
 ```
 
-Or from a release tarball:
+The second command writes a skill, a short instruction file that Claude Code, Codex, Cursor, Gemini CLI and other agents read. It changes no file of your projects. If your agent runs in a sandbox, read [Sandboxes](#sandboxes) first.
+
+dibs is not on npm yet, and the npm package named `dibs` is a different tool: the package of this one is `dibs-cli`, and it installs the command `dibs`. To install without Homebrew, use the tarball of a [release](https://github.com/alexxbo/dibs/releases):
 
 ```sh
 npm install -g https://github.com/alexxbo/dibs/releases/download/v<version>/dibs-cli-<version>.tgz
 ```
 
-The npm name `dibs` belongs to another package; this one is `dibs-cli`. It installs the command `dibs`.
+### Requirements
 
-That is all: `inventory.yaml` is optional. Create `inventory.yaml` in the registry folder (`$DIBS_HOME`, else
-`$MACHINE_HOME`, else `~/.machine`) only to override the defaults (exclude a
-simulator you use yourself, pin an id, tag devices, change the port range, pools or disk thresholds). See
-[`inventory.example.yaml`](inventory.example.yaml). A file that lists `devices:` is the old hand-kept inventory and
-still works: only the devices it lists can be leased.
+- macOS.
+- Node.js 24 or later. Homebrew installs it together with dibs. The registry uses the built-in `node:sqlite`, so there is no native dependency.
+- For iOS Simulators: Xcode.
+- For Android emulators: the Android platform tools and the Android Emulator package.
+
+You need the tools only for the platform that you use.
+
+## What dibs does
+
+- **Finds your devices.** It lists the simulators, emulators and cabled phones that this Mac already has. It never creates one. [Devices and selectors](#devices-and-selectors)
+- **Starts and stops them.** `--boot` starts a device and waits until it is ready. `dibs give` shuts down only what dibs started. [Booting](#booting-limits-and-idle-shutdown)
+- **Starts an emulator from a saved state.** `dibs save` saves an Android emulator that you hold and that dibs started. `--boot --saved` starts it from that state and discards later changes. [Saved states](#starting-an-emulator-from-a-saved-state)
+- **Limits how many run.** By default dibs starts no more devices when 4 already run, or when their estimated memory would pass half of the Mac's memory. [Limits](#booting-limits-and-idle-shutdown)
+- **Frees what a finished agent left.** A lease (the record of who holds a device) ends when its worktree is deleted. Outside git, it ends when the process that took it exits. [Owners](#owners-and-how-long-a-lease-lives)
+- **Limits heavy commands.** `dibs run --pool <name> -- <command>` waits for a free slot of a pool that you set in `inventory.yaml`. Two large builds then do not run together. [Settings](#settings-in-inventoryyaml)
+- **Answers in JSON.** Each kind of failure has its own exit code, so a script can react to it. [Exit codes](#exit-codes) · [JSON shapes](#json-shapes)
+- **Runs no background service.** All leases are in one SQLite file in `~/.machine`.
+
+## Use with agents
+
+One skill tells an agent to take a device before it uses one and to give it back. It lives in your home folder, not in
+any project, and one command adds or removes it:
+
+```sh
+dibs skill install            # writes the skill; --dry-run shows what it would do
+dibs skill remove             # deletes it again; --dry-run works here too
+```
+
+It writes `~/.agents/skills/dibs` (read by Codex, Gemini CLI, OpenCode, GitHub Copilot and Cursor) and
+`~/.claude/skills/dibs` (Claude Code). A folder of that name that differs from the shipped skill is moved to
+`~/.machine/skill-backups` first (`$DIBS_HOME/skill-backups`), on install and on remove. Run `dibs skill install`
+again after an upgrade to refresh it. No file of any project changes.
+
+The skill tells the agent to run `dibs take --boot`, to use only the udid, serial and ports it gets back from `dibs env`,
+never to boot or create a device by hand, and to run `dibs give` when it is done. The agent passes `--run <id>` when
+it works outside a git worktree, because the default owner there is the shell that called `dibs`, which a tool that
+starts a new shell for every command loses at once.
+
+The skill also has the launch commands for an Expo or React Native app, its Metro port and Maestro on the leased device.
+
+### Claude Code hook (optional)
+
+The skill asks; this hook enforces. It is a Claude Code plugin in a marketplace in this repository. Before a Bash
+command runs, it denies a bare `xcrun simctl boot`, `simctl create`, `simctl clone` and `emulator -avd` and names
+`dibs take --boot`, also for a device the working folder holds. Everything on a machine without `dibs` goes through.
+
+```sh
+claude plugin marketplace add alexxbo/dibs
+claude plugin install dibs-guard@dibs
+claude plugin marketplace remove dibs     # removes the marketplace and the plugin
+```
+
+### Sandboxes
+
+`leases.db` is SQLite in WAL mode, so it also needs `leases.db-wal` and `leases.db-shm` beside it. An agent sandbox that
+allows writes to your project folder only cannot open the registry: the error says `unable to open database file`, and
+`dibs` adds the sandbox rule to it. Give the sandbox write access to the registry folder (`~/.machine`, or
+`$DIBS_HOME`):
+
+- Claude Code: add the folder to `sandbox.filesystem.allowWrite` in `~/.claude/settings.json`.
+- Codex: add it to `writable_roots` under `[sandbox_workspace_write]` in `~/.codex/config.toml`.
+
+Checked with the sandbox runtime Claude Code uses (macOS Seatbelt): without the folder the take fails, with it
+`take`, `list` and `give` work. That sandbox also blocks `ps`, so outside a git worktree the process owner cannot be
+read: pass `--run <id>`, as the skill says. A sweep that cannot read the start time of a live process-owned lease keeps
+it, so a sandboxed agent can still take and list. If that pid was reused by another process, the stale lease stays until a take or list outside the sandbox drops it. Codex's own sandbox was not run.
 
 ## Use
 
@@ -102,8 +177,17 @@ A device is named by its id (a simulator's udid, an AVD name, a phone's serial, 
 Give back leases held under a `devices:` id or a pin before you remove or rename it in `inventory.yaml`.
 
 A class takes the first free match: your own lease, then a free device dibs booted, then a shut-down device, newest iOS
-runtime first. A device someone booted without a lease is skipped. A class matches simulators and emulators only; lease a
+runtime first. A device someone booted without a lease is skipped; `dibs adopt` leases it. A class matches simulators and emulators only; lease a
 cabled phone by its udid or serial. A cabled iOS device gets a class only when its name starts with iPhone or iPad.
+
+`dibs take a b port` takes every resource or none of them. dibs never creates or clones a device, and deletes one only when
+you pass a `doctor` delete flag. It reads the state of the machine with `xcrun simctl`, `plutil`, `xcrun xctrace`, `emulator`, `adb` and `lsof`.
+If a tool that the take needs is missing or does not answer, the take fails with its own error instead of guessing that nothing runs.
+
+### Ports
+
+`port` returns the first port of your range that no lease and no listening process holds, and the same port again to the
+same owner. The range is 19000 to 19999 unless you change it. `port+4000` adds the port 4000 above it (Maestro next to Metro).
 
 ### Owners and how long a lease lives
 
@@ -122,9 +206,13 @@ should use `--run <id>` or work inside a git worktree. Registry and inventory li
 `$MACHINE_HOME`, else `~/.machine`. A registry written by an earlier version is upgraded in place on first use and
 keeps its leases.
 
-Leases never wait unless you pass `--wait`. `dibs run` waits for a free pool slot up to `--timeout` seconds (default 1800) and exits with the
+Leases never wait unless you pass `--wait`: a busy resource fails at once with the holder named, so an agent can pick another
+device. `--wait <sec>` retries the same take for you, with no queue. `dibs run` waits for a free pool slot up to `--timeout` seconds (default 1800) and exits with the
 command's own code. A nested `dibs run` of a pool the process tree already holds runs at once. A slot of a dead holder
 is freed.
+
+`dibs run [--take <selector>] [--pool <name>] -- <command>` holds the leases and the pool slot for as long as the command runs,
+then kills the command's whole process group, so a build tool's leftover children cannot keep a device or port busy.
 
 When the command ends, `dibs run` gives back what `--take` leased, and shuts down the devices among it that dibs booted,
 unless you pass `--keep-booted`. That includes a device that the command itself gave back and took again for the same
@@ -151,6 +239,10 @@ holder. A device or port that another call of the same owner uses stays too (see
 seconds, so a caller that also sends SIGKILL should wait 15 seconds first.
 
 ### Booting, limits and idle shutdown
+
+`dibs take ios:iphone --boot` runs `simctl boot` and `simctl bootstatus -b`. `dibs take android:phone --boot` starts the
+emulator on a free even console port from 5554 with `-no-snapshot-save`, waits for `sys.boot_completed` and checks the
+serial's AVD name before it answers.
 
 `--boot` boots a device only when it is shut down, or when it is an emulator its last holder left running (below). A
 device someone else booted is still refused with exit 6, and a device you hold that already runs is left alone, except
@@ -225,6 +317,9 @@ After a failed boot the lease stays with its owner until the device is down, and
 No daemon watches the clock: `take`, `give`, `doctor` and `reap` shut down idle devices first. An emulator is
 killed by its recorded serial only when `adb -s <serial> emu avd name` still answers with the AVD dibs started.
 
+The cap and the memory budget count every booted simulator and emulator, whoever booted it. A boot past either is refused
+with exit 14.
+
 Limits go in `inventory.yaml`:
 
 ```yaml
@@ -242,6 +337,14 @@ simulator and 3.8 GB for a Pixel 10 emulator booted headless. A device that has 
 `doctor` also reads `simctl`: it flags simulators whose runtime is gone (`unavailable-simulator`) and runtime disk images in
 state Unusable (`stale-runtime-volume`, with their size), except an entry that shares its image with a usable runtime: deleting that frees nothing. It deletes nothing unless you pass `--delete-unavailable`
 (`simctl delete <udid>`) or `--delete-stale-runtimes` (`simctl runtime delete <id>`).
+
+### Settings in `inventory.yaml`
+
+`inventory.yaml` is optional. Create `inventory.yaml` in the registry folder (`$DIBS_HOME`, else
+`$MACHINE_HOME`, else `~/.machine`) only to override the defaults (exclude a
+simulator you use yourself, pin an id, tag devices, change the port range, pools or disk thresholds). See
+[`inventory.example.yaml`](inventory.example.yaml). A file that lists `devices:` is the old hand-kept inventory and
+still works: only the devices it lists can be leased.
 
 ### Exit codes
 
@@ -269,6 +372,9 @@ state Unusable (`stale-runtime-volume`, with their size), except an entry that s
 
 ### JSON shapes
 
+Three commands print text instead: `env --format sh` prints shell exports, `--help` the usage text, and `run` prints the
+command's own output.
+
 Success prints JSON on stdout:
 
 ```json
@@ -292,55 +398,6 @@ A failure prints one JSON line on stderr: `{ "error": "busy", "message": "...", 
 `detail` depends on the error: the holder leases (a list) for `busy` on named resources and for `not-owner`; `{ resource }` for
 `busy` on an `a|b` choice, `unknown-resource` on a resource name, `booted-without-lease`, `not-booted` and `boot-failed` (`boot-failed` adds `log` or `serial` when it has one, and `state` when there is no saved state; `save-failed` has `{ resource, state }`); `{ pool, holders }` for
 `pool-timeout`; `{ tool, kind }` (kind `missing`, `timeout` or `failed`) for `probe-failed`, except a `give` whose shutdown failed, where it is the list of shutdown results `[ { resource, ok, error? } ]`; `{ resources }` for `unknown-lease`; `{ pool }` for an unknown pool; `{ running, adding, max_booted, memory_gb, memory_budget_gb }` for `capacity`; `{ signal }` for `interrupted`; absent otherwise.
-
-## Use with agents
-
-One skill tells an agent to take a device before it uses one and to give it back. It lives in your home folder, not in
-any project, and one command adds or removes it:
-
-```sh
-dibs skill install            # writes the skill; --dry-run shows what it would do
-dibs skill remove             # deletes it again; --dry-run works here too
-```
-
-It writes `~/.agents/skills/dibs` (read by Codex, Gemini CLI, OpenCode, GitHub Copilot and Cursor) and
-`~/.claude/skills/dibs` (Claude Code). A folder of that name that differs from the shipped skill is moved to
-`~/.machine/skill-backups` first (`$DIBS_HOME/skill-backups`), on install and on remove. Run `dibs skill install`
-again after an upgrade to refresh it. No file of any project changes.
-
-The skill tells the agent to run `dibs take --boot`, to use only the udid, serial and ports it gets back from `dibs env`,
-never to boot or create a device by hand, and to run `dibs give` when it is done. The agent passes `--run <id>` when
-it works outside a git worktree, because the default owner there is the shell that called `dibs`, which a tool that
-starts a new shell for every command loses at once.
-
-The skill also has the launch commands for an Expo or React Native app, its Metro port and Maestro on the leased device.
-
-### Claude Code hook (optional)
-
-The skill asks; this hook enforces. It is a Claude Code plugin in a marketplace in this repository. Before a Bash
-command runs, it denies a bare `xcrun simctl boot`, `simctl create`, `simctl clone` and `emulator -avd` and names
-`dibs take --boot`, also for a device the working folder holds. Everything on a machine without `dibs` goes through.
-
-```sh
-claude plugin marketplace add alexxbo/dibs
-claude plugin install dibs-guard@dibs
-claude plugin marketplace remove dibs     # removes the marketplace and the plugin
-```
-
-### Sandboxes
-
-`leases.db` is SQLite in WAL mode, so it also needs `leases.db-wal` and `leases.db-shm` beside it. An agent sandbox that
-allows writes to your project folder only cannot open the registry: the error says `unable to open database file`, and
-`dibs` adds the sandbox rule to it. Give the sandbox write access to the registry folder (`~/.machine`, or
-`$DIBS_HOME`):
-
-- Claude Code: add the folder to `sandbox.filesystem.allowWrite` in `~/.claude/settings.json`.
-- Codex: add it to `writable_roots` under `[sandbox_workspace_write]` in `~/.codex/config.toml`.
-
-Checked with the sandbox runtime Claude Code uses (macOS Seatbelt): without the folder the take fails, with it
-`take`, `list` and `give` work. That sandbox also blocks `ps`, so outside a git worktree the process owner cannot be
-read: pass `--run <id>`, as the skill says. A sweep that cannot read the start time of a live process-owned lease keeps
-it, so a sandboxed agent can still take and list. If that pid was reused by another process, the stale lease stays until a take or list outside the sandbox drops it. Codex's own sandbox was not run.
 
 ## Without the tool
 

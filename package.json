@@ -1,7 +1,7 @@
 {
   "name": "dibs-cli",
   "version": "0.1.0",
-  "description": "Exclusive leases of simulators, emulators, devices and ports on one Mac, so agents and people stop fighting over them",
+  "description": "Keep coding agents on one Mac off the same simulator, emulator or port",
   "license": "MIT",
   "type": "module",
   "bin": { "dibs": "dist/cli.js" },

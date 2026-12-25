@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The README starts with what dibs is, the problem it solves, who it is for, an example and the install steps, before the reference.
+  The package and the Homebrew formula describe dibs in the same plain words.
+
 ## [0.3.0] - 2026-12-25
 
 ### Added
