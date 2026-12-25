@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The README starts with what dibs is, the problem it solves, who it is for, an example and the install steps, before the reference.
+  The package and the Homebrew formula describe dibs in the same plain words.
+
 ## [0.3.0] - 2026-12-25
 
 ### Added
@@ -17,11 +22,6 @@ All notable changes to this project are documented here. The format follows
   the same owner uses the emulator. A missing state, or one that does not load, fails the call with exit 13, and no emulator is handed
   over. An emulator deletes a state that it cannot load. Each state takes a few GB of disk. A new exit code, 15 (`save-failed`), says
   that the emulator did not save.
-
-### Changed
-
-- The README starts with what dibs is, the problem it solves, who it is for, an example and the install steps, before the reference.
-  The package and the Homebrew formula describe dibs in the same plain words.
 
 ### Fixed
 

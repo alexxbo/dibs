@@ -181,7 +181,7 @@ cabled phone by its udid or serial. A cabled iOS device gets a class only when i
 
 `dibs take a b port` takes every resource or none of them. dibs never creates or clones a device, and deletes one only when
 you pass a `doctor` delete flag. It reads the state of the machine with `xcrun simctl`, `plutil`, `xcrun xctrace`, `emulator`, `adb` and `lsof`.
-If `simctl`, `adb` or `lsof` is missing or does not answer, a take fails with its own error instead of guessing that nothing runs.
+If a tool that the take needs is missing or does not answer, the take fails with its own error instead of guessing that nothing runs.
 
 ### Ports
 
