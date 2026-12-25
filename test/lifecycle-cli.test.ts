@@ -895,7 +895,7 @@ test('a second take --boot of one holder that arrives while the left-running emu
     expectExit(r, 0);
     assert.deepEqual(json(r).booted, [{ resource: 'Pixel_10', platform: 'android', serial: 'emulator-5554' }]);
   }
-  assert.deepEqual(emulatorSteps(m), ['start', 'kill', 'start']);
+  assert.match(emulatorSteps(m).join(), /^start(,kill)+,start$/); // a kill that took longer than dibs waits is sent again by the other call
   assert.equal(json(await m.dibs(['list'])).leases.length, 1);
 });
 
