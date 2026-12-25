@@ -178,8 +178,10 @@ A simulator is always handed over as it runs. A restart ends what runs, not what
 stay on the emulator's disk, as after every shutdown, because dibs never erases a device.
 
 While dibs shuts a device down, it holds the lease itself, with the note `dibs is shutting it down`. A simulator takes a
-few seconds. Until the shutdown ends, a take or an adopt is busy (exit 2); `take --wait` gets the device after it. After a
-failed boot the lease stays with its owner until the device is down, and a take or an adopt is busy for that owner too.
+few seconds, an emulator one or two and longer on a loaded Mac. `give`, `reap` and the end of `dibs run` answer when the device is
+down. Until then a take or an adopt is busy (exit 2); `take --wait` gets the device after it. An emulator that still runs a minute
+after dibs told it to end counts as a failed shutdown: the lease goes back, and the next `take`, `give`, `doctor` or `reap` tries
+again. After a failed boot the lease stays with its owner until the device is down, and a take or an adopt is busy for that owner too.
 
 No daemon watches the clock: `take`, `give`, `doctor` and `reap` shut down idle devices first. An emulator is
 killed by its recorded serial only when `adb -s <serial> emu avd name` still answers with the AVD dibs started.

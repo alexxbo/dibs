@@ -215,6 +215,27 @@ test('an emulator that ended after its shutdown counted as failed is no boot in 
   assert.deepEqual(again.targets.map((t) => [t.resource, t.resume, t.restart]), [['pixel-emu', undefined, undefined]]);
 });
 
+// Source: a real emulator held to background priority ended 11 s after its kill, and the next take --boot had failed by then. README: a
+// shutdown that failed is retried by the next reap.
+for (const [ends, seconds, answer, left] of [
+  ['11 s after its kill is waited for', 11, { ok: true }, []],
+  ['later than a minute after its kill is a failed shutdown: its lease goes back and its record stays due', 100, { ok: false, error: 'emulator-5554 still runs after its kill' }, [1]],
+] as const) {
+  test(`an emulator that ends ${ends}`, () => {
+    const { db, deps } = setup();
+    const a = { type: 'run', id: 'a' } as const;
+    takeAndStart(db, a, ['pixel-emu'], deps);
+    let clock = 0;
+    const slow: BootIo = {
+      ...io([]), now: () => (clock += 10_000),
+      tool: (_t, _cmd, args) => (args.includes('emu') ? 'factory_pixel\nOK' : clock < 10_000 + seconds * 1000 ? 'emulator-5554\tdevice\n' : ''),
+    };
+    const shut = shutdownRows(db, afterGive(db, give(db, a, [], false), false, deps.now()), slow, deps.now());
+    assert.deepEqual(shut, [{ resource: 'pixel-emu', ...answer }]);
+    assert.deepEqual([db.prepare('SELECT * FROM leases').all(), bootRows(db).map((r) => r.due)], [[], left]);
+  });
+}
+
 // Source: review of the lease dibs holds while it shuts a device down; `give --force` drops it, and the device can have a new holder
 // before the first shutdown answers.
 test('a shutdown whose claim was forced away leaves the next holder its lease and its boot record, whether it succeeds or fails', () => {

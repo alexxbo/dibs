@@ -15,6 +15,11 @@ All notable changes to this project are documented here. The format follows
 - When a `take --boot` or `run --boot` of several devices fails or gets a signal, the lease of an emulator that was ready by then goes
   back once that emulator has ended. The same holds for an emulator that another call of the same owner had started. Before, the lease
   went back a few seconds too early, and a take in that time could fail to start the emulator again.
+- `dibs give`, `dibs reap` and the end of a `dibs run` keep the lease of an emulator until the emulator has ended, and answer then. That is
+  one or two seconds later than before, and longer on a loaded Mac. The same holds for a `take`, `give` or `doctor` that first shuts down
+  an idle emulator. Before, the lease went back while the emulator still ran, and on a loaded Mac the next `take --boot` could fail with
+  exit 8. An emulator that still runs a minute after dibs told it to end now counts as a failed shutdown: `give` exits 8, and the next
+  `take`, `give`, `doctor` or `reap` tries again.
 - When the command of a `dibs run` ends, dibs no longer gives back a device or port that the same owner got in another shell with
   `take` or `adopt`, and no longer shuts that device down. It stays until you give it back with `dibs give`. A device that two
   `dibs run` calls share, or that a `take --boot` still waits for, stays until the last of them ends. Before, the second call

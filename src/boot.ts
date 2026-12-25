@@ -136,9 +136,22 @@ export function emulatorGone(t: BootTarget, io: BootIo): boolean {
 
 export type ShutdownResult = { resource: string; ok: boolean; error?: string };
 
+// How long a device may take to shut down. A real emulator ends 1 to 2 s after its kill, but one held to background priority, as on a
+// loaded machine, after 11 s (2026-12-25).
+export const SHUTDOWN_SEC = 60;
+
+// Waits for the end of an emulator whose kill adb has answered. It blocks, as the kill does: the reap before each attempt of a take cannot await.
+export function waitUntilGone(t: BootTarget, io: BootIo, deadline: number): ShutdownResult {
+  while (!emulatorGone(t, io)) {
+    if (io.now() >= deadline) return { resource: t.resource, ok: false, error: `${t.serial} still runs after its kill` };
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+  }
+  return { resource: t.resource, ok: true };
+}
+
 // Shuts down a device dibs booted. An emulator is killed by its recorded serial only after that serial still answers
 // with the recorded AVD name: a serial may have been reused by an emulator of someone else.
-export function shutdownDevice(t: BootTarget, io: BootIo, timeoutSec = 60): ShutdownResult {
+export function shutdownDevice(t: BootTarget, io: BootIo, timeoutSec = SHUTDOWN_SEC): ShutdownResult {
   const limitMs = timeoutSec * 1000;
   try {
     if (t.platform === 'ios') {

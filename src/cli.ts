@@ -222,9 +222,9 @@ async function main(argv: string[]): Promise<number> {
     // Side by side: whoever signalled this call may send SIGKILL 15 s later.
     await Promise.all(emulators.map(({ row, proc }) => endEmulator(rowOf(row), proc, io(), !same(row, boot?.row) || endable !== false)));
     const ended = emulators.filter((e) => e.proc).map((e) => e.row);
-    // A shutdown that fails keeps its row (due), so reap ends the device later.
+    // A shutdown that fails keeps its row (due), so reap ends the device later. endEmulator has waited for these emulators.
     const others = ending.filter((r) => !ended.includes(r));
-    if (others.length) shutdownRows(db, others, io(), deps.now());
+    if (others.length) shutdownRows(db, others, io(), deps.now(), 0);
     given.push(...tx(db, () => {
       for (const r of ended) db.prepare('DELETE FROM booted WHERE key = ? AND booted_at = ? AND due = 1').run(r.key, r.booted_at);
       return endCall(db, busy, call, deps);

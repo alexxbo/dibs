@@ -630,17 +630,35 @@ const leftRunning = async (m: ReturnType<typeof machine>) => {
   expectExit(await m.dibs(['give', '--run', 'a', '--keep-booted']), 0);
 };
 
-// Source: give answers while adb still lists the emulator, and the next take of a script must boot it all the same.
-test('a take --boot straight after the give that ended the emulator waits for it to be gone and boots it again', async () => {
-  const m = machine();
-  m.tools.set('slow-end.txt', '1500');
-  expectExit(await m.dibs(['take', 'Pixel_10', '--boot', '--run', 'a']), 0);
-  expectExit(await m.dibs(['give', '--run', 'a']), 0);
-  const b = await m.dibs(['take', 'Pixel_10', '--boot', '--run', 'b']);
-  expectExit(b, 0);
-  assert.deepEqual(json(b).booted, [{ resource: 'Pixel_10', platform: 'android', serial: 'emulator-5554' }]);
-  assert.deepEqual(emulatorSteps(m), ['start', 'kill', 'start']);
-});
+// Source: with a real emulator the lease went back 1.3 s before the emulator had ended, and a stand-in that ended more slowly lost the
+// next take its boot.
+for (const [what, end] of [
+  ['give', ['give', '--run', 'a']],
+  ['end of dibs run', ['run', '--take', 'Pixel_10', '--boot', '--run', 'a', '--', 'true']],
+  ['reap', ['reap']],
+] as const) {
+  test(`the lease of an emulator goes back only once the emulator has ended after the ${what}, and a take --boot right then boots it again`, async () => {
+    const m = machine('limits: {idle_minutes: 30}\n');
+    m.tools.set('slow-exit.txt', '1500');
+    m.tools.set('slow-end.txt', '1800'); // a real one also leaves the list of adb a little after its process has ended
+    if (end[0] !== 'run') expectExit(await m.dibs(['take', 'Pixel_10', '--boot', '--run', 'a']), 0);
+    if (end[0] === 'reap') {
+      expectExit(await m.dibs(['give', '--run', 'a', '--keep-booted']), 0);
+      ageIdle(m.home, 31);
+    }
+    const ending = m.dibs([...end]);
+    await until('the emulator is told to end', () => emulatorSteps(m).includes('kill'));
+    const pid = Number(readFileSync(join(m.tools.state, 'pid-emulator-5554.txt'), 'utf8'));
+    const lease = new DatabaseSync(join(m.home, 'leases.db')).prepare("SELECT 1 FROM leases WHERE resource = 'Pixel_10'");
+    await until('the lease is gone', () => !lease.get());
+    assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+    const b = await m.dibs(['take', 'Pixel_10', '--boot', '--run', 'b']);
+    expectExit(b, 0);
+    assert.deepEqual(json(b).booted, [{ resource: 'Pixel_10', platform: 'android', serial: 'emulator-5554' }]);
+    assert.deepEqual(emulatorSteps(m), ['start', 'kill', 'start']);
+    expectExit(await ending, 0);
+  });
+}
 
 // Source: takes during the give of a real emulator and of a real simulator exited 6, as if someone else used the device.
 for (const [what, id, end] of [
