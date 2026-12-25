@@ -651,7 +651,7 @@ for (const [what, end] of [
     const pid = Number(readFileSync(join(m.tools.state, 'pid-emulator-5554.txt'), 'utf8'));
     const lease = new DatabaseSync(join(m.home, 'leases.db')).prepare("SELECT 1 FROM leases WHERE resource = 'Pixel_10'");
     await until('the lease is gone', () => !lease.get());
-    assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+    assert.ok(existsSync(join(m.tools.state, `ended-${pid}.txt`)));
     const b = await m.dibs(['take', 'Pixel_10', '--boot', '--run', 'b']);
     expectExit(b, 0);
     assert.deepEqual(json(b).booted, [{ resource: 'Pixel_10', platform: 'android', serial: 'emulator-5554' }]);
