@@ -1,5 +1,5 @@
 class Dibs < Formula
-  desc "Exclusive leases of simulators, emulators, devices and ports on one Mac"
+  desc "Keep coding agents on one Mac off the same simulator, emulator or port"
   homepage "https://github.com/alexxbo/dibs"
   url "https://github.com/alexxbo/dibs/releases/download/v0.0.0/dibs-cli-0.0.0.tgz"
   sha256 "0000000000000000000000000000000000000000000000000000000000000000"
