@@ -13,9 +13,9 @@ export const inv = validateInventory({
   ports: { from: 19000, to: 19002 },
   disk: { dispatch_min_gb: 40, run_min_gb: 15 },
   devices: [
-    { id: 'factory-iPhone-16', platform: 'ios', type: 'sim', udid: 'UDID-1' },
-    { id: 'pixel-emu', platform: 'android', type: 'sim', avd: 'factory_pixel' },
-    { id: 'pixel-emu-2', platform: 'android', type: 'sim', avd: 'factory_pixel_2' },
+    { id: 'iphone-16', platform: 'ios', type: 'sim', udid: 'UDID-1' },
+    { id: 'pixel-emu', platform: 'android', type: 'sim', avd: 'pixel_avd' },
+    { id: 'pixel-emu-2', platform: 'android', type: 'sim', avd: 'pixel_avd_2' },
     { id: 'iphone-real', platform: 'ios', type: 'physical', udid: 'UDID-REAL' },
   ],
 });

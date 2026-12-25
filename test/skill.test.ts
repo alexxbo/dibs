@@ -87,7 +87,7 @@ test('skill without install or remove is a usage error', async () => {
   assert.match(errorJson(r).message, /install or remove/);
 });
 
-// Source: the task goal, factory ADR 0028: a sandbox that cannot write -wal and -shm beside leases.db must be named.
+// Source: the task goal: a sandbox that cannot write -wal and -shm beside leases.db must be named.
 test('a registry folder the process cannot write fails with the sandbox rule, not a bare SQLite message', async () => {
   const home = scratch();
   expectExit(await cli(home, ['take', 'port', '--run', 'x']), 0);

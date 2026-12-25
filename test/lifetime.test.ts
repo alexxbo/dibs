@@ -18,14 +18,14 @@ test('sweep drops dead process and removed checkout leases and never run or huma
   const { db } = setup();
   insert(db, 'pixel-emu', proc(10)); // alive
   insert(db, 'pixel-emu-2', proc(11)); // pid gone
-  insert(db, 'factory-iPhone-16', proc(12)); // pid reused by a process that started later
+  insert(db, 'iphone-16', proc(12)); // pid reused by a process that started later
   insert(db, 'port:19000', proc(13)); // pid with the same start time
   insert(db, 'port:19001', { type: 'checkout', id: '/gone/wt' });
   insert(db, 'port:19002', { type: 'run', id: '5' }, '2020-01-01T00:00:00Z');
   insert(db, 'iphone-real', { type: 'human', id: 'human' }, '2020-01-01T00:00:00Z');
   const starts: Record<number, string | null> = { 10: START, 11: null, 12: 'Tue Dec 22 11:30:00 2026', 13: START };
   const dead = sweep(db, { pathExists: (p) => p !== '/gone/wt', processStart: (pid) => starts[pid] ?? null });
-  assert.deepEqual(dead.map((l) => l.resource).sort(), ['factory-iPhone-16', 'pixel-emu-2', 'port:19001']);
+  assert.deepEqual(dead.map((l) => l.resource).sort(), ['iphone-16', 'pixel-emu-2', 'port:19001']);
   assert.deepEqual((db.prepare('SELECT resource FROM leases ORDER BY resource').all() as { resource: string }[]).map((r) => r.resource), ['iphone-real', 'pixel-emu', 'port:19000', 'port:19002']);
 });
 
@@ -122,13 +122,13 @@ test('doctor flags run and human leases of 24 h or more, leaves younger ones, an
   insert(db, 'pixel-emu', { type: 'run', id: '7' }, '2026-12-21T11:00:00Z'); // 25 h
   insert(db, 'pixel-emu-2', { type: 'run', id: '8' }, '2026-12-21T13:00:00Z'); // 23 h
   insert(db, 'iphone-real', { type: 'human', id: 'human' }, '2026-12-21T11:00:00Z'); // 25 h
-  insert(db, 'factory-iPhone-16', { type: 'human', id: 'human' }, '2026-12-21T13:00:00Z'); // 23 h
+  insert(db, 'iphone-16', { type: 'human', id: 'human' }, '2026-12-21T13:00:00Z'); // 23 h
   const kinds = (r: ReturnType<typeof doctor>) => r.findings.map((f) => [f.kind, f.resource]);
   assert.deepEqual(kinds(doctor(db, inv, deps, false)), [['old-human-lease', 'iphone-real'], ['old-run-lease', 'pixel-emu']]);
   const fixed = doctor(db, inv, deps, true);
   assert.deepEqual(fixed.fixed.map((l) => l.resource), ['pixel-emu']);
   assert.deepEqual(kinds(fixed), [['old-human-lease', 'iphone-real']]);
-  assert.deepEqual(list(db, deps).map((l) => l.resource), ['factory-iPhone-16', 'iphone-real', 'pixel-emu-2']);
+  assert.deepEqual(list(db, deps).map((l) => l.resource), ['iphone-16', 'iphone-real', 'pixel-emu-2']);
 });
 
 test('CLI: doctor exits 10 while it has findings and 0 when clean', async () => {
