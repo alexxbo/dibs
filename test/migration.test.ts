@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
-import { give, giveOwn, openRegistry, take } from '../src/registry.ts';
+import { endRun, give, openRegistry, take } from '../src/registry.ts';
 import { inv, scratch, setup } from './helpers.ts';
 
 // The v2 file exactly as the previous release wrote it, with live leases of every owner type.
@@ -68,7 +68,7 @@ test('after the migration a process owner can lease, and a second open changes n
 });
 
 // Source: dibs is upgraded while version 0.2.1 has leases in the file, which has schema 4 but neither the table of what a run's
-// command took nor the one of the calls that still boot.
+// command took nor the one of the calls that may still give a lease back.
 test('a registry that 0.2.1 wrote tells what the command of one run took from what another run took, until that lease is given back', () => {
   const { home, db: old, deps } = setup();
   const owner = { type: 'run', id: 'a' } as const;
@@ -78,10 +78,10 @@ test('a registry that 0.2.1 wrote tells what the command of one run took from wh
   const db = openRegistry(home);
   give(db, owner, [], false);
   take(db, inv, owner, ['iphone-real'], null, { ...deps, now: () => '2026-11-16T00:01:00Z', runs: ['outer', 'inner'] });
-  assert.deepEqual(giveOwn(db, first, 'other'), []);
-  assert.deepEqual(giveOwn(db, first, 'outer').map((l) => l.taken_at), ['2026-11-16T00:01:00Z']);
+  assert.deepEqual(endRun(db, first, first, 'other', deps), []);
+  assert.deepEqual(endRun(db, first, first, 'outer', deps).map((l) => l.taken_at), ['2026-11-16T00:01:00Z']);
   take(db, inv, owner, ['iphone-real'], null, { ...deps, now: () => '2026-11-16T00:02:00Z' });
-  assert.deepEqual(giveOwn(db, first, 'outer'), []);
+  assert.deepEqual(endRun(db, first, first, 'outer', deps), []);
 });
 
 // Several dibs processes meeting a v2 file at once must migrate it once and all succeed.

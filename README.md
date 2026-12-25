@@ -126,9 +126,12 @@ is freed.
 
 When the command ends, `dibs run` gives back what `--take` leased, and shuts down the devices among it that dibs booted,
 unless you pass `--keep-booted`. That includes a device that the command itself gave back and took again for the same
-owner. A device that the same owner gave back and took again in another shell stays leased, and so does any other device the
-command leased. dibs knows its command's calls by the variable `DIBS_RUNS`, which it sets for the command. If the command
-clears its environment and then takes the device again, the device stays leased until someone gives it back.
+owner. Any other device the command leased stays leased.
+
+A device or port that the same owner got in another shell while the command ran, with `take` or `adopt`, stays leased until
+someone gives it back, and the device keeps running. One that another `dibs run` uses, or that a `take --boot` still waits
+for, is left to that call. dibs knows its command's own calls by the variable `DIBS_RUNS`, which it sets for the command. If
+the command clears its environment and then takes the device, dibs counts that as another shell.
 
 To stop a command early, send SIGTERM to `dibs`. It passes the signal to the command's process group and waits up to 10
 seconds. Then it ends what is left of the group with SIGKILL and waits up to 5 seconds until that is gone. After that it
@@ -156,10 +159,11 @@ device that another owner has leased since, or that a later call of the same own
 the call had not started yet are free for the next take. A call whose lease is gone starts nothing more and exits 13; what
 it had booted by then runs until the next take or `limits.idle_minutes`.
 
-Overlapping calls of one owner share a lease: the second call gets the one that the first call took. If the first call then
-fails or gets a signal, it leaves the leases and devices that the second call got or still waits for. With `--boot`, the
-second call also starts what the first had not started yet. If all of them fail, the last one shuts down what they started
-and gives back what they leased. A `dibs run` that shares such a lease uses it until its command ends.
+Overlapping calls of one owner share a lease: the second call, a `take`, an `adopt` or a `dibs run`, gets the one that the
+first call took. If the first call then fails, gets a signal or is a `dibs run` that ends, it leaves the leases and devices
+that the second call got or still waits for. With `--boot`, the second call also starts what the first had not started yet.
+If all of them fail, the last one shuts down what they started and gives back what they leased. A `dibs run` that shares such
+a lease uses it until its command ends.
 
 `--headless` starts an emulator with `-no-window -gpu swiftshader_indirect`; it is also the default outside a graphical
 session (over ssh, from a daemon). A simulator has no window of its own, so `--headless` changes nothing for iOS: dibs
@@ -175,7 +179,7 @@ stay on the emulator's disk, as after every shutdown, because dibs never erases 
 
 While dibs shuts a device down, it holds the lease itself, with the note `dibs is shutting it down`. A simulator takes a
 few seconds. Until the shutdown ends, a take or an adopt is busy (exit 2); `take --wait` gets the device after it. After a
-failed boot the lease stays with its owner until the device is down, and a take is busy for that owner too.
+failed boot the lease stays with its owner until the device is down, and a take or an adopt is busy for that owner too.
 
 No daemon watches the clock: `take`, `give`, `doctor` and `reap` shut down idle devices first. An emulator is
 killed by its recorded serial only when `adb -s <serial> emu avd name` still answers with the AVD dibs started.
