@@ -222,6 +222,41 @@ test('a device whose owner died keeps running until its idle time is over, then 
   assert.deepEqual(m.tools.booted(), []);
 });
 
+// Source: a device its owner held, pinned in inventory.yaml and taken again under the new name was recorded under a name its lease does
+// not have. give left it running, --keep-booted started no idle time, and env lost the serial of an emulator.
+for (const [when, first] of [['after its boot', ['--boot']], ['before its boot', []]] as const) {
+  const pinned = async (id: string, name: string) => {
+    const m = machine();
+    expectExit(await m.dibs(['take', id, ...first, '--run', 'a']), 0);
+    writeFileSync(join(m.home, 'inventory.yaml'), withBudget(`pin: {${name}: ${id}}\nlimits: {idle_minutes: 30}\n`));
+    const again = await m.dibs(['take', name, '--boot', '--run', 'a']);
+    expectExit(again, 0);
+    assert.deepEqual(json(again).leases.map((l: { resource: string }) => l.resource), [id]); // the lease it already had
+    return m;
+  };
+
+  test(`an emulator pinned while it is held, ${when}, and taken again by its new name keeps its serial in env, and give ends it`, async () => {
+    const m = await pinned('Pixel_10', 'warm-emu');
+    assert.equal(calls(m, /^emulator -avd/).length, 1);
+    assert.match((await m.dibs(['env', '--run', 'a', '--format', 'sh'])).stdout, /export DIBS_SERIAL_WARM_EMU='emulator-5554'/);
+    const g = await m.dibs(['give', '--run', 'a']);
+    expectExit(g, 0);
+    assert.deepEqual(json(g).shutdown, [{ resource: 'Pixel_10', ok: true }]);
+    assert.deepEqual(m.tools.emus(), {});
+  });
+
+  test(`a simulator pinned while it is held, ${when}, and taken again by its new name is idle from give --keep-booted on, and reap ends it after the idle time`, async () => {
+    const m = await pinned(SE, 'warm-sim');
+    expectExit(await m.dibs(['give', '--run', 'a', '--keep-booted']), 0);
+    assert.deepEqual(json(await m.dibs(['reap'])).shutdown, []);
+    assert.deepEqual(m.tools.booted(), [SE]);
+    assert.notEqual(idleSince(m.home), null);
+    ageIdle(m.home, 31);
+    assert.deepEqual(json(await m.dibs(['reap'])).shutdown, [{ resource: SE, ok: true }]);
+    assert.deepEqual(m.tools.booted(), []);
+  });
+}
+
 test('a leased device is never reaped, however old the row is', async () => {
   const m = machine('limits: {idle_minutes: 1}\n');
   expectExit(await m.dibs(['take', SE, '--boot', '--run', 'a']), 0);
