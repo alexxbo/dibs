@@ -27,10 +27,11 @@ export function hasState(avdHome: string, avd: string, mode: Mode): boolean {
   return existsSync(join(dir, 'snapshots', stateName(mode), 'snapshot.pb'));
 }
 
-export const noState = (resource: string, mode: Mode) =>
+// `emulator`: the one to save, where `resource` is a class or `a|b`, which dibs save refuses.
+export const noState = (resource: string, mode: Mode, emulator = resource) =>
   new MachineError(
     'boot-failed',
-    `no saved state for ${resource} started ${mode === 'headless' ? 'without' : 'with'} a window: take it with --boot${mode === 'headless' ? ' --headless' : ''} without --saved, set it up, then run dibs save ${resource}`,
+    `no saved state for ${resource} started ${mode === 'headless' ? 'without' : 'with'} a window: take ${emulator} with --boot${mode === 'headless' ? ' --headless' : ''} without --saved, set it up, then run dibs save ${emulator}`,
     { resource, state: stateName(mode) },
   );
 
@@ -47,14 +48,21 @@ export function loadedState(logPath: string, mode: Mode): boolean {
 
 // How dibs started the emulator of a boot record. `booted_at` ties it to that start: a later one, also by a version of
 // dibs that does not write this, leaves it stale.
-export const noteStart = (db: DatabaseSync, r: BootRow, mode: Mode, restored: boolean): void => {
-  db.prepare('INSERT OR REPLACE INTO emulator_starts (key, booted_at, mode, restored) VALUES (?, ?, ?, ?)').run(r.key, r.booted_at, mode, Number(restored));
+export const noteStart = (db: DatabaseSync, r: BootRow, mode: Mode, restore: boolean): void => {
+  db.prepare('INSERT OR REPLACE INTO emulator_starts (key, booted_at, mode, restored) VALUES (?, ?, ?, ?)').run(r.key, r.booted_at, mode, restore ? RESTORING : PLAIN);
 };
+export const noteRestored = (db: DatabaseSync, r: BootRow): void => {
+  db.prepare('UPDATE emulator_starts SET restored = ? WHERE key = ? AND booted_at = ? AND restored = ?').run(RESTORED, r.key, r.booted_at, RESTORING);
+};
+// emulator_starts.restored. Only a restore still going on can be joined: after it, someone may have used the emulator.
+const PLAIN = 0;
+export const RESTORING = 1;
+const RESTORED = 2;
 export const startOf = (db: DatabaseSync, r: BootRow) =>
   db.prepare('SELECT mode, restored FROM emulator_starts WHERE key = ? AND booted_at = ?').get(r.key, r.booted_at) as { mode: Mode; restored: number } | undefined;
-export const restoredAs = (db: DatabaseSync, r: BootRow, mode: Mode): boolean => {
+export const restoresAs = (db: DatabaseSync, r: BootRow, mode: Mode): boolean => {
   const s = startOf(db, r);
-  return s?.mode === mode && s.restored === 1;
+  return s?.mode === mode && s.restored !== PLAIN;
 };
 
 const SAVE_LIMIT_MS = 120_000;

@@ -7,7 +7,7 @@ import { MachineError } from './errors.ts';
 import { isGroupSelector, deviceKeys, resolve } from './catalog.ts';
 import { BOOT_GRACE_MS, RESTART_DUE, START_DUE, markIdle, bootRows, checkCapacity, type BootRow, type Running } from './lifecycle.ts';
 import { CONSOLE_PORTS, freeConsolePort, type BootTarget } from './boot.ts';
-import { noState, restoredAs, type Mode } from './saved.ts';
+import { RESTORING, noState, startOf, type Mode } from './saved.ts';
 import { parseProcessOwner, processStart, type Owner, type OwnerType } from './owner.ts';
 
 export { MachineError } from './errors.ts';
@@ -95,7 +95,7 @@ const EMULATOR_STARTS = `(
   key       TEXT PRIMARY KEY,
   booted_at TEXT NOT NULL,
   mode      TEXT NOT NULL CHECK (mode IN ('window', 'headless')),
-  restored  INTEGER NOT NULL -- 1: the start loaded the saved state
+  restored  INTEGER NOT NULL -- 0: an ordinary start; 1: loading the saved state; 2: has loaded it (saved.ts)
 )`;
 
 const userVersion = (db: DatabaseSync) => (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
@@ -452,7 +452,7 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
         const emulators = cs.filter((c) => emulator(devices.get(c)!));
         if (!emulators.length) throw new Error(`--saved is for Android emulators only: "${g.raw}" names none`);
         cs = emulators.filter((c) => saved.has(devices.get(c)!.avd!));
-        if (!cs.length) throw noState(g.raw, saved.mode);
+        if (!cs.length) throw noState(g.raw, saved.mode, emulators[0]);
       }
       // Own lease, then a free device dibs booted, then a shut-down one: a device someone else booted is never free.
       const pick =
@@ -554,22 +554,19 @@ function planBoots(
   const rows = new Map(bootRows(db).filter((r) => r.due !== 1 || booted.has(r.key)).map((r) => [r.key, r]));
   const age = (r: { booted_at: string }) => Date.parse(now) - Date.parse(r.booted_at);
   const planned = new Set<string>();
-  const takenAt = (resource: string) => (db.prepare('SELECT taken_at FROM leases WHERE resource = ?').get(resource) as { taken_at: string }).taken_at;
   for (const d of sims) {
     const r = rows.get(simKey(d)!);
-    if (!r || r.due === START_DUE) {
-      if (plan.saved && booted.has(simKey(d)!)) {
-        throw new MachineError('boot-failed', `${d.id} runs and dibs did not start it, so it does not restart it from its saved state: shut it down first`, { resource: d.id });
+    if (plan.saved) {
+      const target = savedTarget(db, d, r, mine.includes(d.id), booted.has(simKey(d)!), !!r && r.due !== START_DUE && age(r) < plan.limits.boot_timeout_sec * 1000, plan.saved.mode, plan.call, deps);
+      if (target) {
+        planned.add(target.key);
+        plan.targets.push(target);
       }
       continue;
     }
+    if (!r || r.due === START_DUE) continue;
     const young = age(r) < plan.limits.boot_timeout_sec * 1000;
-    let left = r.due === RESTART_DUE || (young && d.platform === 'android' && booted.has(r.key) && !mine.includes(d.id));
-    // Asked for the saved state, only a start that loaded it for this lease counts: a retry of the call that made it.
-    if (plan.saved && !(mine.includes(d.id) && restoredAs(db, r, plan.saved.mode) && r.booted_at >= takenAt(d.id))) {
-      if (booted.has(r.key)) left = true;
-      else if (young) throw new MachineError('boot-failed', `${d.id} is being started without its saved state: try again when that start has ended`, { resource: d.id });
-    }
+    const left = r.due === RESTART_DUE || (young && d.platform === 'android' && booted.has(r.key) && !mine.includes(d.id));
     if (!left && !(young && (d.platform === 'android' || booted.has(r.key)))) continue;
     planned.add(r.key);
     plan.targets.push({ resource: d.id, platform: r.platform, key: r.key, serial: r.serial, port: r.port, ...(left ? { restart: true } : { resume: true }) });
@@ -611,6 +608,31 @@ function planBoots(
     insert.run(simKey(d)!, d.id, d.platform, serial, port, booting ? r.booted_at : now, booting ? 0 : START_DUE);
     plan.targets.push({ resource: d.id, platform: d.platform, key: simKey(d)!, serial, port });
   }
+}
+
+// What --saved does with an emulator that runs or is being started; null: it is shut down, and boots from its state like any other.
+// Every call restores it again. A restore another call of this owner is still making is joined, and while a run or a boot of the owner
+// uses the emulator otherwise, the call is busy: a restart would take it from under them.
+function savedTarget(
+  db: DatabaseSync, d: Device, r: BootRow | undefined, mine: boolean, running: boolean, starting: boolean, mode: Mode, call: string | undefined, deps: Deps,
+): BootTarget | null {
+  if (!running && !starting) return null;
+  const others = mine ? otherCalls(db, d.id, call, deps) : [];
+  if (others.length) {
+    const target = r && { resource: d.id, platform: r.platform, key: r.key, serial: r.serial, port: r.port };
+    const booting = others.every(boots);
+    const start = r && startOf(db, r);
+    if (target && booting && starting && start?.mode === mode && start.restored === RESTORING) return { ...target, resume: true };
+    // Planned and not started yet: of the calls that restart it, endLeftRunning lets one.
+    if (target && booting && r.due === RESTART_DUE) return { ...target, restart: true };
+    const l = db.prepare('SELECT * FROM leases WHERE resource = ?').get(d.id) as Lease;
+    throw new MachineError('busy', `busy: ${holder(l)} is used by another dibs run or boot of its owner`, [l]);
+  }
+  if (!running) return null;
+  if (!r || r.due === START_DUE) {
+    throw new MachineError('boot-failed', `${d.id} runs and dibs did not start it, so it does not restart it from its saved state: shut it down first`, { resource: d.id });
+  }
+  return { resource: d.id, platform: r.platform, key: r.key, serial: r.serial, port: r.port, restart: true };
 }
 
 // `take --wait`: the same call again until it stops being busy or the time is up. No queue: whoever calls first after

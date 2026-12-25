@@ -30,7 +30,7 @@ what. Take what you need, use only what it returned, give it back.
    device by `$DIBS_DEVICE_<ID>` or `$DIBS_SERIAL_<ID>`: `eval "$(dibs env --run <id> --format sh)"`.
 4. A clean emulator, only when the task needs one: `dibs take android:phone --boot --headless --saved` starts an
    Android emulator from the state that `dibs save <emulator>` wrote, and **discards** every app, file and setting that
-   came after that save. Exit 13 says there is no usable state: take it without `--saved`, or set it up and save it
+   came after that save, on every such call. Exit 2 means another of your own runs or boots uses it. Exit 13 says there is no usable state: take it without `--saved`, or set it up and save it
    again. Run `dibs save` only when the task asks for it: it replaces the state that later holders get.
 
 5. Give back when you are done, also after a failure:

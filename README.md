@@ -153,10 +153,12 @@ seconds, so a caller that also sends SIGKILL should wait 15 seconds first.
 ### Booting, limits and idle shutdown
 
 `--boot` boots a device only when it is shut down, or when it is an emulator its last holder left running (below). A
-device someone else booted is still refused with exit 6, and a device you hold that already runs is left alone. dibs
+device someone else booted is still refused with exit 6, and a device you hold that already runs is left alone, except
+that `--saved` restarts an emulator from its state (below). dibs
 records each device it boots in the registry before the boot starts, with the emulator's console port and serial
 (`dibs env` prints it as `DIBS_SERIAL_<ID>`). If a boot fails, dibs shuts down what that call started, gives back what
-it leased and exits 13. A device that was already running stays on, and its idle time starts again. dibs leaves alone a
+it leased and exits 13. A device that was already running stays on, and its idle time starts again, unless the call had
+already ended it to start it again. dibs leaves alone a
 device that another owner has leased since, or that a later call of the same owner took again after a give. The devices
 the call had not started yet are free for the next take. A call whose lease is gone starts nothing more and exits 13; what
 it had booted by then runs until the next take or `limits.idle_minutes`.
@@ -200,8 +202,12 @@ works with `take --boot` and `run --boot`, only for Android emulators, never for
   says, and a state saved with one does not load with the other. `dibs save` writes the state of the way the emulator runs
   now, as the snapshot `dibs_headless` or `dibs_window`, and replaces the one before. It leaves the emulator's own
   `default_boot` alone. A class or `a|b` with `--saved` takes only an emulator that has the state asked for.
-- **A running emulator is ended first** and started from the state, also one that you hold. A retry of the same `--saved`
-  call leaves the emulator it restored. dibs does not end an emulator that it did not start: such a call fails.
+- **Every `--saved` call restores again.** A running emulator is ended first and started from the state, also one that you
+  hold, so a repeated call discards what you did since the last one. dibs does not end an emulator that it did not start:
+  such a call fails.
+- **It does not take an emulator from under your other calls.** While another `dibs run` or `take --boot` of the same owner
+  uses the emulator, the call is busy (exit 2; `--wait` retries it). A restore that such a call is still making is joined
+  instead.
 - **It fails rather than hand over an emulator that was not restored** (exit 13): when there is no state, or when the state
   does not load. An emulator **deletes a state that it cannot load**, so save it again. Expect that after an update of the
   emulator or of the system image, or a change of the AVD's hardware settings.
@@ -249,7 +255,7 @@ state Unusable (`stale-runtime-volume`, with their size), except an entry that s
 | 6 | Booted without a lease |
 | 7 | No free port |
 | 8 | A probe failed: `simctl`, `adb` or `lsof` is missing, did not answer in 10 s or gave unreadable output |
-| 9 | `give` of an id that holds no lease; nothing was released |
+| 9 | `give` or `save` of an id that holds no lease; nothing was released or saved |
 | 10 | `doctor` has findings |
 | 11 | The registry stayed locked for 15 s |
 | 12 | `adopt` of a device that is not booted; `save` of an emulator that dibs did not start or that has not finished booting |

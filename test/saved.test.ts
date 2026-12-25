@@ -3,11 +3,11 @@
 // the flag, and a missing or unusable state fails the call instead of handing over an emulator that was not cleaned.
 // The tools are stateful stand-ins (stubLifecycle): no test boots a real emulator.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { cli, errorJson, expectExit, json, scratch, stubLifecycle } from './helpers.ts';
+import { cli, errorJson, expectExit, json, scratch, stubLifecycle, until } from './helpers.ts';
 
 const fixture = (name: string) => readFileSync(fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url)), 'utf8');
 const PLAIN = '-no-snapshot-save -no-window -gpu swiftshader_indirect';
@@ -66,15 +66,42 @@ test('without --saved an emulator starts as before, whatever was saved', async (
   assert.deepEqual(m.starts(), [`Pixel_10 ${PLAIN}`, `Pixel_10 ${PLAIN}`]);
 });
 
-test('a retry of take --boot --saved leaves the emulator it restored; a holder whose emulator was started without the state gets it restarted', async () => {
+// Source: the user's answer on the review: restore on every call, and busy while another run of the owner uses the emulator.
+test('every take --boot --saved restores again, also for the holder of the emulator', async () => {
   const m = await saved();
   expectExit(await m.dibs('take', 'Pixel_10', '--boot', '--headless', '--saved', '--run', 'b'), 0);
   expectExit(await m.dibs('take', 'Pixel_10', '--boot', '--headless', '--saved', '--run', 'b'), 0);
-  assert.equal(m.starts().length, 2);
+  assert.deepEqual(m.starts().slice(1), [`Pixel_10 ${RESTORE}`, `Pixel_10 ${RESTORE}`]);
   expectExit(await m.dibs('give', '--run', 'b'), 0);
   expectExit(await m.dibs('take', 'Pixel_10', '--boot', '--headless', '--run', 'c'), 0);
   expectExit(await m.dibs('take', 'Pixel_10', '--boot', '--headless', '--saved', '--run', 'c'), 0);
-  assert.deepEqual(m.starts().slice(2), [`Pixel_10 ${PLAIN}`, `Pixel_10 ${RESTORE}`]);
+  assert.deepEqual(m.starts().slice(3), [`Pixel_10 ${PLAIN}`, `Pixel_10 ${RESTORE}`]);
+});
+
+test('take --saved is busy while a run of the same owner uses the emulator, and leaves it running', async () => {
+  const m = await saved();
+  const done = join(m.home, 'done');
+  const running = m.dibs('run', '--take', 'Pixel_10', '--boot', '--headless', '--run', 'b', '--', 'sh', '-c', 'touch "$0.started"; while [ ! -e "$0" ]; do sleep 0.05; done', done);
+  await until('the command of the run started', () => existsSync(`${done}.started`));
+  const r = await m.dibs('take', 'Pixel_10', '--boot', '--headless', '--saved', '--run', 'b');
+  expectExit(r, 2);
+  assert.equal(errorJson(r).error, 'busy');
+  assert.deepEqual([m.tools.emus(), m.starts().length], [{ 'emulator-5554': 'Pixel_10' }, 2]);
+  writeFileSync(done, '');
+  expectExit(await running, 0);
+});
+
+test('a second take --saved joins the restore its owner is still making', async () => {
+  const m = await saved();
+  m.tools.set('still-booting.txt');
+  const first = m.dibs('take', 'Pixel_10', '--boot', '--headless', '--saved', '--run', 'b');
+  await until('the restore began', () => m.starts().length === 2);
+  const second = m.dibs('take', 'Pixel_10', '--boot', '--headless', '--saved', '--run', 'b');
+  await until('the second call waits for the boot', () => m.tools.callLog().split('\n').filter((l) => l === 'emulator -list-avds').length >= 4);
+  rmSync(join(m.tools.state, 'still-booting.txt'));
+  expectExit(await first, 0);
+  expectExit(await second, 0);
+  assert.equal(m.starts().length, 2);
 });
 
 test('run --boot --saved starts its command on the restored emulator', async () => {
@@ -89,7 +116,7 @@ test('a class takes the emulator that has a saved state, and fails when none has
   const m = machine();
   const none = await m.dibs('take', 'android:tablet', '--boot', '--headless', '--saved', '--run', 'a');
   expectExit(none, 13);
-  assert.match(errorJson(none).message, /no saved state .*dibs save/);
+  assert.match(errorJson(none).message, /no saved state for android:tablet .*dibs save Medium_Tablet$/);
   mkdirSync(join(m.state('Pixel_10'), '..'), { recursive: true });
   writeFileSync(m.state('Pixel_10'), '');
   const r = await m.dibs('take', 'Medium_Tablet|Pixel_10', '--boot', '--headless', '--saved', '--run', 'a');
@@ -108,7 +135,7 @@ test('with no saved state for this way of starting, take --saved fails before it
 });
 
 test('a saved state that does not load fails the take and leaves no lease and no emulator', async () => {
-  const m = await saved();
+  const m = await saved([], ', boot_timeout_sec: 10');
   m.tools.set('fail-load.txt');
   const r = await m.dibs('take', 'Pixel_10', '--boot', '--headless', '--saved', '--run', 'b');
   expectExit(r, 13);
@@ -121,6 +148,7 @@ test('an emulator that boots without having loaded the state is never handed ove
   m.tools.set('silent-load.txt');
   const r = await m.dibs('take', 'Pixel_10', '--boot', '--headless', '--saved', '--run', 'b');
   expectExit(r, 13);
+  assert.match(errorJson(r).message, /did not confirm that its saved state loaded/);
   assert.deepEqual([await m.leases(), m.tools.emus()], [[], {}]);
 });
 

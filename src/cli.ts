@@ -20,7 +20,7 @@ import { doctor } from './doctor.ts';
 import { envSh, envVars, ownerEnv } from './env.ts';
 import { disk, runInPool, slots } from './pools.ts';
 import { skill } from './skill.ts';
-import { hasState, restoredAs, save, startMode } from './saved.ts';
+import { hasState, noteRestored, restoresAs, save, startMode } from './saved.ts';
 
 const USAGE = `dibs — leases and pools of this machine
 
@@ -47,7 +47,9 @@ android:phone or android:tablet; tag:<name> uses a tag of inventory.yaml. A clas
 lease, then one dibs booted, then a shut-down one, newest runtime first. dibs never creates, clones or erases a device
 on its own; only doctor --delete-unavailable and --delete-stale-runtimes delete, and only what doctor flagged.
 --saved (emulators only) starts each emulator from the state dibs save wrote and DISCARDS everything on it since that
-save: apps, data, settings and files. A running emulator is ended first. With no usable state the call fails (exit 13).
+save: apps, data, settings and files. Every --saved call restores again, ending a running emulator first; it joins a restore
+another call of the owner is making, and is busy (exit 2) while another run or boot of the owner uses the emulator.
+With no usable state the call fails (exit 13).
 A state is kept for starts with a window and one for starts without; each takes a few GB on disk. dibs save replaces
 the state of the way the emulator runs now; an emulator deletes a state it cannot load, so save again after updates.
 take --boot boots the simulators and emulators it leases (simctl boot and bootstatus; an emulator on a free even console
@@ -64,7 +66,7 @@ Output is JSON on stdout. A resource a|b takes the first free of a and b; busy w
 the port taken in the same call. Leases never wait unless you pass --wait; pools wait up to --timeout (default 1800 s).
 A lease of a dead process or a removed worktree is dropped on the next take, list or doctor.
 Exit: 0 ok, 1 usage or error, 2 busy, 3 not a known device or a class with no match, 4 not owner, 5 pool timeout, 6 booted without a lease,
-7 no free port, 8 probe failed (simctl, adb or lsof missing, slow or broken), 9 give of an id that holds no lease,
+7 no free port, 8 probe failed (simctl, adb or lsof missing, slow or broken), 9 give or save of an id that holds no lease,
 10 doctor has findings, 11 registry stayed locked, 12 adopt or save of a device that is not booted, 13 boot failed, 14 over the cap or the memory budget,
 15 the emulator did not save its state.
 \`run\` otherwise exits with the command's code.
@@ -183,11 +185,12 @@ async function main(argv: string[]): Promise<number> {
         // Another call of this owner may have planned the boot again, on another console port.
         const booting = current.row ?? bootRows(db).find((r) => r.key === t.key);
         // Another call of this owner may have started it since the take, without the state.
-        if (values.saved && !current.row && !(booting && restoredAs(db, booting, start.mode))) {
-          throw new MachineError('boot-failed', `${t.resource} is being started without its saved state`, { resource: t.resource });
+        if (values.saved && !current.row && !(booting && restoresAs(db, booting, start.mode))) {
+          throw new MachineError('busy', `busy: ${t.resource} is being started without its saved state by another call of its owner`, { resource: t.resource });
         }
         const { serial, port } = booting ?? t;
         await bootDevice({ ...t, serial, port, resume: !current.row }, io(), { headless: values.headless, timeoutSec: plan.limits.boot_timeout_sec, logPath: emulatorLog(home, t.key), saved: values.saved ? start.mode : undefined, started: (proc) => started.push({ row: current.row!, proc: (current.proc = proc) }) });
+        if (values.saved && current.row) noteRestored(db, current.row);
         boot = null;
       }
     } catch (e) {
@@ -204,7 +207,7 @@ async function main(argv: string[]): Promise<number> {
     // just swept it is about to lease the device. Only a boot cut short goes all the same, or the next take would wait for it. A device
     // the next holder has leased but not restarted still has our booted_at: only the lease tells.
     // Under a lease the last of the calls that boot ends what was booted for them. A boot of an earlier call is not theirs, and an emulator
-    // its last holder left running is only if they leased it: a retry leaves the mark for the next one.
+    // a take restarts is only if they leased it: a retry leaves the mark for the next one.
     const ends = (r: BootRow): boolean => {
       if (!holds(db, names(r), own)) return same(r, boot?.row) && !leasedSince(db, r.resource, own);
       const open = own.filter((l) => names(r).includes(l.resource)).map((l) => openCall(db, l, call, deps)).find(Boolean);
