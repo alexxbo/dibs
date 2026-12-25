@@ -610,14 +610,14 @@ function planBoots(
   }
 }
 
-// What --saved does with an emulator that runs or is being started; null: it is shut down, and boots from its state like any other.
-// Every call restores it again. A restore another call of this owner is still making is joined, and while a run or a boot of the owner
-// uses the emulator otherwise, the call is busy: a restart would take it from under them.
+// What --saved does with an emulator that runs or is being started; null: it boots from its state like any other. Every call restores it
+// again. A restore another call of this owner is still making is joined, and while a run or a boot of the owner uses the emulator
+// otherwise, the call is busy: a restart would take it from under them. A run that surrounds this call (deps.runs) is waiting for it.
 function savedTarget(
   db: DatabaseSync, d: Device, r: BootRow | undefined, mine: boolean, running: boolean, starting: boolean, mode: Mode, call: string | undefined, deps: Deps,
 ): BootTarget | null {
-  if (!running && !starting) return null;
-  const others = mine ? otherCalls(db, d.id, call, deps) : [];
+  if (!running && !starting && r?.due !== RESTART_DUE) return null;
+  const others = mine ? otherCalls(db, d.id, call, deps).filter((c) => !deps.runs?.includes(c.call)) : [];
   if (others.length) {
     const target = r && { resource: d.id, platform: r.platform, key: r.key, serial: r.serial, port: r.port };
     const booting = others.every(boots);
@@ -628,7 +628,15 @@ function savedTarget(
     const l = db.prepare('SELECT * FROM leases WHERE resource = ?').get(d.id) as Lease;
     throw new MachineError('busy', `busy: ${holder(l)} is used by another dibs run or boot of its owner`, [l]);
   }
-  if (!running) return null;
+  // Listed by adb or not, an emulator marked for a restart may still be ending: endLeftRunning waits for that.
+  if (!running && r?.due !== RESTART_DUE) {
+    // Its dibs was killed just after the start: a second start would leave the first emulator without a record.
+    if (starting) {
+      const l = db.prepare('SELECT * FROM leases WHERE resource = ?').get(d.id) as Lease | undefined;
+      throw new MachineError('busy', `busy: ${d.id} was started a moment ago and adb does not list it yet`, l ? [l] : []);
+    }
+    return null;
+  }
   if (!r || r.due === START_DUE) {
     throw new MachineError('boot-failed', `${d.id} runs and dibs did not start it, so it does not restart it from its saved state: shut it down first`, { resource: d.id });
   }

@@ -207,7 +207,7 @@ works with `take --boot` and `run --boot`, only for Android emulators, never for
   such a call fails.
 - **It does not take an emulator from under your other calls.** While another `dibs run` or `take --boot` of the same owner
   uses the emulator, the call is busy (exit 2; `--wait` retries it). A restore that such a call is still making is joined
-  instead.
+  instead. The command of a `dibs run` can restore the emulator of that run.
 - **It fails rather than hand over an emulator that was not restored** (exit 13): when there is no state, or when the state
   does not load. An emulator **deletes a state that it cannot load**, so save it again. Expect that after an update of the
   emulator or of the system image, or a change of the AVD's hardware settings.

@@ -3,11 +3,12 @@
 // the flag, and a missing or unusable state fails the call instead of handing over an emulator that was not cleaned.
 // The tools are stateful stand-ins (stubLifecycle): no test boots a real emulator.
 import assert from 'node:assert/strict';
+import type { ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { cli, errorJson, expectExit, json, scratch, stubLifecycle, until } from './helpers.ts';
+import { cli, cliPath, errorJson, expectExit, json, scratch, stubLifecycle, until } from './helpers.ts';
 
 const fixture = (name: string) => readFileSync(fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url)), 'utf8');
 const PLAIN = '-no-snapshot-save -no-window -gpu swiftshader_indirect';
@@ -26,11 +27,12 @@ function machine(limits = '') {
     xctrace: fixture('xctrace-devices.txt'),
     avds: ['Pixel_10', 'Medium_Tablet'],
   });
-  const dibs = (...args: string[]) => cli(home, args, { env: { ...tools.env, ANDROID_AVD_HOME: join(home, 'avd') } });
+  const env = { ...tools.env, ANDROID_AVD_HOME: join(home, 'avd') };
+  const dibs = (...args: string[]) => cli(home, args, { env });
   const starts = () => tools.callLog().split('\n').filter((l) => l.startsWith('emulator -avd')).map((l) => l.replace(/^emulator -avd (\S+) -port \d+ /, '$1 '));
   const state = (avd: string, name = 'dibs_headless') => join(home, 'avd', `${avd}.avd`, 'snapshots', name, 'snapshot.pb');
   const leases = async () => json(await dibs('list')).leases.map((l: { resource: string }) => l.resource);
-  return { home, tools, dibs, starts, state, leases };
+  return { home, tools, env, dibs, starts, state, leases };
 }
 
 // A machine where owner a has saved Pixel_10 without a window and given it back, running or shut down.
@@ -102,6 +104,45 @@ test('a second take --saved joins the restore its owner is still making', async 
   expectExit(await first, 0);
   expectExit(await second, 0);
   assert.equal(m.starts().length, 2);
+});
+
+test('a script inside dibs run can restore the emulator of that run', async () => {
+  const m = await saved();
+  const inner = [process.execPath, '--disable-warning=ExperimentalWarning', cliPath, 'take', 'Pixel_10', '--boot', '--headless', '--saved', '--run', 'b'];
+  expectExit(await m.dibs('run', '--take', 'Pixel_10', '--boot', '--headless', '--run', 'b', '--', ...inner), 0);
+  assert.deepEqual(m.starts().slice(1), [`Pixel_10 ${PLAIN}`, `Pixel_10 ${RESTORE}`]);
+  assert.deepEqual([m.tools.emus(), await m.leases()], [{}, []]);
+});
+
+// The --saved twin of the plain take's test in lifecycle-cli.test.ts.
+test('a repeated take --saved does not start a second emulator while adb does not list the first', async () => {
+  const m = await saved();
+  expectExit(await m.dibs('take', 'Pixel_10', '--boot', '--headless', '--saved', '--run', 'b'), 0);
+  m.tools.set('emus.json', '{}'); // as if it were still starting
+  const r = await m.dibs('take', 'Pixel_10', '--boot', '--headless', '--saved', '--run', 'b');
+  expectExit(r, 2);
+  assert.equal(m.starts().length, 2);
+});
+
+test('take --saved after a restart that was cut short waits for that emulator to end', async () => {
+  const m = await saved(['--keep-booted']);
+  m.tools.set('slow-end.txt', '60000');
+  let first: ChildProcess | undefined;
+  const cut = cli(m.home, ['take', 'Pixel_10', '--boot', '--headless', '--saved', '--run', 'b'], { env: m.env, spawned: (p) => (first = p) });
+  await until('the restart ends the old emulator', () => m.tools.callLog().includes('emu kill'));
+  first!.kill('SIGKILL');
+  await cut;
+  // adb no longer lists it, but its console port is still taken.
+  m.tools.set('emus.json', '{}');
+  m.tools.set('listening.txt', '5554');
+  const asked = () => readFileSync(join(m.tools.state, 'lsof-callers.txt'), 'utf8').split('\n').length;
+  const before = asked();
+  const second = m.dibs('take', 'Pixel_10', '--boot', '--headless', '--saved', '--run', 'b');
+  await until('the second call asks about the port again', () => asked() > before + 2);
+  m.tools.set('listening.txt', '');
+  const r = await second;
+  expectExit(r, 0);
+  assert.equal(json(r).booted[0].serial, 'emulator-5554');
 });
 
 test('a restore that has ended is not joined while its take still boots another emulator', async () => {
