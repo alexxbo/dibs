@@ -296,7 +296,9 @@ test('a call that ends before its devices are ready, while another call of its o
       first.send('SIGSTOP');
       const second = m.start('take', 'emu', '--boot', '--run', 'x');
       try {
-        await bothWaitFor(m, 'emu');
+        // `until` does not give up while a call runs, and a stopped one never ends.
+        const early = second.ended.then((r) => assert.fail(`the second call ended before it joined: exit ${r.code} ${r.stderr}`));
+        await Promise.race([bothWaitFor(m, 'emu'), early]);
       } finally {
         first.send('SIGCONT');
       }
