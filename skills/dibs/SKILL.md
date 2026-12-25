@@ -28,7 +28,12 @@ what. Take what you need, use only what it returned, give it back.
    booted (`$DIBS_SERIAL_<ID>`, `booted_serial` in `dibs env`) to `adb -s`; `adb` rejects the AVD name. `--boot` has already booted it and waited until it is ready; if you hold it shut down, run the same
    `dibs take ... --boot` again. Never boot it by hand. Outside git, load the variables first, so the command names the
    device by `$DIBS_DEVICE_<ID>` or `$DIBS_SERIAL_<ID>`: `eval "$(dibs env --run <id> --format sh)"`.
-4. Give back when you are done, also after a failure:
+4. A clean emulator, only when the task needs one: `dibs take android:phone --boot --headless --saved` starts an
+   Android emulator from the state that `dibs save <emulator>` wrote, and **discards** every app, file and setting that
+   came after that save, on every such call. Exit 2 means another of your own runs or boots uses it. Exit 13 says there is no usable state: take it without `--saved`, or set it up and save it
+   again. Run `dibs save` only when the task asks for it: it replaces the state that later holders get.
+
+5. Give back when you are done, also after a failure:
 
    ```sh
    dibs give                          # shuts down what dibs booted; --keep-booted leaves it running
@@ -36,7 +41,7 @@ what. Take what you need, use only what it returned, give it back.
 
 Rules:
 
-- Never boot, create, clone, erase or shut down a simulator or emulator by hand, and never touch one that `dibs` did not
+- Never boot, create, clone, erase, snapshot or shut down a simulator or emulator by hand, and never touch one that `dibs` did not
   give you. Do not run `xcrun simctl boot`, `xcrun simctl create` or `emulator -avd`: `dibs take --boot` boots, `dibs give`
   shuts down.
 - Exit 14 means the boot would pass the cap on running devices or the memory budget. Give back what you do not need and

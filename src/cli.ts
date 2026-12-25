@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { existsSync } from 'node:fs';
 import { loadInventory, type Inventory } from './inventory.ts';
-import { buildCatalog, deviceSelectors, isClassSelector, isGroupSelector, platformsOf } from './catalog.ts';
+import { buildCatalog, deviceSelectors, isClassSelector, isGroupSelector, platformsOf, resolve } from './catalog.ts';
 import { discover, realIo } from './discover.ts';
 import { probeDeadline, type Platform } from './devices.ts';
 import { bootedSims, listeningPorts } from './devices.ts';
@@ -20,14 +20,16 @@ import { doctor } from './doctor.ts';
 import { envSh, envVars, ownerEnv } from './env.ts';
 import { disk, runInPool, slots } from './pools.ts';
 import { skill } from './skill.ts';
+import { hasState, noteRestored, restoresAs, save, startMode } from './saved.ts';
 
 const USAGE = `dibs — leases and pools of this machine
 
-  dibs take <device|class|port|port+N>... [owner] [--note <text>] [--wait <sec>] [--boot [--headless]]
+  dibs take <device|class|port|port+N>... [owner] [--note <text>] [--wait <sec>] [--boot [--headless] [--saved]]
+  dibs save <emulator> [owner]  save the state of an emulator you hold, for --boot --saved to start it from
   dibs give [<resource>...] [owner] [--force] [--keep-booted]
   dibs adopt <device> [owner]  lease a simulator or emulator that is booted without a lease
   dibs env [owner] [--format json|sh]   the devices and ports one owner holds
-  dibs run [--take <selector>]... [--pool <name>] [--boot [--headless]] [--keep-booted] [--timeout <sec>] [owner] -- <command>...
+  dibs run [--take <selector>]... [--pool <name>] [--boot [--headless] [--saved]] [--keep-booted] [--timeout <sec>] [owner] -- <command>...
   dibs reap                    shut down what dibs booted and nobody has held for limits.idle_minutes
   dibs list
   dibs devices                 discovered devices, each with class, boot state, serial and its lease or null
@@ -44,6 +46,12 @@ A device is named by id, udid, avd name or serial; a class is ios:iphone, ios:ip
 android:phone or android:tablet; tag:<name> uses a tag of inventory.yaml. A class takes the first free device: your own
 lease, then one dibs booted, then a shut-down one, newest runtime first. dibs never creates, clones or erases a device
 on its own; only doctor --delete-unavailable and --delete-stale-runtimes delete, and only what doctor flagged.
+--saved (emulators only) starts each emulator from the state dibs save wrote and DISCARDS everything on it since that
+save: apps, data, settings and files. Every --saved call restores again, ending a running emulator first; it joins a restore
+another call of the owner is making, and is busy (exit 2) while another run or boot of the owner uses the emulator.
+With no usable state the call fails (exit 13).
+A state is kept for starts with a window and one for starts without; each takes a few GB on disk. dibs save replaces
+the state of the way the emulator runs now; an emulator deletes a state it cannot load, so save again after updates.
 take --boot boots the simulators and emulators it leases (simctl boot and bootstatus; an emulator on a free even console
 port from 5554, headless with --headless or outside a graphical session) and answers when they are ready; it refuses a boot
 past limits.max_booted or limits.memory_budget_gb (exit 14). An emulator dibs booted within limits.boot_timeout_sec that its
@@ -58,8 +66,9 @@ Output is JSON on stdout. A resource a|b takes the first free of a and b; busy w
 the port taken in the same call. Leases never wait unless you pass --wait; pools wait up to --timeout (default 1800 s).
 A lease of a dead process or a removed worktree is dropped on the next take, list or doctor.
 Exit: 0 ok, 1 usage or error, 2 busy, 3 not a known device or a class with no match, 4 not owner, 5 pool timeout, 6 booted without a lease,
-7 no free port, 8 probe failed (simctl, adb or lsof missing, slow or broken), 9 give of an id that holds no lease,
-10 doctor has findings, 11 registry stayed locked, 12 adopt of a device that is not booted, 13 boot failed, 14 over the cap or the memory budget.
+7 no free port, 8 probe failed (simctl, adb or lsof missing, slow or broken), 9 give or save of an id that holds no lease,
+10 doctor has findings, 11 registry stayed locked, 12 adopt or save of a device that is not booted, 13 boot failed, 14 over the cap or the memory budget,
+15 the emulator did not save its state.
 \`run\` otherwise exits with the command's code.
 A skill folder that differs from the shipped one is moved to $DIBS_HOME/skill-backups first.
 Home: $DIBS_HOME, else $MACHINE_HOME, else ~/.machine (leases.db, inventory.yaml, optional).`;
@@ -90,6 +99,7 @@ async function main(argv: string[]): Promise<number> {
       boot: { type: 'boolean', default: false },
       headless: { type: 'boolean', default: false },
       'keep-booted': { type: 'boolean', default: false },
+      saved: { type: 'boolean', default: false },
       take: { type: 'string', multiple: true },
       'delete-unavailable': { type: 'boolean', default: false },
       'delete-stale-runtimes': { type: 'boolean', default: false },
@@ -125,6 +135,7 @@ async function main(argv: string[]): Promise<number> {
   const out = (v: unknown) => console.log(JSON.stringify(v, null, 2));
   const deps = realDeps(bootedSims, listeningPorts);
   if (values.headless && !values.boot) throw new Error('--headless needs --boot');
+  if (values.saved && !values.boot) throw new Error('--saved needs --boot');
   const stop = new AbortController();
   let bootIo: BootIo | null = null;
   const io = () => (bootIo ??= realBootIo(realIo().emulatorBin, stop.signal));
@@ -169,10 +180,17 @@ async function main(argv: string[]): Promise<number> {
         if (stop.signal.aborted) break;
         const current: NonNullable<typeof boot> = (boot = { target: t, row: null });
         const planned = plan.rows.find((r) => r.key === t.key);
-        current.row = t.resume ? null : t.restart ? await endLeftRunning(db, t, own, io(), deps.now) : claimBoot(db, t, own, planned, deps.now());
+        const start = { mode: startMode(values.headless, io().aqua), restored: values.saved };
+        current.row = t.resume ? null : t.restart ? await endLeftRunning(db, t, own, io(), deps.now, undefined, start) : claimBoot(db, t, own, planned, deps.now(), start);
         // Another call of this owner may have planned the boot again, on another console port.
-        const { serial, port } = current.row ?? bootRows(db).find((r) => r.key === t.key) ?? t;
-        await bootDevice({ ...t, serial, port, resume: !current.row }, io(), { headless: values.headless, timeoutSec: plan.limits.boot_timeout_sec, logPath: emulatorLog(home, t.key), started: (proc) => started.push({ row: current.row!, proc: (current.proc = proc) }) });
+        const booting = current.row ?? bootRows(db).find((r) => r.key === t.key);
+        // Another call of this owner may have started it since the take, without the state.
+        if (values.saved && !current.row && !(booting && restoresAs(db, booting, start.mode))) {
+          throw new MachineError('busy', `busy: ${t.resource} is being started without its saved state by another call of its owner`, { resource: t.resource });
+        }
+        const { serial, port } = booting ?? t;
+        await bootDevice({ ...t, serial, port, resume: !current.row }, io(), { headless: values.headless, timeoutSec: plan.limits.boot_timeout_sec, logPath: emulatorLog(home, t.key), saved: values.saved ? start.mode : undefined, started: (proc) => started.push({ row: current.row!, proc: (current.proc = proc) }) });
+        if (values.saved && current.row) noteRestored(db, current.row);
         boot = null;
       }
     } catch (e) {
@@ -189,7 +207,7 @@ async function main(argv: string[]): Promise<number> {
     // just swept it is about to lease the device. Only a boot cut short goes all the same, or the next take would wait for it. A device
     // the next holder has leased but not restarted still has our booted_at: only the lease tells.
     // Under a lease the last of the calls that boot ends what was booted for them. A boot of an earlier call is not theirs, and an emulator
-    // its last holder left running is only if they leased it: a retry leaves the mark for the next one.
+    // a take restarts is only if they leased it: a retry leaves the mark for the next one.
     const ends = (r: BootRow): boolean => {
       if (!holds(db, names(r), own)) return same(r, boot?.row) && !leasedSince(db, r.resource, own);
       const open = own.filter((l) => names(r).includes(l.resource)).map((l) => openCall(db, l, call, deps)).find(Boolean);
@@ -235,7 +253,12 @@ async function main(argv: string[]): Promise<number> {
     afterGive(db, given.filter((l) => !firstBoots.includes(l.resource)), true, deps.now());
     throw failure;
   };
-  const newPlan = (call?: string): BootPlan => ({ limits: inventory().limits, boot: values.boot, call, targets: [], rows: [], created: [] });
+  const savedPlan = () => {
+    const mode = startMode(values.headless, io().aqua);
+    const { avdHome } = realIo();
+    return { mode, has: (avd: string) => hasState(avdHome, avd, mode) };
+  };
+  const newPlan = (call?: string): BootPlan => ({ limits: inventory().limits, boot: values.boot, ...(values.saved && { saved: savedPlan() }), call, targets: [], rows: [], created: [] });
 
   if (cmd === 'disk') {
     out(disk(inventory(), values.path ?? homedir()));
@@ -278,6 +301,13 @@ async function main(argv: string[]): Promise<number> {
         const shut = claimed.length ? shutdownRows(db, claimed, io(), deps.now()) : [];
         out({ leases: given, ...(shut.length && { shutdown: shut }) });
         if (shut.some((r) => !r.ok)) throw new MachineError('probe-failed', `could not shut down: ${shut.filter((r) => !r.ok).map((r) => `${r.resource} (${r.error})`).join('; ')}`, shut);
+        return 0;
+      }
+      case 'save': {
+        if (rest.length !== 1) throw new Error('save needs one emulator');
+        const found = resolve(withDevices(rest).devices, rest[0]!);
+        if (isGroupSelector(rest[0]!) || !found.length) throw new MachineError('unknown-resource', `"${rest[0]}" is not a known device`, { resource: rest[0] });
+        out(save(db, found, owner(), io()));
         return 0;
       }
       case 'adopt': {

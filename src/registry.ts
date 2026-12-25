@@ -7,6 +7,7 @@ import { MachineError } from './errors.ts';
 import { isGroupSelector, deviceKeys, resolve } from './catalog.ts';
 import { BOOT_GRACE_MS, RESTART_DUE, START_DUE, markIdle, bootRows, checkCapacity, type BootRow, type Running } from './lifecycle.ts';
 import { CONSOLE_PORTS, freeConsolePort, type BootTarget } from './boot.ts';
+import { RESTORING, noState, startOf, type Mode } from './saved.ts';
 import { parseProcessOwner, processStart, type Owner, type OwnerType } from './owner.ts';
 
 export { MachineError } from './errors.ts';
@@ -89,6 +90,14 @@ const OPEN_CALLS = `(
   PRIMARY KEY (resource, call)
 )`;
 
+// How dibs started each emulator it booted, see noteStart. No SCHEMA_VERSION is raised, as for taken_in_runs.
+const EMULATOR_STARTS = `(
+  key       TEXT PRIMARY KEY,
+  booted_at TEXT NOT NULL,
+  mode      TEXT NOT NULL CHECK (mode IN ('window', 'headless')),
+  restored  INTEGER NOT NULL -- 0: an ordinary start; 1: loading the saved state; 2: has loaded it (saved.ts)
+)`;
+
 const userVersion = (db: DatabaseSync) => (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
 
 // v1 and v2 files hold live leases of CI runs, worktrees and people. A CHECK cannot be altered in SQLite, so the tables
@@ -137,7 +146,7 @@ export function openRegistry(home: string): DatabaseSync {
     const version = userVersion(db);
     if (version > SCHEMA_VERSION) throw new Error(`leases.db schema ${version} is newer than this version of dibs (${SCHEMA_VERSION})`);
     if (version < SCHEMA_VERSION) migrate(db);
-    db.exec(`CREATE TABLE IF NOT EXISTS taken_in_runs ${TAKEN_IN_RUNS}; CREATE TABLE IF NOT EXISTS open_calls ${OPEN_CALLS};`);
+    db.exec(`CREATE TABLE IF NOT EXISTS taken_in_runs ${TAKEN_IN_RUNS}; CREATE TABLE IF NOT EXISTS open_calls ${OPEN_CALLS}; CREATE TABLE IF NOT EXISTS emulator_starts ${EMULATOR_STARTS};`);
     return db;
   } catch (e) {
     db?.close();
@@ -361,7 +370,8 @@ const PORT_PLUS = /^port\+(\d+)$/;
 // is released, since a boot takes minutes. `rows` are the records of the targets to start as this take leaves them: another call of the
 // owner may plan the same devices as soon as the lock is free, and only the records tell its boots from the ones of this call.
 // `call`: the process of a `take --boot` or a `dibs run`, which may end without its leases (OPEN_CALLS).
-export type BootPlan = { limits: Limits; boot: boolean; call?: string; totalBytes?: number; targets: BootTarget[]; created: Lease[]; rows: BootRow[] };
+// `saved`: emulators only, each started from its saved state; `has` says whether an AVD has one for `mode`.
+export type BootPlan = { limits: Limits; boot: boolean; saved?: { mode: Mode; has: (avd: string) => boolean }; call?: string; totalBytes?: number; targets: BootTarget[]; created: Lease[]; rows: BootRow[] };
 
 const UUID = /^[0-9A-F]{8}-([0-9A-F]{4}-){3}[0-9A-F]{12}$/i;
 
@@ -431,10 +441,19 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
       const k = simKey(devices.get(n)!);
       return k && runsForSomeoneElse(devices.get(n)!) ? 'held' : 'free';
     };
+    const saved = plan?.saved;
+    const emulator = (d: Device) => d.platform === 'android' && d.type === 'sim';
     const chosen = new Set(single);
     const named = groups.map((g) => {
       if (g.single) return g.ids[0]!;
-      const cs = g.ids.filter((c) => !chosen.has(c));
+      let cs = g.ids.filter((c) => !chosen.has(c));
+      // With a saved state asked for, only an emulator that has one can be the answer, busy or not.
+      if (saved) {
+        const emulators = cs.filter((c) => emulator(devices.get(c)!));
+        if (!emulators.length) throw new Error(`--saved is for Android emulators only: "${g.raw}" names none`);
+        cs = emulators.filter((c) => saved.has(devices.get(c)!.avd!));
+        if (!cs.length) throw noState(g.raw, saved.mode, emulators[0]);
+      }
       // Own lease, then a free device dibs booted, then a shut-down one: a device someone else booted is never free.
       const pick =
         cs.find((c) => state(c) === 'mine') ??
@@ -460,6 +479,14 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
     for (const d of sims) {
       if (!mine.includes(d.id) && runsForSomeoneElse(d)) {
         throw new MachineError('booted-without-lease', `${d.id} is booted without a lease; someone may be using it`, { resource: d.id });
+      }
+    }
+
+    if (saved) {
+      for (const d of named.map((n) => devices.get(n)!)) {
+        if (!emulator(d)) throw new Error(`--saved is for Android emulators only: ${d.id} is not one`);
+        // Before anything is ended or leased.
+        if (!saved.has(d.avd!)) throw noState(d.id, saved.mode);
       }
     }
 
@@ -529,6 +556,14 @@ function planBoots(
   const planned = new Set<string>();
   for (const d of sims) {
     const r = rows.get(simKey(d)!);
+    if (plan.saved) {
+      const target = savedTarget(db, d, r, mine.includes(d.id), booted.has(simKey(d)!), !!r && r.due !== START_DUE && age(r) < plan.limits.boot_timeout_sec * 1000, plan.saved.mode, plan.call, deps);
+      if (target) {
+        planned.add(target.key);
+        plan.targets.push(target);
+      }
+      continue;
+    }
     if (!r || r.due === START_DUE) continue;
     const young = age(r) < plan.limits.boot_timeout_sec * 1000;
     const left = r.due === RESTART_DUE || (young && d.platform === 'android' && booted.has(r.key) && !mine.includes(d.id));
@@ -573,6 +608,39 @@ function planBoots(
     insert.run(simKey(d)!, d.id, d.platform, serial, port, booting ? r.booted_at : now, booting ? 0 : START_DUE);
     plan.targets.push({ resource: d.id, platform: d.platform, key: simKey(d)!, serial, port });
   }
+}
+
+// What --saved does with an emulator that runs or is being started; null: it boots from its state like any other. Every call restores it
+// again. A restore another call of this owner is still making is joined, and while a run or a boot of the owner uses the emulator
+// otherwise, the call is busy: a restart would take it from under them. A run that surrounds this call (deps.runs) is waiting for it.
+function savedTarget(
+  db: DatabaseSync, d: Device, r: BootRow | undefined, mine: boolean, running: boolean, starting: boolean, mode: Mode, call: string | undefined, deps: Deps,
+): BootTarget | null {
+  if (!running && !starting && r?.due !== RESTART_DUE) return null;
+  const others = mine ? otherCalls(db, d.id, call, deps).filter((c) => !deps.runs?.includes(c.call)) : [];
+  if (others.length) {
+    const target = r && { resource: d.id, platform: r.platform, key: r.key, serial: r.serial, port: r.port };
+    const booting = others.every(boots);
+    const start = r && startOf(db, r);
+    if (target && booting && starting && start?.mode === mode && start.restored === RESTORING) return { ...target, resume: true };
+    // Planned and not started yet: of the calls that restart it, endLeftRunning lets one.
+    if (target && booting && r.due === RESTART_DUE) return { ...target, restart: true };
+    const l = db.prepare('SELECT * FROM leases WHERE resource = ?').get(d.id) as Lease;
+    throw new MachineError('busy', `busy: ${holder(l)} is used by another dibs run or boot of its owner`, [l]);
+  }
+  // Listed by adb or not, an emulator marked for a restart may still be ending: endLeftRunning waits for that.
+  if (!running && r?.due !== RESTART_DUE) {
+    // Its dibs was killed just after the start: a second start would leave the first emulator without a record.
+    if (starting) {
+      const l = db.prepare('SELECT * FROM leases WHERE resource = ?').get(d.id) as Lease | undefined;
+      throw new MachineError('busy', `busy: ${d.id} was started a moment ago and adb does not list it yet`, l ? [l] : []);
+    }
+    return null;
+  }
+  if (!r || r.due === START_DUE) {
+    throw new MachineError('boot-failed', `${d.id} runs and dibs did not start it, so it does not restart it from its saved state: shut it down first`, { resource: d.id });
+  }
+  return { resource: d.id, platform: r.platform, key: r.key, serial: r.serial, port: r.port, restart: true };
 }
 
 // `take --wait`: the same call again until it stops being busy or the time is up. No queue: whoever calls first after

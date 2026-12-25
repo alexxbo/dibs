@@ -5,10 +5,11 @@ import { MachineError } from './errors.ts';
 import { ENDING_MS, LISTENING_ARGS, parseListening, run, runUntil, type Platform } from './devices.ts';
 import { pause } from './interrupt.ts';
 import { killGroup } from './pools.ts';
+import { loadedState, startMode, stateName, type Mode } from './saved.ts';
 
 // A device dibs boots or shuts down. `key` is what the platform tool takes: the simulator udid or the AVD name.
 // `resume`: a boot an earlier call started and that may still be going on; it is waited for, not started again.
-// `restart`: an emulator its last holder left running; it is ended first and started again on the same console port.
+// `restart`: an emulator left running by its last holder, or one --saved must start from its state; it is ended first and started again on the same console port.
 export type BootTarget = { resource: string; platform: Platform; key: string; serial: string | null; port: number | null; resume?: boolean; restart?: boolean };
 
 // Console ports of emulators: even, and the adb port is the console port + 1 (Android emulator documentation).
@@ -77,12 +78,14 @@ export function freeConsolePort(listening: Set<number>, claimed: Set<number>): n
 }
 
 const failed = (what: string, detail: unknown) => new MachineError('boot-failed', what, detail);
-const avdNameOf = (io: BootIo, serial: string, limitMs: number) => io.tool('adb', 'adb', ['-s', serial, 'emu', 'avd', 'name'], [0], limitMs).split('\n')[0]?.trim();
+export const avdNameOf = (io: BootIo, serial: string, limitMs: number) => io.tool('adb', 'adb', ['-s', serial, 'emu', 'avd', 'name'], [0], limitMs).split('\n')[0]?.trim();
 
 // Boots one device and returns when it is ready. A failure leaves whatever started running: the caller decides whether another call
 // still waits for the device and ends it otherwise. `started` gets the emulator process once it runs.
 export async function bootDevice(
-  t: BootTarget, io: BootIo, o: { headless: boolean; timeoutSec: number; logPath: string; started?: (proc: EmulatorProcess) => void },
+  t: BootTarget, io: BootIo,
+  // `saved`: start from the state `dibs save` wrote for this way of starting, and be ready only once it has loaded.
+  o: { headless: boolean; timeoutSec: number; logPath: string; saved?: Mode; started?: (proc: EmulatorProcess) => void },
 ): Promise<void> {
   const limitMs = o.timeoutSec * 1000;
   if (t.platform === 'ios') {
@@ -97,20 +100,32 @@ export async function bootDevice(
   }
   const serial = t.serial!;
   // Without a window outside a graphical session; -no-snapshot-save keeps a killed session from becoming the next start.
-  const headless = o.headless || !io.aqua;
+  const headless = startMode(o.headless, io.aqua) === 'headless';
   const proc = t.resume
     ? null
     : io.startEmulator(
-        ['-avd', t.key, '-port', String(t.port), '-no-snapshot-save', ...(headless ? ['-no-window', '-gpu', 'swiftshader_indirect'] : [])],
+        [
+          '-avd', t.key, '-port', String(t.port), '-no-snapshot-save',
+          ...(headless ? ['-no-window', '-gpu', 'swiftshader_indirect'] : []),
+          // Without -force-snapshot-load a state that does not load gives an ordinary start, with everything that came after the save.
+          ...(o.saved ? ['-snapshot', stateName(o.saved), '-force-snapshot-load'] : []),
+        ],
         o.logPath,
       );
   if (proc) o.started?.(proc);
   const deadline = io.now() + limitMs;
+  let unconfirmed = false; // booted, but the log does not say that the saved state loaded
   for (;;) {
-    if (proc?.exited()) throw failed(`the emulator of ${t.resource} exited before it booted; see ${o.logPath}`, { resource: t.resource, log: o.logPath });
-    if (io.now() >= deadline) throw failed(`${t.resource} did not boot within ${o.timeoutSec}s; see ${o.logPath}`, { resource: t.resource, log: o.logPath });
+    const hint = o.saved ? '; an emulator deletes a saved state it cannot load, so run dibs save again' : '';
+    if (proc?.exited()) throw failed(`the emulator of ${t.resource} exited before it booted${hint}; see ${o.logPath}`, { resource: t.resource, log: o.logPath });
+    if (io.now() >= deadline) {
+      const why = unconfirmed ? 'booted, but did not confirm that its saved state loaded' : 'did not boot';
+      throw failed(`${t.resource} ${why} within ${o.timeoutSec}s; see ${o.logPath}`, { resource: t.resource, log: o.logPath });
+    }
     try {
-      if (io.tool('adb', 'adb', ['-s', serial, 'shell', 'getprop', 'sys.boot_completed'], [0], 5000).trim() === '1') break;
+      const booted = io.tool('adb', 'adb', ['-s', serial, 'shell', 'getprop', 'sys.boot_completed'], [0], 5000).trim() === '1';
+      unconfirmed = booted && !!o.saved && !loadedState(o.logPath, o.saved);
+      if (booted && !unconfirmed) break;
     } catch (e) {
       if (!(e instanceof MachineError)) throw e; // adb answers an error while the emulator has not registered yet
     }

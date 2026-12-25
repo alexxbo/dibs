@@ -11,7 +11,8 @@ export type ErrorCode =
   | 'registry-locked'
   | 'not-booted'
   | 'boot-failed'
-  | 'capacity';
+  | 'capacity'
+  | 'save-failed';
 
 export class MachineError extends Error {
   code: ErrorCode;
@@ -38,4 +39,5 @@ export const EXIT: Record<ErrorCode, number> = {
   'not-booted': 12,
   'boot-failed': 13,
   capacity: 14,
+  'save-failed': 15,
 };

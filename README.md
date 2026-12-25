@@ -73,6 +73,8 @@ eval "$(dibs env --format sh)"            # DIBS_DEVICE_<ID>, DIBS_PORT, DIBS_PO
 dibs env                                  # the same as JSON
 dibs take ios:iphone --boot               # lease a simulator and boot it; give shuts it down again
 dibs take android:phone --boot --headless # an emulator without a window
+dibs save Pixel_10                        # save the state of an emulator you hold and booted with dibs
+dibs take Pixel_10 --boot --headless --saved   # start it from that state; later changes are discarded
 dibs give --keep-booted                   # give back, leave what dibs booted running
 dibs reap                                 # shut down what dibs booted and nobody held for limits.idle_minutes
 dibs prune                                # drop the leases of dead owners now (take, list and doctor do it too)
@@ -151,10 +153,12 @@ seconds, so a caller that also sends SIGKILL should wait 15 seconds first.
 ### Booting, limits and idle shutdown
 
 `--boot` boots a device only when it is shut down, or when it is an emulator its last holder left running (below). A
-device someone else booted is still refused with exit 6, and a device you hold that already runs is left alone. dibs
+device someone else booted is still refused with exit 6, and a device you hold that already runs is left alone, except
+that `--saved` restarts an emulator from its state (below). dibs
 records each device it boots in the registry before the boot starts, with the emulator's console port and serial
 (`dibs env` prints it as `DIBS_SERIAL_<ID>`). If a boot fails, dibs shuts down what that call started, gives back what
-it leased and exits 13. A device that was already running stays on, and its idle time starts again. dibs leaves alone a
+it leased and exits 13. A device that was already running stays on, and its idle time starts again, unless the call had
+already ended it to start it again. dibs leaves alone a
 device that another owner has leased since, or that a later call of the same owner took again after a give. The devices
 the call had not started yet are free for the next take. A call whose lease is gone starts nothing more and exits 13; what
 it had booted by then runs until the next take or `limits.idle_minutes`.
@@ -174,8 +178,43 @@ apps open. If dibs booted it less than `limits.boot_timeout_sec` ago (default 30
 again for the next holder. A retry of your own take does not restart it. An older emulator is handed over as it runs and
 is not in the `booted` list. For a fresh start, give it back without `--keep-booted` and take it again.
 A call that meets an emulator while it ends waits up to 5 seconds for it, then exits 8.
-A simulator is always handed over as it runs. A restart ends what runs, not what is saved: installed apps and their data
-stay on the emulator's disk, as after every shutdown, because dibs never erases a device.
+A simulator is always handed over as it runs. A restart ends what runs and then starts the emulator as `--boot` always
+does (below: with or without a saved state). dibs never wipes a device.
+
+### Starting an emulator from a saved state
+
+A holder of an Android emulator can save it as it is now, and a later holder can ask to start from there:
+
+```sh
+dibs take Pixel_10 --boot --headless --run setup
+# set the emulator up: sign in, install, change settings
+dibs save Pixel_10 --run setup
+dibs give --run setup
+
+dibs take Pixel_10 --boot --headless --saved    # apps, data, settings and files are as they were saved
+```
+
+**`--saved` discards everything on the emulator that came after the save.** Without the flag dibs starts an emulator as it
+always did: from its quick-boot state `default_boot` when the AVD has one that loads, which returns it to that state, and
+otherwise from its disk with everything kept. The flag
+works with `take --boot` and `run --boot`, only for Android emulators, never for simulators or cabled devices.
+
+- **One state for each way of starting.** An emulator without a window renders in software, one with a window as its AVD
+  says, and a state saved with one does not load with the other. `dibs save` writes the state of the way the emulator runs
+  now, as the snapshot `dibs_headless` or `dibs_window`, and replaces the one before. It leaves the emulator's own
+  `default_boot` alone. A class or `a|b` with `--saved` takes only an emulator that has the state asked for.
+- **Every `--saved` call restores again.** A running emulator is ended first and started from the state, also one that you
+  hold, so a repeated call discards what you did since the last one. dibs does not end an emulator that it did not start:
+  such a call fails.
+- **It does not take an emulator from under your other calls.** While another `dibs run` or `take --boot` of the same owner
+  uses the emulator, the call is busy (exit 2; `--wait` retries it). A restore that such a call is still making is joined
+  instead. The command of a `dibs run` can restore the emulator of that run.
+- **It fails rather than hand over an emulator that was not restored** (exit 13): when there is no state, or when the state
+  does not load. An emulator **deletes a state that it cannot load**, so save it again. Expect that after an update of the
+  emulator or of the system image, or a change of the AVD's hardware settings.
+- **Disk.** A state holds the emulator's memory: 3 to 4 GB for a Pixel 10 AVD. To remove one, delete
+  `snapshots/dibs_headless` or `snapshots/dibs_window` in the AVD's folder.
+- The saved state is as private as the emulator it was made from: whoever takes it with `--saved` gets its sign-ins.
 
 While dibs shuts a device down, it holds the lease itself, with the note `dibs is shutting it down`. A simulator takes a
 few seconds, an emulator one or two and longer on a loaded Mac. `give`, `reap` and the end of `dibs run` answer when the device is
@@ -217,12 +256,13 @@ state Unusable (`stale-runtime-volume`, with their size), except an entry that s
 | 6 | Booted without a lease |
 | 7 | No free port |
 | 8 | A probe failed: `simctl`, `adb` or `lsof` is missing, did not answer in 10 s or gave unreadable output |
-| 9 | `give` of an id that holds no lease; nothing was released |
+| 9 | `give` or `save` of an id that holds no lease; nothing was released or saved |
 | 10 | `doctor` has findings |
 | 11 | The registry stayed locked for 15 s |
-| 12 | `adopt` of a device that is not booted |
-| 13 | `take --boot`: the device did not boot; nothing it started or leased is left, except a device whose lease it had lost by then, or what another call of the same owner uses |
+| 12 | `adopt` of a device that is not booted; `save` of an emulator that dibs did not start or that has not finished booting |
+| 13 | `take --boot`: the device did not boot, or with `--saved` could not be started from its saved state; nothing it started or leased is left, except a device whose lease it had lost by then, or what another call of the same owner uses |
 | 14 | `take --boot`: the boot would pass `limits.max_booted` or the memory budget |
+| 15 | `save`: the emulator did not save its state |
 | 129, 130, 143 | SIGHUP, SIGINT or SIGTERM ended `take --boot` or `run --boot` before the device was ready; what is left is as for 13 |
 
 `dibs run` otherwise exits with the command's code, or 128 plus the signal number when a signal ended it.
@@ -239,6 +279,7 @@ Success prints JSON on stdout:
 - `list` prints `{ "leases": [...], "pools": [ { "pool", "pid", "owner_type", "owner_id", "command", "started_at" } ] }`.
 - `devices` prints `{ "devices": [ { "id", "platform", "type", "class", "name", "runtime"?, "state", "udid"?, "avd"?, "serial"?, "tags"?, "lease": <lease or null> } ], "warnings": [...] }`. `class` is null when the device fits no class; `state` is `booted`, `shutdown` or `transitional`; a platform whose tool is not installed is left out with a warning.
 - `adopt` prints `{ "leases": [<lease>] }`.
+- `save` prints `{ "resource", "state", "serial" }`; `state` is `dibs_headless` or `dibs_window`.
 - `env` prints `{ "owner", "devices": [ { "id", "platform", "type", "udid"?, "avd"?, "serial"?, "booted_serial"? } ], "ports": [ { "port", "derived_from" } ] }`; with `--format sh` it prints `export` lines.
 - `reap` prints `{ "shutdown": [ { "resource", "ok", "error"? } ] }`.
 - `doctor` prints `{ "swept": [...], "fixed": [...], "deleted"?: [ { "kind", "id" } ], "findings": [ { "kind", "resource"?, "message", "detail"? } ] }` and exits 10 while there are findings.
@@ -247,9 +288,9 @@ Success prints JSON on stdout:
 - `disk` prints `{ "path", "free_gb", "dispatch_min_gb", "run_min_gb", "dispatch_ok", "run_ok" }`.
 
 A failure prints one JSON line on stderr: `{ "error": "busy", "message": "...", "detail": ... }`, where `error` is
-`busy`, `unknown-resource`, `booted-without-lease`, `no-free-port`, `not-owner`, `pool-timeout`, `probe-failed`, `unknown-lease`, `registry-locked`, `not-booted`, `boot-failed`, `capacity`, `interrupted` or `error`, and
+`busy`, `unknown-resource`, `booted-without-lease`, `no-free-port`, `not-owner`, `pool-timeout`, `probe-failed`, `unknown-lease`, `registry-locked`, `not-booted`, `boot-failed`, `capacity`, `save-failed`, `interrupted` or `error`, and
 `detail` depends on the error: the holder leases (a list) for `busy` on named resources and for `not-owner`; `{ resource }` for
-`busy` on an `a|b` choice, `unknown-resource` on a resource name, `booted-without-lease`, `not-booted` and `boot-failed` (`boot-failed` adds `log` or `serial` when it has one); `{ pool, holders }` for
+`busy` on an `a|b` choice, `unknown-resource` on a resource name, `booted-without-lease`, `not-booted` and `boot-failed` (`boot-failed` adds `log` or `serial` when it has one, and `state` when there is no saved state; `save-failed` has `{ resource, state }`); `{ pool, holders }` for
 `pool-timeout`; `{ tool, kind }` (kind `missing`, `timeout` or `failed`) for `probe-failed`, except a `give` whose shutdown failed, where it is the list of shutdown results `[ { resource, ok, error? } ]`; `{ resources }` for `unknown-lease`; `{ pool }` for an unknown pool; `{ running, adding, max_booted, memory_gb, memory_budget_gb }` for `capacity`; `{ signal }` for `interrupted`; absent otherwise.
 
 ## Use with agents

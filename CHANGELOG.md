@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `dibs save <emulator>` saves the state of an Android emulator you hold, and `take --boot --saved` or `run --boot --saved` starts
+  an emulator from it. **`--saved` discards everything on the emulator since that save**; without the flag an emulator starts as before: from its
+  quick-boot state `default_boot` when it has one that loads, and otherwise from its disk. A
+  running emulator is ended first, on every `--saved` call; the call is busy (exit 2) while another `dibs run` or `take --boot` of
+  the same owner uses the emulator. A missing state, or one that does not load, fails the call with exit 13, and no emulator is handed
+  over. An emulator deletes a state that it cannot load. Each state takes a few GB of disk. A new exit code, 15 (`save-failed`), says
+  that the emulator did not save.
+
 ### Fixed
 
 - When you hold a device, pin it under a new name in `inventory.yaml` and take it again under that name, `dibs give` still shuts it

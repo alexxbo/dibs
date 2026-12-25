@@ -6,7 +6,11 @@ import { ENDING_MS, type Platform } from './devices.ts';
 import { MachineError } from './errors.ts';
 import { holds, sweep, tx, type Deps, type Lease } from './registry.ts';
 import { processOwnerId, processStart } from './owner.ts';
+import { noteStart, type Mode } from './saved.ts';
 import { SHUTDOWN_SEC, notGone, shutdownDevice, waitUntilGone, type BootIo, type BootTarget, type ShutdownResult } from './boot.ts';
+
+// How a boot is about to be made, see noteStart.
+export type Start = { mode: Mode; restored: boolean };
 
 // A device dibs booted. The row is written before the boot starts, so a crash in between leaves a trace that `reap` and
 // `doctor` read instead of a simulator nobody can account for. `idle_since` is null while someone holds the lease.
@@ -17,7 +21,7 @@ export const rowOf = (r: BootRow): BootTarget => ({ resource: r.resource, platfo
 // A row of a device that is not running is dropped, but not while its boot may still be in progress.
 export const BOOT_GRACE_MS = 10 * 60_000;
 
-// `due` of an emulator the last holder left running and the new one must not get as it is. It stays until the restart has
+// `due` of a running emulator the take must not get as it is: its last holder left it, or --saved starts it from its state. It stays until the restart has
 // begun, so a take killed before that restarts it when it is run again.
 export const RESTART_DUE = 2;
 
@@ -119,7 +123,7 @@ export function shutdownRows(db: DatabaseSync, rows: BootRow[], io: BootIo, now:
 // since: that boot is waited for. Another call may also have planned it again, or dropped the row when it failed; this one starts it all
 // the same. Only the lease says whether the device is still this call's to start. A device another call failed to boot and could not
 // end (due 1) is no boot to wait for: this call fails too, and the next take ends the device first.
-export function claimBoot(db: DatabaseSync, t: BootTarget, own: Lease[], planned: BootRow | undefined, now: string): BootRow | null {
+export function claimBoot(db: DatabaseSync, t: BootTarget, own: Lease[], planned: BootRow | undefined, now: string, start?: Start): BootRow | null {
   const failed = (why: string) => new MachineError('boot-failed', `${t.resource} was not started: ${why}`, { resource: t.resource });
   return tx(db, () => {
     if (!holds(db, [t.resource, t.key], own)) throw failed('its lease is gone');
@@ -129,15 +133,19 @@ export function claimBoot(db: DatabaseSync, t: BootTarget, own: Lease[], planned
     const { serial, port } = r ?? t;
     const next = { key: t.key, resource: t.resource, platform: t.platform, serial, port, booted_at: now, idle_since: null, due: 0 };
     putRow(db, next);
+    // In the same transaction: a call that finds the start claimed must also find how it was made.
+    if (start && t.platform === 'android') noteStart(db, next, start.mode, start.restored);
     return next;
   });
 }
 
-// Ends an emulator its last holder left running and claims the boot that follows on the same console port: the claimed row is
+// Ends a running emulator that a take restarts (RESTART_DUE) and claims the boot that follows on the same console port: the claimed row is
 // returned. Two calls that share one lease can both be here (a retry while the first call still runs), so only one claims it;
 // the other gets null and waits for that boot.
-export async function endLeftRunning(db: DatabaseSync, t: BootTarget, own: Lease[], io: BootIo, now: () => string, timeoutSec = 60): Promise<BootRow | null> {
-  const failed = (why: string) => new MachineError('boot-failed', `the last holder left ${t.resource} running and it could not be ended: ${why}`, { resource: t.resource });
+export async function endLeftRunning(db: DatabaseSync, t: BootTarget, own: Lease[], io: BootIo, now: () => string, timeoutSec = 60, start?: Start): Promise<BootRow | null> {
+  // With --saved the emulator may be one the caller holds itself, so the message names no last holder.
+  const unended = start?.restored ? `${t.resource} was running and could not be ended for a start from its saved state` : `the last holder left ${t.resource} running and it could not be ended`;
+  const failed = (why: string) => new MachineError('boot-failed', `${unended}: ${why}`, { resource: t.resource });
   const unclaimed = (): BootRow | null => {
     const r = bootRows(db).find((x) => x.key === t.key);
     if (!r || r.due === 1) throw failed('another call gave up on it');
@@ -157,6 +165,7 @@ export async function endLeftRunning(db: DatabaseSync, t: BootTarget, own: Lease
       if (!left || why !== null) return left;
       const next = { ...left, booted_at: now(), idle_since: null, due: 0 };
       putRow(db, next);
+      if (start) noteStart(db, next, start.mode, start.restored);
       return next;
     });
     if (!claim || claim.due === 0) return claim;
