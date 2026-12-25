@@ -157,7 +157,7 @@ export function stubDiscovery(o: { simctl: unknown; capabilities: Record<string,
 
 // Stand-ins that keep state, so a boot and a shutdown change what the next probe answers. State lives in <bin>/state:
 // ios-booted.txt (udids), emus.json (serial -> avd name), listening.txt (ports), session.txt (launchctl managername),
-// and the switches fail-boot.txt, hang-bootstatus.txt, still-booting.txt, name-of-<serial>.txt, slow-end.txt (ms an emulator stays
+// and the switches fail-boot.txt, hang-bootstatus.txt, still-booting.txt (empty, or the one serial that does not finish booting), name-of-<serial>.txt, slow-end.txt (ms an emulator stays
 // listed after a kill, silent on its console, as a real one does for about 1500, and longer while its process runs on), slow-exit.txt
 // (ms its process runs on after a SIGTERM or a kill; a real one takes about 2000 after a kill), fail-load.txt and silent-load.txt (a saved state that exists does not load, or the emulator
 // starts without saying it loaded one), refuse-save.txt (what the console answers to a save), hold-shutdown.txt (while it exists, a
@@ -207,7 +207,7 @@ else if (args[0] === '-s') {
   const name = read('name-of-' + serial + '.txt').trim() || e[serial];
   if (!(serial in e)) { console.error('adb: device \\'' + serial + '\\' not found'); process.exit(1); }
   if (has('ending-' + serial + '.txt')) process.exit(0); // what a real one answers: nothing
-  if (args[2] === 'shell') console.log(has('still-booting.txt') ? '' : '1');
+  if (args[2] === 'shell') console.log(has('still-booting.txt') && [serial, ''].includes(read('still-booting.txt')) ? '' : '1');
   else if (args[2] === 'emu' && args[3] === 'avd' && args[4] === 'snapshot' && args[5] === 'save') {
     if (has('refuse-save.txt')) console.log(read('refuse-save.txt').trim()); // adb exits 0 all the same
     else { const dir = process.env.ANDROID_AVD_HOME + '/' + name + '.avd/snapshots/' + args[6]; fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(dir + '/snapshot.pb', ''); console.log('OK'); }

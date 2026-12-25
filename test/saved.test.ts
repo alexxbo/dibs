@@ -104,6 +104,20 @@ test('a second take --saved joins the restore its owner is still making', async 
   assert.equal(m.starts().length, 2);
 });
 
+test('a restore that has ended is not joined while its take still boots another emulator', async () => {
+  const m = await saved();
+  expectExit(await m.dibs('take', 'Medium_Tablet', '--boot', '--headless', '--run', 'a'), 0);
+  expectExit(await m.dibs('save', 'Medium_Tablet', '--run', 'a'), 0);
+  expectExit(await m.dibs('give', '--run', 'a'), 0);
+  m.tools.set('still-booting.txt', 'emulator-5556');
+  const first = m.dibs('take', 'Pixel_10', 'Medium_Tablet', '--boot', '--headless', '--saved', '--run', 'b');
+  await until('the second restore began', () => m.starts().length === 4);
+  const r = await m.dibs('take', 'Pixel_10', '--boot', '--headless', '--saved', '--run', 'b');
+  expectExit(r, 2);
+  rmSync(join(m.tools.state, 'still-booting.txt'));
+  expectExit(await first, 0);
+});
+
 test('run --boot --saved starts its command on the restored emulator', async () => {
   const m = await saved();
   const r = await m.dibs('run', '--take', 'Pixel_10', '--boot', '--headless', '--saved', '--run', 'b', '--', 'sh', '-c', 'echo $DIBS_SERIAL_PIXEL_10');
