@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-25
+
 ### Added
 
 - `dibs save <emulator>` saves the state of an Android emulator you hold, and `take --boot --saved` or `run --boot --saved` starts
