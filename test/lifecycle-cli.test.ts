@@ -809,7 +809,8 @@ test('a take --boot whose owner is gone and whose emulator fails to boot before 
 
 // Source: review of the restart; a retry while the first call still ran restarted the emulator a second time and lost its lease.
 test('two overlapping take --boot calls of one holder restart a left-running emulator once, and both answer with it leased and accounted for', async () => {
-  const m = machine();
+  // Listed, so dibs skips discovery: on a starved processor those tool starts took longer than the 12 s dibs allows them.
+  const m = machine('devices: [{id: Pixel_10, platform: android, type: sim, avd: Pixel_10}]\n');
   await leftRunning(m);
   m.tools.set('listening.txt', '5554\n'); // the old emulator still holds its port: both calls wait
   const before = portWaiters(m);
@@ -820,7 +821,7 @@ test('two overlapping take --boot calls of one holder restart a left-running emu
     expectExit(r, 0);
     assert.deepEqual(json(r).booted, [{ resource: 'Pixel_10', platform: 'android', serial: 'emulator-5554' }]);
   }
-  assert.deepEqual(emulatorSteps(m), ['start', 'kill', 'start']);
+  assert.match(emulatorSteps(m).join(), /^start(,kill)+,start$/); // a kill that took longer than dibs waits is sent again by the other call
   assert.deepEqual(json(await m.dibs(['give', '--run', 'b'])).shutdown, [{ resource: 'Pixel_10', ok: true }]);
 });
 

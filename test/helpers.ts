@@ -58,9 +58,11 @@ export function cliHome(yaml = INVENTORY_YAML) {
 
 export type Run = { code: number; stdout: string; stderr: string };
 
+const running = new Set<Promise<Run>>(); // dibs calls that have not ended
+
 // `detached` gives dibs a process group of its own, `spawned` gets the process, for a test that signals either.
 export function cli(home: string, args: string[], opts: { env?: Record<string, string>; cwd?: string; detached?: boolean; spawned?: (p: ChildProcess) => void } = {}): Promise<Run> {
-  return new Promise((resolve) => {
+  const call = new Promise<Run>((resolve) => {
     // No Android SDK or AVD folder of the real machine: discovery reads only this scratch home.
     const base = { ...process.env, DIBS_HOME: home, MACHINE_HOME: home, MACHINE_POOLS_HELD: '', ANDROID_HOME: join(home, 'no-sdk'), ANDROID_SDK_ROOT: join(home, 'no-sdk'), ANDROID_AVD_HOME: join(home, 'avd') };
     const p = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', cliPath, ...args], {
@@ -76,6 +78,9 @@ export function cli(home: string, args: string[], opts: { env?: Record<string, s
     p.stderr.on('data', (d) => (stderr += d));
     p.on('exit', (c) => resolve({ code: c ?? -1, stdout, stderr }));
   });
+  running.add(call);
+  void call.then(() => running.delete(call));
+  return call;
 }
 
 export const json = (r: Run) => JSON.parse(r.stdout);
@@ -106,12 +111,16 @@ export function stubTools(o: { iosBooted?: string[]; androidBooted?: Record<stri
   return { bin, env: { PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin` } };
 }
 
+// Gives up after 10 s in which no dibs call ran, never while one still runs: a slow machine needed 20 s to bring two overlapping calls
+// where a test wanted them. The limits of dibs itself end a call that never gets there.
 export const until = async (what: string, done: () => boolean) => {
-  for (let i = 0; i < 200; i++) {
+  const answers: string[] = [];
+  for (const call of running) void call.then((r) => answers.push(`exit ${r.code} ${r.stderr.trim()}`));
+  for (let left = 200; left > 0; left -= running.size ? 0 : 1) {
     if (done()) return;
     await new Promise((res) => setTimeout(res, 50));
   }
-  assert.fail(`never happened: ${what}`);
+  assert.fail(`never happened: ${what}; dibs calls that ended meanwhile: ${answers.join(', ') || 'none'}`);
 };
 
 export function expectExit(r: Run, want: number) {
