@@ -10,6 +10,8 @@ All notable changes to this project are documented here. The format follows
 
 - The README starts with what dibs is, the problem it solves, who it is for, an example and the install steps, before the reference.
   The package and the Homebrew formula describe dibs in the same plain words.
+- In the README, the text on shutdown, idle time and limits is back under *Booting, limits and idle shutdown*, and the simulators and
+  runtimes that `doctor` flags have their own heading. Both stood under the saved states of an emulator.
 
 ## [0.3.0] - 2026-12-25
 
