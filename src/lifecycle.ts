@@ -6,7 +6,7 @@ import { ENDING_MS, type Platform } from './devices.ts';
 import { MachineError } from './errors.ts';
 import { holds, sweep, tx, type Deps, type Lease } from './registry.ts';
 import { processOwnerId, processStart } from './owner.ts';
-import { SHUTDOWN_SEC, emulatorGone, shutdownDevice, waitUntilGone, type BootIo, type BootTarget, type ShutdownResult } from './boot.ts';
+import { SHUTDOWN_SEC, notGone, shutdownDevice, waitUntilGone, type BootIo, type BootTarget, type ShutdownResult } from './boot.ts';
 
 // A device dibs booted. The row is written before the boot starts, so a crash in between leaves a trace that `reap` and
 // `doctor` read instead of a simulator nobody can account for. `idle_since` is null while someone holds the lease.
@@ -151,16 +151,16 @@ export async function endLeftRunning(db: DatabaseSync, t: BootTarget, own: Lease
   // Another call of this holder may have ended it already, and then it answers no kill: only one still there later is a failure.
   const deadline = io.now() + (res.ok ? timeoutSec * 1000 : ENDING_MS);
   for (;;) {
-    const gone = emulatorGone(t, io);
+    const why = notGone(t, io);
     const claim = tx(db, () => {
       const left = unclaimed();
-      if (!left || !gone) return left;
+      if (!left || why !== null) return left;
       const next = { ...left, booted_at: now(), idle_since: null, due: 0 };
       putRow(db, next);
       return next;
     });
     if (!claim || claim.due === 0) return claim;
-    if (io.now() >= deadline) throw failed(res.error ?? `${t.serial} did not end within ${timeoutSec}s`);
+    if (io.now() >= deadline) throw failed(res.error ?? `${t.serial} was not seen to end within ${timeoutSec}s: ${why}`);
     await io.sleep(500);
   }
 }

@@ -216,23 +216,26 @@ test('an emulator that ended after its shutdown counted as failed is no boot in 
 });
 
 // Source: a real emulator held to background priority ended 11 s after its kill, and the next take --boot had failed by then. README: a
-// shutdown that failed is retried by the next reap.
-for (const [ends, seconds, answer, left] of [
-  ['11 s after its kill is waited for', 11, { ok: true }, []],
-  ['later than a minute after its kill is a failed shutdown: its lease goes back and its record stays due', 100, { ok: false, error: 'emulator-5554 still runs after its kill' }, [1]],
+// shutdown that failed is retried by the next reap. Review of that wait: its error said that the emulator still ran, whatever dibs had seen.
+const lsofFails = () => { throw new MachineError('probe-failed', 'lsof probe timeout: lsof did not answer in 10s', { tool: 'lsof', kind: 'timeout' }); };
+for (const [what, listedSec, lsof, error] of [
+  ['that ends 11 s after its kill is waited for', 11, () => '', null],
+  ['that adb lists for more than a minute after its kill is a failed shutdown', 100, () => '', 'emulator-5554 was not seen to end: adb still lists it'],
+  ['whose adb port stays in use is a failed shutdown', 0, () => 'p812\nn127.0.0.1:5555\n', 'emulator-5554 was not seen to end: port 5555 is still in use'],
+  ['whose ports dibs cannot read is a failed shutdown', 0, lsofFails, 'emulator-5554 was not seen to end: lsof probe timeout: lsof did not answer in 10s'],
 ] as const) {
-  test(`an emulator that ends ${ends}`, () => {
+  test(`an emulator ${what}${error ? ': its lease goes back and its record stays due' : ''}`, () => {
     const { db, deps } = setup();
     const a = { type: 'run', id: 'a' } as const;
     takeAndStart(db, a, ['pixel-emu'], deps);
     let clock = 0;
     const slow: BootIo = {
       ...io([]), now: () => (clock += 10_000),
-      tool: (_t, _cmd, args) => (args.includes('emu') ? 'factory_pixel\nOK' : clock < 10_000 + seconds * 1000 ? 'emulator-5554\tdevice\n' : ''),
+      tool: (t, _cmd, args) => (t === 'lsof' ? lsof() : args.includes('emu') ? 'factory_pixel\nOK' : clock < 10_000 + listedSec * 1000 ? 'emulator-5554\tdevice\n' : ''),
     };
     const shut = shutdownRows(db, afterGive(db, give(db, a, [], false), false, deps.now()), slow, deps.now());
-    assert.deepEqual(shut, [{ resource: 'pixel-emu', ...answer }]);
-    assert.deepEqual([db.prepare('SELECT * FROM leases').all(), bootRows(db).map((r) => r.due)], [[], left]);
+    assert.deepEqual(shut, [{ resource: 'pixel-emu', ...(error ? { ok: false, error } : { ok: true }) }]);
+    assert.deepEqual([db.prepare('SELECT * FROM leases').all(), bootRows(db).map((r) => r.due)], [[], error ? [1] : []]);
   });
 }
 
@@ -441,7 +444,7 @@ test('a restart claims the new boot once adb no longer lists the old emulator an
   assert.equal(done.polls, 3); // claimed at the fourth answer, not before
   assert.deepEqual([done.claimed!.booted_at, done.claimed!.port, done.claimed!.due], ['2026-11-16T00:02:00Z', 5554, 0]);
   assert.deepEqual(done.rows.map((r) => ({ ...r })), [done.claimed]); // SQLite rows have no prototype
-  await assert.rejects(restart(steps.slice(0, 2)), (e: MachineError) => e.code === 'boot-failed');
+  await assert.rejects(restart(steps.slice(0, 2)), (e: MachineError) => e.code === 'boot-failed' && /not seen to end within 30s: port 5554 is still in use/.test(e.message));
 });
 
 // Source: review of the restart; a retry while the first call still runs restarted the same emulator twice.
