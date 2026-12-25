@@ -273,6 +273,38 @@ A call that meets an emulator while it ends waits up to 5 seconds for it, then e
 A simulator is always handed over as it runs. A restart ends what runs and then starts the emulator as `--boot` always
 does (below: with or without a saved state). dibs never wipes a device.
 
+While dibs shuts a device down, it holds the lease itself, with the note `dibs is shutting it down`. A simulator takes a
+few seconds, an emulator one or two and longer on a loaded Mac. `give`, `reap` and the end of `dibs run` answer when the device is
+down. Until then a take or an adopt is busy (exit 2); `take --wait` gets the device after it. An emulator that dibs has not
+seen end within a minute counts as a failed shutdown: the lease goes back, and the next `take`, `give`, `doctor` or `reap` tries again.
+After a failed boot the lease stays with its owner until the device is down, and a take or an adopt is busy for that owner too.
+
+No daemon watches the clock: `take`, `give`, `doctor` and `reap` shut down idle devices first. An emulator is
+killed by its recorded serial only when `adb -s <serial> emu avd name` still answers with the AVD dibs started.
+
+The cap and the memory budget count every booted simulator and emulator, whoever booted it. A boot past either is refused
+with exit 14.
+
+Limits go in `inventory.yaml`:
+
+```yaml
+limits:
+  max_booted: 4          # simulators and emulators running at once, whoever booted them
+  memory_budget_gb: 18   # default: half of hw.memsize
+  cost_gb: {ios: 3, android: 4}   # what one booted device counts for
+  idle_minutes: 30       # 0 never shuts down
+  boot_timeout_sec: 300
+```
+
+The default costs are measured, not guessed: on a 36 GiB Apple silicon Mac with iOS 27.3 and Android 16 images, system memory in use rose by about 3.5 GB for an iPhone SE
+simulator and 3.8 GB for a Pixel 10 emulator booted headless. A device that has run for a while uses more.
+
+### Simulators and runtimes that `doctor` flags
+
+`doctor` also reads `simctl`: it flags simulators whose runtime is gone (`unavailable-simulator`) and runtime disk images in
+state Unusable (`stale-runtime-volume`, with their size), except an entry that shares its image with a usable runtime: deleting that frees nothing. It deletes nothing unless you pass `--delete-unavailable`
+(`simctl delete <udid>`) or `--delete-stale-runtimes` (`simctl runtime delete <id>`).
+
 ### Starting an emulator from a saved state
 
 A holder of an Android emulator can save it as it is now, and a later holder can ask to start from there:
@@ -307,36 +339,6 @@ works with `take --boot` and `run --boot`, only for Android emulators, never for
 - **Disk.** A state holds the emulator's memory: 3 to 4 GB for a Pixel 10 AVD. To remove one, delete
   `snapshots/dibs_headless` or `snapshots/dibs_window` in the AVD's folder.
 - The saved state is as private as the emulator it was made from: whoever takes it with `--saved` gets its sign-ins.
-
-While dibs shuts a device down, it holds the lease itself, with the note `dibs is shutting it down`. A simulator takes a
-few seconds, an emulator one or two and longer on a loaded Mac. `give`, `reap` and the end of `dibs run` answer when the device is
-down. Until then a take or an adopt is busy (exit 2); `take --wait` gets the device after it. An emulator that dibs has not
-seen end within a minute counts as a failed shutdown: the lease goes back, and the next `take`, `give`, `doctor` or `reap` tries again.
-After a failed boot the lease stays with its owner until the device is down, and a take or an adopt is busy for that owner too.
-
-No daemon watches the clock: `take`, `give`, `doctor` and `reap` shut down idle devices first. An emulator is
-killed by its recorded serial only when `adb -s <serial> emu avd name` still answers with the AVD dibs started.
-
-The cap and the memory budget count every booted simulator and emulator, whoever booted it. A boot past either is refused
-with exit 14.
-
-Limits go in `inventory.yaml`:
-
-```yaml
-limits:
-  max_booted: 4          # simulators and emulators running at once, whoever booted them
-  memory_budget_gb: 18   # default: half of hw.memsize
-  cost_gb: {ios: 3, android: 4}   # what one booted device counts for
-  idle_minutes: 30       # 0 never shuts down
-  boot_timeout_sec: 300
-```
-
-The default costs are measured, not guessed: on a 36 GiB Apple silicon Mac with iOS 27.3 and Android 16 images, system memory in use rose by about 3.5 GB for an iPhone SE
-simulator and 3.8 GB for a Pixel 10 emulator booted headless. A device that has run for a while uses more.
-
-`doctor` also reads `simctl`: it flags simulators whose runtime is gone (`unavailable-simulator`) and runtime disk images in
-state Unusable (`stale-runtime-volume`, with their size), except an entry that shares its image with a usable runtime: deleting that frees nothing. It deletes nothing unless you pass `--delete-unavailable`
-(`simctl delete <udid>`) or `--delete-stale-runtimes` (`simctl runtime delete <id>`).
 
 ### Settings in `inventory.yaml`
 
