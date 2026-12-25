@@ -4,10 +4,10 @@
 // The tools are stateful stand-ins (stubLifecycle): no test boots a real simulator or emulator.
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { openRegistry } from '../src/registry.ts';
 import { cli, errorJson, expectExit, json, scratch, stubLifecycle, until } from './helpers.ts';
 
 const fixture = (name: string) => readFileSync(fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url)), 'utf8');
@@ -186,12 +186,12 @@ test('--headless without --boot is a usage error', async () => {
 
 // The idle time is read from the registry the CLI keeps; the test moves idle_since into the past instead of waiting.
 const ageIdle = (home: string, minutes: number) => {
-  const db = new DatabaseSync(join(home, 'leases.db'));
+  const db = openRegistry(home);
   db.prepare('UPDATE booted SET idle_since = ?').run(new Date(Date.now() - minutes * 60_000).toISOString());
   db.close();
 };
 const idleSince = (home: string) => {
-  const db = new DatabaseSync(join(home, 'leases.db'));
+  const db = openRegistry(home);
   const row = db.prepare('SELECT idle_since FROM booted').get() as { idle_since: string | null };
   db.close();
   return row.idle_since;
@@ -492,7 +492,7 @@ for (const [call, args] of [
     const failed = m.dibs([...args]);
     await until('the emulator is told to end', () => calls(m, /emu kill/).length > 0);
     const pid = Number(readFileSync(join(m.tools.state, 'pid-emulator-5554.txt'), 'utf8'));
-    const lease = new DatabaseSync(join(m.home, 'leases.db')).prepare("SELECT 1 FROM leases WHERE resource = 'Pixel_10'");
+    const lease = openRegistry(m.home).prepare("SELECT 1 FROM leases WHERE resource = 'Pixel_10'");
     await until('the lease is gone', () => !lease.get());
     assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
     expectExit(await failed, 13);
@@ -649,7 +649,7 @@ for (const [what, end] of [
     const ending = m.dibs([...end]);
     await until('the emulator is told to end', () => emulatorSteps(m).includes('kill'));
     const pid = Number(readFileSync(join(m.tools.state, 'pid-emulator-5554.txt'), 'utf8'));
-    const lease = new DatabaseSync(join(m.home, 'leases.db')).prepare("SELECT 1 FROM leases WHERE resource = 'Pixel_10'");
+    const lease = openRegistry(m.home).prepare("SELECT 1 FROM leases WHERE resource = 'Pixel_10'");
     await until('the lease is gone', () => !lease.get());
     assert.ok(existsSync(join(m.tools.state, `ended-${pid}.txt`)));
     const b = await m.dibs(['take', 'Pixel_10', '--boot', '--run', 'b']);
@@ -923,7 +923,7 @@ test('a retry that cannot end the left-running emulator keeps its holder\'s leas
   const m = machine();
   await leftRunning(m);
   expectExit(await m.dibs(['take', 'Pixel_10', '--run', 'b']), 0);
-  const db = new DatabaseSync(join(m.home, 'leases.db'));
+  const db = openRegistry(m.home);
   db.exec('UPDATE booted SET due = 2'); // what a take --boot killed before the restart leaves behind
   db.close();
   m.tools.set('name-of-emulator-5554.txt', 'Someone_Elses_AVD'); // dibs ends only a serial that answers with its AVD
@@ -945,7 +945,7 @@ test('a take --boot that fails after another call of its holder claimed the rest
   await until('the call waits for the port', () => portWaiters(m) === before + 1);
   // The other call has claimed the boot; its emulator answers the first call with a wrong name, so that one fails at once.
   m.tools.set('emus.json', JSON.stringify({ 'emulator-5554': 'Someone_Elses_AVD' }));
-  const db = new DatabaseSync(join(m.home, 'leases.db'));
+  const db = openRegistry(m.home);
   db.prepare('UPDATE booted SET due = 0, booted_at = ?').run(new Date().toISOString());
   db.prepare('INSERT INTO open_calls SELECT resource, ?, since, gives FROM open_calls').run(`${process.pid}:`); // a process that runs
   db.close();
