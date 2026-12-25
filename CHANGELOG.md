@@ -12,6 +12,9 @@ All notable changes to this project are documented here. The format follows
   down, and `dibs give --keep-booted` starts its idle time. Before, dibs left such a device running until someone took it and gave it
   back. `dibs env` also keeps the serial of such an emulator. Your lease keeps the name it was taken under, and the `booted` list of
   `dibs take --boot` now shows the device under that name too.
+- When a `take --boot` or `run --boot` of several devices fails or gets a signal, the lease of an emulator that was ready by then goes
+  back once that emulator has ended. The same holds for an emulator that another call of the same owner had started. Before, the lease
+  went back a few seconds too early, and a take in that time could fail to start the emulator again.
 
 ## [0.2.2] - 2026-12-25
 

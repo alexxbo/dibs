@@ -38,7 +38,7 @@ function machine() {
       assert.ok(Date.now() - sent < limitMs, `ended ${Date.now() - sent} ms after ${sig}`);
       return r;
     };
-    return { ended, signal };
+    return { ended, signal, send: (sig: NodeJS.Signals) => process.kill(p.pid!, sig) };
   };
   const emulator = () => Number(readFileSync(join(tools.state, `pid-${SERIAL}.txt`), 'utf8'));
   return { home, tools, dibs, start, emulator, leases: async () => json(await dibs('list')).leases.map((l: { resource: string; owner_id: string }) => [l.resource, l.owner_id]) };
@@ -292,8 +292,16 @@ test('a call that ends before its devices are ready, while another call of its o
       writeFileSync(join(m.home, 'inventory.yaml'), INVENTORY.replace('boot_timeout_sec: 60', 'boot_timeout_sec: 10'));
       const first = await waitingForEmulator(m, 'take', 'emu', '--boot', '--run', 'x');
       writeFileSync(join(m.home, 'inventory.yaml'), INVENTORY);
+      // Stopped until the second call has joined it: on a slow CI machine that took longer than the 10 s the first call has.
+      first.send('SIGSTOP');
       const second = m.start('take', 'emu', '--boot', '--run', 'x');
-      await bothWaitFor(m, 'emu');
+      try {
+        // `until` does not give up while a call runs, and a stopped one never ends.
+        const early = second.ended.then((r) => assert.fail(`the second call ended before it joined: exit ${r.code} ${r.stderr}`));
+        await Promise.race([bothWaitFor(m, 'emu'), early]);
+      } finally {
+        first.send('SIGCONT');
+      }
       const failed = await first.ended;
       expectExit(failed, 13);
       assert.match(errorJson(failed).message, /did not boot within 10s/);
@@ -330,6 +338,24 @@ test('a call that ends before its devices are ready, while another call of its o
         assert.deepEqual([m.tools.booted(), m.tools.emus()], [[], {}]);
         assert.equal(alive(m.emulator()), false);
       })),
+
+    // Source: a failed boot gave its lease back while its emulator still ran. The second call has only the serial of that emulator, which
+    // adb lists until it has ended.
+    t.test('SIGTERM, then another device of the call that also waited fails: the lease stays until the emulator has ended', async () => {
+      const m = machine();
+      const first = await waitingForEmulator(m, 'take', 'emu', '--boot', '--run', 'x');
+      const second = m.start('take', 'emu', 'sim', '--boot', '--run', 'x');
+      await bothWaitFor(m, 'emu');
+      interrupted(await first.signal('SIGTERM'), 143);
+      m.tools.set('fail-boot.txt');
+      m.tools.set('slow-end.txt', '1500');
+      emulatorReady(m);
+      const lease = openRegistry(m.home).prepare("SELECT 1 FROM leases WHERE resource = 'emu'");
+      await until('the lease is gone', () => !lease.get());
+      assert.ok(Date.now() >= Number(readFileSync(join(m.tools.state, `ending-${SERIAL}.txt`), 'utf8')));
+      expectExit(await second.ended, 13);
+      assert.deepEqual(m.tools.booted(), []);
+    }),
 
     t.test('SIGTERM to the second call: the first one goes on and keeps its devices', async () => {
       const m = machine();

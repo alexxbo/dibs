@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { bootDevice, endStarting, freeConsolePort, type BootIo, type BootTarget, type EmulatorProcess } from '../src/boot.ts';
+import { bootDevice, endEmulator, freeConsolePort, type BootIo, type BootTarget, type EmulatorProcess } from '../src/boot.ts';
 import { doctor } from '../src/doctor.ts';
 import { DEFAULT_LIMITS, validateInventory } from '../src/inventory.ts';
 import { afterGive, bootRows, checkCapacity, claimBoot, endLeftRunning, memoryBudgetGb, reap, shutdownRows } from '../src/lifecycle.ts';
@@ -485,7 +485,7 @@ test('a boot that times out leaves the emulator process to the caller, who ends 
     (e: MachineError) => e.code === 'boot-failed',
   );
   assert.equal(p.killed, false);
-  await endStarting(emulator, proc!, fake);
+  await endEmulator(emulator, proc!, fake);
   assert.equal(await ended, 'SIGTERM');
 });
 

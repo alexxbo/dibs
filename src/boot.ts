@@ -157,13 +157,15 @@ export function shutdownDevice(t: BootTarget, io: BootIo, timeoutSec = 60): Shut
   }
 }
 
-// Ends an emulator dibs started that is not ready yet. A real one ends 2 s after `adb emu kill` but 16 s after SIGTERM, also when
-// the SIGTERM follows the kill, and adb lists it within about a second of its start (2026-12-24). So adb is asked until the
+// Ends an emulator dibs started and returns once it has ended. A real one ends 2 s after `adb emu kill` but 16 s after SIGTERM, also
+// when the SIGTERM follows the kill, and adb lists it within about a second of its start (2026-12-24). So adb is asked until the
 // process has ended, and signals are only for one that adb cannot end. With `byAdb` false that is known already (endableBySerial).
-export async function endStarting(t: BootTarget, proc: EmulatorProcess, io: BootIo, byAdb = true): Promise<void> {
+// Without `proc`, for an emulator another call started, there is nothing to signal: one that still runs after ENDING_MS stays.
+export async function endEmulator(t: BootTarget, proc: EmulatorProcess | undefined, io: BootIo, byAdb = true): Promise<void> {
   const limit = ENDING_MS / 1000;
-  for (const deadline = io.now() + ENDING_MS; byAdb && !proc.exited() && io.now() < deadline; await sleep(100)) shutdownDevice(t, io, limit);
-  if (proc.pid) await killGroup(proc.pid, ENDING_MS);
+  const ended = () => (proc ? proc.exited() : emulatorGone(t, io));
+  for (const deadline = io.now() + ENDING_MS; byAdb && !ended() && io.now() < deadline; await sleep(100)) shutdownDevice(t, io, limit);
+  if (proc?.pid) await killGroup(proc.pid, ENDING_MS);
 }
 
 // Whether a starting emulator can be left to another call, which has only its serial to end it by. adb may list it a second from now;
