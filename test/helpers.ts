@@ -158,10 +158,12 @@ export function stubDiscovery(o: { simctl: unknown; capabilities: Record<string,
 // Stand-ins that keep state, so a boot and a shutdown change what the next probe answers. State lives in <bin>/state:
 // ios-booted.txt (udids), emus.json (serial -> avd name), listening.txt (ports), session.txt (launchctl managername),
 // and the switches fail-boot.txt, hang-bootstatus.txt, still-booting.txt, name-of-<serial>.txt, slow-end.txt (ms an emulator stays
-// listed after a kill, silent on its console, as a real one does for about 1500), slow-exit.txt (ms its process runs on after a SIGTERM
-// or a kill; a real one takes about 2000 after a kill), hold-shutdown.txt (while it exists, a shutdown or
-// a kill does not answer and the device runs on) and hold.txt (xcrun commands, one per line, that do not answer until their line is
-// gone). Every call is appended to calls.log before it is held.
+// listed after a kill, silent on its console, as a real one does for about 1500, and longer while its process runs on), slow-exit.txt
+// (ms its process runs on after a SIGTERM or a kill; a real one takes about 2000 after a kill), hold-shutdown.txt (while it exists, a
+// shutdown or a kill does not answer and the device runs on) and hold.txt (xcrun commands, one per line, that do not answer until their
+// line is gone). Every call is appended to calls.log before it is held.
+// The stand-in emulator writes ended-<pid>.txt as its process ends. A signal cannot tell a test that: it also succeeds on an ended process
+// whose parent has not read its end yet, and in dibs run --boot that parent is dibs.
 // The stand-in emulator stays alive until `adb emu kill` ends it, as a real one does, or until the test process that made
 // it is gone: dibs starts it detached, so an interrupt does not reach it, and nothing else knows every one that was started.
 // A held command ends with the test process too.
@@ -196,7 +198,8 @@ else { console.error('stand-in xcrun: unexpected ' + cmd); process.exit(2); }
   node('adb', `
 log('adb ' + args.join(' '));
 const e = emus();
-for (const s of Object.keys(e)) if (Date.now() > Number(read('ending-' + s + '.txt', 'Infinity'))) delete e[s];
+const ended = (s) => { const pid = read('pid-' + s + '.txt'); return !pid || has('ended-' + pid + '.txt'); };
+for (const s of Object.keys(e)) if (Date.now() > Number(read('ending-' + s + '.txt', 'Infinity')) && ended(s)) delete e[s];
 if (args[0] === 'devices') { console.log('List of devices attached'); for (const s of Object.keys(e)) console.log(s + '\\tdevice'); }
 else if (args[0] === '-s') {
   const serial = args[1];
@@ -216,10 +219,11 @@ if (args[0] === '-list-avds') { process.stdout.write(fs.readFileSync(data + '/av
 const avd = args[args.indexOf('-avd') + 1];
 const port = args[args.indexOf('-port') + 1];
 if (has('fail-emulator.txt')) process.exit(1);
+process.on('exit', () => fs.writeFileSync(state + '/ended-' + process.pid + '.txt', ''));
+process.on('SIGTERM', () => setTimeout(() => process.exit(), Number(read('slow-exit.txt', '0')))); // before the listing: a kill can follow it at once
 fs.writeFileSync(state + '/pid-emulator-' + port + '.txt', String(process.pid)); // before the listing: a test that sees it listed reads its pid
 saveEmus({ ...emus(), ['emulator-' + port]: avd });
 fs.rmSync(state + '/ending-emulator-' + port + '.txt', { force: true });
-process.on('SIGTERM', () => setTimeout(() => process.exit(), Number(read('slow-exit.txt', '0'))));
 setInterval(endWithTest, 200);
 `);
   // One line per caller, so a test can tell how many dibs processes wait for a port.

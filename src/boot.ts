@@ -122,23 +122,37 @@ export async function bootDevice(
 }
 
 // `adb emu kill` answers before the emulator has ended, and until then neither its AVD nor its console port can be started again.
-// A probe that cannot answer is "not known to be gone".
-export function emulatorGone(t: BootTarget, io: BootIo): boolean {
+// What still speaks against its end, or null once it is gone. A probe that cannot answer is "not known to be gone".
+export function notGone(t: BootTarget, io: BootIo): string | null {
   try {
-    if (io.tool('adb', 'adb', ['devices'], [0], 5000).split('\n').some((l) => l.split('\t')[0] === t.serial)) return false;
+    if (io.tool('adb', 'adb', ['devices'], [0], 5000).split('\n').some((l) => l.split('\t')[0] === t.serial)) return 'adb still lists it';
     const ports = parseListening(io.tool('lsof', 'lsof', LISTENING_ARGS, [0, 1], 10_000));
-    return !ports.has(t.port!) && !ports.has(t.port! + 1);
+    const held = [t.port!, t.port! + 1].find((p) => ports.has(p));
+    return held === undefined ? null : `port ${held} is still in use`;
   } catch (e) {
     if (!(e instanceof MachineError)) throw e;
-    return false;
+    return e.message;
   }
 }
 
 export type ShutdownResult = { resource: string; ok: boolean; error?: string };
 
+// How long a device may take to shut down. A real emulator ends 1 to 2 s after its kill, but one held to background priority, as on a
+// loaded machine, after 11 s (2026-12-25).
+export const SHUTDOWN_SEC = 60;
+
+// Waits until an emulator is gone after its shutdownDevice, which sends no kill to one that adb does not list. It blocks, as the kill
+// does: the reap before each attempt of a take cannot await.
+export function waitUntilGone(t: BootTarget, io: BootIo, deadline: number): ShutdownResult {
+  for (let why; (why = notGone(t, io)) !== null; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100)) {
+    if (io.now() >= deadline) return { resource: t.resource, ok: false, error: `${t.serial} was not seen to end: ${why}` };
+  }
+  return { resource: t.resource, ok: true };
+}
+
 // Shuts down a device dibs booted. An emulator is killed by its recorded serial only after that serial still answers
 // with the recorded AVD name: a serial may have been reused by an emulator of someone else.
-export function shutdownDevice(t: BootTarget, io: BootIo, timeoutSec = 60): ShutdownResult {
+export function shutdownDevice(t: BootTarget, io: BootIo, timeoutSec = SHUTDOWN_SEC): ShutdownResult {
   const limitMs = timeoutSec * 1000;
   try {
     if (t.platform === 'ios') {
@@ -163,7 +177,7 @@ export function shutdownDevice(t: BootTarget, io: BootIo, timeoutSec = 60): Shut
 // Without `proc`, for an emulator another call started, there is nothing to signal: one that still runs after ENDING_MS stays.
 export async function endEmulator(t: BootTarget, proc: EmulatorProcess | undefined, io: BootIo, byAdb = true): Promise<void> {
   const limit = ENDING_MS / 1000;
-  const ended = () => (proc ? proc.exited() : emulatorGone(t, io));
+  const ended = () => (proc ? proc.exited() : notGone(t, io) === null);
   for (const deadline = io.now() + ENDING_MS; byAdb && !ended() && io.now() < deadline; await sleep(100)) shutdownDevice(t, io, limit);
   if (proc?.pid) await killGroup(proc.pid, ENDING_MS);
 }

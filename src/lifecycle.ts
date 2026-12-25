@@ -6,7 +6,7 @@ import { ENDING_MS, type Platform } from './devices.ts';
 import { MachineError } from './errors.ts';
 import { holds, sweep, tx, type Deps, type Lease } from './registry.ts';
 import { processOwnerId, processStart } from './owner.ts';
-import { emulatorGone, shutdownDevice, type BootIo, type BootTarget, type ShutdownResult } from './boot.ts';
+import { SHUTDOWN_SEC, notGone, shutdownDevice, waitUntilGone, type BootIo, type BootTarget, type ShutdownResult } from './boot.ts';
 
 // A device dibs booted. The row is written before the boot starts, so a crash in between leaves a trace that `reap` and
 // `doctor` read instead of a simulator nobody can account for. `idle_since` is null while someone holds the lease.
@@ -92,11 +92,13 @@ export function afterGive(db: DatabaseSync, given: Lease[], keep: boolean, now: 
   });
 }
 
+// Each device keeps its claim until it is down. `simctl shutdown` answers then, but `adb emu kill` answers while the emulator still runs, and
+// a take in that time could not start it again. All are told to end before the first wait, so several emulators take no longer than one.
+// `waitSec`: 0 for a caller that has waited already.
 // A shutdown that failed keeps its row and marks it due, so the next reap tries again whatever limits.idle_minutes is.
 // A row that is no longer due is a new holder's, who took the device after `give --force` had dropped this claim.
-export function shutdownRows(db: DatabaseSync, rows: BootRow[], io: BootIo, now: string): ShutdownResult[] {
-  return rows.map((r) => {
-    const res = shutdownDevice(rowOf(r), io);
+export function shutdownRows(db: DatabaseSync, rows: BootRow[], io: BootIo, now: string, waitSec = SHUTDOWN_SEC): ShutdownResult[] {
+  const finish = (r: BootRow, res: ShutdownResult): ShutdownResult => {
     tx(db, () => {
       const newer = bootRows(db).some((x) => x.key === r.key && x.due !== 1);
       if (!newer && res.ok) db.prepare('DELETE FROM booted WHERE key = ?').run(r.key);
@@ -104,7 +106,13 @@ export function shutdownRows(db: DatabaseSync, rows: BootRow[], io: BootIo, now:
       db.prepare("DELETE FROM leases WHERE resource = ? AND owner_type = 'process' AND owner_id = ?").run(r.resource, thisProcess());
     });
     return res;
+  };
+  const told = rows.map((r) => {
+    const res = shutdownDevice(rowOf(r), io);
+    return { r, res: res.ok && r.platform === 'android' ? null : finish(r, res) };
   });
+  const deadline = io.now() + waitSec * 1000;
+  return told.map(({ r, res }) => res ?? finish(r, waitUntilGone(rowOf(r), io, deadline)));
 }
 
 // Claims the boot of a device this call has planned, and returns its row. Null when another call that shares the lease has started it
@@ -143,16 +151,16 @@ export async function endLeftRunning(db: DatabaseSync, t: BootTarget, own: Lease
   // Another call of this holder may have ended it already, and then it answers no kill: only one still there later is a failure.
   const deadline = io.now() + (res.ok ? timeoutSec * 1000 : ENDING_MS);
   for (;;) {
-    const gone = emulatorGone(t, io);
+    const why = notGone(t, io);
     const claim = tx(db, () => {
       const left = unclaimed();
-      if (!left || !gone) return left;
+      if (!left || why !== null) return left;
       const next = { ...left, booted_at: now(), idle_since: null, due: 0 };
       putRow(db, next);
       return next;
     });
     if (!claim || claim.due === 0) return claim;
-    if (io.now() >= deadline) throw failed(res.error ?? `${t.serial} did not end within ${timeoutSec}s`);
+    if (io.now() >= deadline) throw failed(res.error ?? `${t.serial} was not seen to end within ${timeoutSec}s: ${why}`);
     await io.sleep(500);
   }
 }
