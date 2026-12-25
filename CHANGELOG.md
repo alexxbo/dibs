@@ -38,6 +38,9 @@ All notable changes to this project are documented here. The format follows
 - `dibs adopt` of a device that a `take --boot` or `run --boot` of the same owner has leased keeps the device when that call fails
   or gets a signal. If that call is already shutting the device down, `adopt` is busy (exit 2), as a take is. Before, `adopt` exited
   0, and its device and lease were gone soon after.
+- `dibs --help` now says what an emulator that its last holder left running keeps when the next `take --boot` boots it again: with
+  `--saved` the state that `dibs save` wrote, without it the quick-boot state `default_boot` when that loads, and otherwise
+  everything on its disk. Before, it said that the saved data always stays. How dibs starts an emulator did not change.
 
 ## [0.2.2] - 2026-12-25
 

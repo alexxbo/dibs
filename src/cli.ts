@@ -55,7 +55,9 @@ the state of the way the emulator runs now; an emulator deletes a state it canno
 take --boot boots the simulators and emulators it leases (simctl boot and bootstatus; an emulator on a free even console
 port from 5554, headless with --headless or outside a graphical session) and answers when they are ready; it refuses a boot
 past limits.max_booted or limits.memory_budget_gb (exit 14). An emulator dibs booted within limits.boot_timeout_sec that its
-last holder left running is ended and booted again for the next one; its saved data stays. give shuts down only what dibs booted, unless --keep-booted.
+last holder left running is ended and booted again for the next one: with --saved from the state dibs save wrote, else from its
+quick-boot state default_boot when that loads, which drops everything that came after it, else from its disk with everything kept.
+give shuts down only what dibs booted, unless --keep-booted.
 run holds its --take leases and pool slot while the command runs and kills the command's whole process group at the end. Then it
 gives the leases back, also one that the command itself gave back and took again, but not what another call of the same owner
 got or still waits for.
