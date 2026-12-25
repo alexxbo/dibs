@@ -885,7 +885,9 @@ test('two overlapping take --boot calls of one holder restart a left-running emu
 
 // Source: two overlapping calls on a real emulator; the second met the old one while it was ending and exited 8.
 test('a second take --boot of one holder that arrives while the left-running emulator is ending waits for the new one', async () => {
-  const m = machine();
+  // Listed, so dibs skips discovery: with it, on a slow machine whose first kill got no answer, the second call ended the old emulator too
+  // late for the first, which gives up after 5 s.
+  const m = machine('devices: [{id: Pixel_10, platform: android, type: sim, avd: Pixel_10}]\n');
   await leftRunning(m);
   m.tools.set('slow-end.txt', '2000');
   const take = () => m.dibs(['take', 'Pixel_10', '--boot', '--run', 'b']);
@@ -895,7 +897,7 @@ test('a second take --boot of one holder that arrives while the left-running emu
     expectExit(r, 0);
     assert.deepEqual(json(r).booted, [{ resource: 'Pixel_10', platform: 'android', serial: 'emulator-5554' }]);
   }
-  assert.deepEqual(emulatorSteps(m), ['start', 'kill', 'start']);
+  assert.match(emulatorSteps(m).join(), /^start(,kill)+,start$/); // a kill that took longer than dibs waits is sent again by the other call
   assert.equal(json(await m.dibs(['list'])).leases.length, 1);
 });
 
