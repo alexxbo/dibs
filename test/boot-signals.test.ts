@@ -38,7 +38,7 @@ function machine() {
       assert.ok(Date.now() - sent < limitMs, `ended ${Date.now() - sent} ms after ${sig}`);
       return r;
     };
-    return { ended, signal };
+    return { ended, signal, send: (sig: NodeJS.Signals) => process.kill(p.pid!, sig) };
   };
   const emulator = () => Number(readFileSync(join(tools.state, `pid-${SERIAL}.txt`), 'utf8'));
   return { home, tools, dibs, start, emulator, leases: async () => json(await dibs('list')).leases.map((l: { resource: string; owner_id: string }) => [l.resource, l.owner_id]) };
@@ -292,8 +292,14 @@ test('a call that ends before its devices are ready, while another call of its o
       writeFileSync(join(m.home, 'inventory.yaml'), INVENTORY.replace('boot_timeout_sec: 60', 'boot_timeout_sec: 10'));
       const first = await waitingForEmulator(m, 'take', 'emu', '--boot', '--run', 'x');
       writeFileSync(join(m.home, 'inventory.yaml'), INVENTORY);
+      // Stopped until the second call has joined it: on a slow CI machine that took longer than the 10 s the first call has.
+      first.send('SIGSTOP');
       const second = m.start('take', 'emu', '--boot', '--run', 'x');
-      await bothWaitFor(m, 'emu');
+      try {
+        await bothWaitFor(m, 'emu');
+      } finally {
+        first.send('SIGCONT');
+      }
       const failed = await first.ended;
       expectExit(failed, 13);
       assert.match(errorJson(failed).message, /did not boot within 10s/);
