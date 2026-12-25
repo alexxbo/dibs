@@ -74,6 +74,7 @@ You need the tools only for the platform that you use.
 
 - **Finds your devices.** It lists the simulators, emulators and cabled phones that this Mac already has. It never creates one. [Devices and selectors](#devices-and-selectors)
 - **Starts and stops them.** `--boot` starts a device and waits until it is ready. `dibs give` shuts down only what dibs started. [Booting](#booting-limits-and-idle-shutdown)
+- **Starts an emulator from a saved state.** `dibs save` saves an Android emulator that you hold and that dibs started. `--boot --saved` starts it from that state and discards later changes. [Saved states](#starting-an-emulator-from-a-saved-state)
 - **Limits how many run.** By default dibs starts no more devices when 4 already run, or when their estimated memory would pass half of the Mac's memory. [Limits](#booting-limits-and-idle-shutdown)
 - **Frees what a finished agent left.** A lease (the record of who holds a device) ends when its worktree is deleted. Outside git, it ends when the process that took it exits. [Owners](#owners-and-how-long-a-lease-lives)
 - **Limits heavy commands.** `dibs run --pool <name> -- <command>` waits for a free slot of a pool that you set in `inventory.yaml`. Two large builds then do not run together. [Settings](#settings-in-inventoryyaml)
