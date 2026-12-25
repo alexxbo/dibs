@@ -143,7 +143,9 @@ export function claimBoot(db: DatabaseSync, t: BootTarget, own: Lease[], planned
 // returned. Two calls that share one lease can both be here (a retry while the first call still runs), so only one claims it;
 // the other gets null and waits for that boot.
 export async function endLeftRunning(db: DatabaseSync, t: BootTarget, own: Lease[], io: BootIo, now: () => string, timeoutSec = 60, start?: Start): Promise<BootRow | null> {
-  const failed = (why: string) => new MachineError('boot-failed', `${t.resource} was running and could not be ended for its restart: ${why}`, { resource: t.resource });
+  // With --saved the emulator may be one the caller holds itself, so the message names no last holder.
+  const unended = start?.restored ? `${t.resource} was running and could not be ended for a start from its saved state` : `the last holder left ${t.resource} running and it could not be ended`;
+  const failed = (why: string) => new MachineError('boot-failed', `${unended}: ${why}`, { resource: t.resource });
   const unclaimed = (): BootRow | null => {
     const r = bootRows(db).find((x) => x.key === t.key);
     if (!r || r.due === 1) throw failed('another call gave up on it');
