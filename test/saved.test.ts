@@ -80,9 +80,10 @@ test('every take --boot --saved restores again, also for the holder of the emula
   assert.deepEqual(m.starts().slice(3), [`Pixel_10 ${PLAIN}`, `Pixel_10 ${RESTORE}`]);
 });
 
-test('take --saved is busy while a run of the same owner uses the emulator, and leaves it running', async () => {
+test('take --saved is busy while a run of the same owner uses the emulator, and leaves it running', async (t) => {
   const m = await saved();
   const done = join(m.home, 'done');
+  t.after(() => writeFileSync(done, '')); // or a failed assertion leaves the run's command waiting, and the test file never ends
   const running = m.dibs('run', '--take', 'Pixel_10', '--boot', '--headless', '--run', 'b', '--', 'sh', '-c', 'touch "$0.started"; while [ ! -e "$0" ]; do sleep 0.05; done', done);
   await until('the command of the run started', () => existsSync(`${done}.started`));
   const r = await m.dibs('take', 'Pixel_10', '--boot', '--headless', '--saved', '--run', 'b');
@@ -93,9 +94,10 @@ test('take --saved is busy while a run of the same owner uses the emulator, and 
   expectExit(await running, 0);
 });
 
-test('a second take --saved joins the restore its owner is still making', async () => {
+test('a second take --saved joins the restore its owner is still making', async (t) => {
   const m = await saved();
   m.tools.set('still-booting.txt');
+  t.after(() => rmSync(join(m.tools.state, 'still-booting.txt'), { force: true })); // a failed assertion must not leave a boot waiting
   const first = m.dibs('take', 'Pixel_10', '--boot', '--headless', '--saved', '--run', 'b');
   await until('the restore began', () => m.starts().length === 2);
   const second = m.dibs('take', 'Pixel_10', '--boot', '--headless', '--saved', '--run', 'b');
@@ -145,12 +147,13 @@ test('take --saved after a restart that was cut short waits for that emulator to
   assert.equal(json(r).booted[0].serial, 'emulator-5554');
 });
 
-test('a restore that has ended is not joined while its take still boots another emulator', async () => {
+test('a restore that has ended is not joined while its take still boots another emulator', async (t) => {
   const m = await saved();
   expectExit(await m.dibs('take', 'Medium_Tablet', '--boot', '--headless', '--run', 'a'), 0);
   expectExit(await m.dibs('save', 'Medium_Tablet', '--run', 'a'), 0);
   expectExit(await m.dibs('give', '--run', 'a'), 0);
   m.tools.set('still-booting.txt', 'emulator-5556');
+  t.after(() => rmSync(join(m.tools.state, 'still-booting.txt'), { force: true })); // a failed assertion must not leave a boot waiting
   const first = m.dibs('take', 'Pixel_10', 'Medium_Tablet', '--boot', '--headless', '--saved', '--run', 'b');
   await until('the second restore began', () => m.starts().length === 4);
   const r = await m.dibs('take', 'Pixel_10', '--boot', '--headless', '--saved', '--run', 'b');
