@@ -178,9 +178,8 @@ apps open. If dibs booted it less than `limits.boot_timeout_sec` ago (default 30
 again for the next holder. A retry of your own take does not restart it. An older emulator is handed over as it runs and
 is not in the `booted` list. For a fresh start, give it back without `--keep-booted` and take it again.
 A call that meets an emulator while it ends waits up to 5 seconds for it, then exits 8.
-A simulator is always handed over as it runs. A restart ends what runs, not what is saved: installed apps and their data
-stay on the emulator's disk, as after every shutdown, unless the next holder asks for a saved state (below). dibs never
-wipes a device.
+A simulator is always handed over as it runs. A restart ends what runs and then starts the emulator as `--boot` always
+does (below: with or without a saved state). dibs never wipes a device.
 
 ### Starting an emulator from a saved state
 
@@ -195,7 +194,9 @@ dibs give --run setup
 dibs take Pixel_10 --boot --headless --saved    # apps, data, settings and files are as they were saved
 ```
 
-**`--saved` discards everything on the emulator that came after the save.** Without the flag dibs discards nothing. The flag
+**`--saved` discards everything on the emulator that came after the save.** Without the flag dibs starts an emulator as it
+always did: from its quick-boot state `default_boot` when the AVD has one that loads, which returns it to that state, and
+otherwise from its disk with everything kept. The flag
 works with `take --boot` and `run --boot`, only for Android emulators, never for simulators or cabled devices.
 
 - **One state for each way of starting.** An emulator without a window renders in software, one with a window as its AVD
