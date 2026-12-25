@@ -159,7 +159,8 @@ export function stubDiscovery(o: { simctl: unknown; capabilities: Record<string,
 // ios-booted.txt (udids), emus.json (serial -> avd name), listening.txt (ports), session.txt (launchctl managername),
 // and the switches fail-boot.txt, hang-bootstatus.txt, still-booting.txt, name-of-<serial>.txt, slow-end.txt (ms an emulator stays
 // listed after a kill, silent on its console, as a real one does for about 1500, and longer while its process runs on), slow-exit.txt
-// (ms its process runs on after a SIGTERM or a kill; a real one takes about 2000 after a kill), hold-shutdown.txt (while it exists, a
+// (ms its process runs on after a SIGTERM or a kill; a real one takes about 2000 after a kill), fail-load.txt and silent-load.txt (a saved state that exists does not load, or the emulator
+// starts without saying it loaded one), refuse-save.txt (what the console answers to a save), hold-shutdown.txt (while it exists, a
 // shutdown or a kill does not answer and the device runs on) and hold.txt (xcrun commands, one per line, that do not answer until their
 // line is gone). Every call is appended to calls.log before it is held.
 // The stand-in emulator writes ended-<pid>.txt as its process ends. A signal cannot tell a test that: it also succeeds on an ended process
@@ -207,6 +208,10 @@ else if (args[0] === '-s') {
   if (!(serial in e)) { console.error('adb: device \\'' + serial + '\\' not found'); process.exit(1); }
   if (has('ending-' + serial + '.txt')) process.exit(0); // what a real one answers: nothing
   if (args[2] === 'shell') console.log(has('still-booting.txt') ? '' : '1');
+  else if (args[2] === 'emu' && args[3] === 'avd' && args[4] === 'snapshot' && args[5] === 'save') {
+    if (has('refuse-save.txt')) console.log(read('refuse-save.txt').trim()); // adb exits 0 all the same
+    else { const dir = process.env.ANDROID_AVD_HOME + '/' + name + '.avd/snapshots/' + args[6]; fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(dir + '/snapshot.pb', ''); console.log('OK'); }
+  }
   else if (args[2] === 'emu' && args[3] === 'avd') console.log(name + '\\nOK');
   // An emulator listed only by a test's emus.json has no recorded process: its id reads as 0, which means adb's whole process group.
   else if (args[2] === 'emu' && args[3] === 'kill') { heldShutdown(); const pid = Number(read('pid-' + serial + '.txt')); try { if (pid) process.kill(pid, 'SIGTERM'); } catch {} if (has('slow-end.txt')) fs.writeFileSync(state + '/ending-' + serial + '.txt', String(Date.now() + Number(read('slow-end.txt')))); else { delete e[serial]; saveEmus(e); } console.log('OK: killing emulator, bye bye'); }
@@ -221,6 +226,19 @@ const port = args[args.indexOf('-port') + 1];
 if (has('fail-emulator.txt')) process.exit(1);
 process.on('exit', () => fs.writeFileSync(state + '/ended-' + process.pid + '.txt', ''));
 process.on('SIGTERM', () => setTimeout(() => process.exit(), Number(read('slow-exit.txt', '0')))); // before the listing: a kill can follow it at once
+// The lines emulator 37.3 logs about a saved state (2026-12-25). With -force-snapshot-load a state that does not load is deleted, and it exits 0;
+// without the flag it starts from scratch.
+console.log('INFO         | Android emulator version 37.3.10.0 (build_id 16970787) (CL:N/A)');
+if (args.includes('-snapshot')) {
+  const state_ = args[args.indexOf('-snapshot') + 1];
+  const dir = process.env.ANDROID_AVD_HOME + '/' + avd + '.avd/snapshots/' + state_;
+  const why = !fs.existsSync(dir + '/snapshot.pb') ? "snapshot doesn't exist" : has('fail-load.txt') ? 'different renderer configured' : null;
+  if (why) {
+    console.log("WARNING      | Failed to load snapshot '" + state_ + "'\\nWARNING      | Failed to load snapshot, because '" + why + "'; Emulator will delete existing snapshot and exit.");
+    if (args.includes('-force-snapshot-load')) { fs.rmSync(dir, { recursive: true, force: true }); process.exit(0); }
+  }
+  if (!why && !has('silent-load.txt')) console.log("INFO         | Successfully loaded snapshot '" + state_ + "' using 908 ms");
+}
 fs.writeFileSync(state + '/pid-emulator-' + port + '.txt', String(process.pid)); // before the listing: a test that sees it listed reads its pid
 saveEmus({ ...emus(), ['emulator-' + port]: avd });
 fs.rmSync(state + '/ending-emulator-' + port + '.txt', { force: true });
