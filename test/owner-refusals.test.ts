@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gitRoot, resolveOwner } from '../src/owner.ts';
@@ -40,7 +40,10 @@ test('CLI: an empty --run or --checkout is refused and releases nothing', async 
 // Source: audit findings cli-4 and docs-4: a lease for a missing path was dropped by the next call.
 test('CLI: a --checkout that does not exist takes nothing, and a removed worktree can still be given back', async () => {
   const home = cliHome();
-  const parent = join(scratch('dibs gone '), 'parent');
+  // Reached through a symlink, so the path as typed is not the one the lease is stored under, whatever TMPDIR is.
+  const link = join(scratch('dibs link '), 'link');
+  symlinkSync(scratch('dibs gone '), link);
+  const parent = join(link, 'parent');
   const gone = join(parent, 'wt');
   for (const args of [['take', 'phone'], ['adopt', 'phone'], ['save', 'phone'], ['run', '--take', 'phone', '--', 'true']]) {
     const [cmd, ...rest] = args;
@@ -50,9 +53,7 @@ test('CLI: a --checkout that does not exist takes nothing, and a removed worktre
   }
   assert.deepEqual(await held(home), []);
 
-  // The scratch folder is reached through /var, a symlink on macOS: the path is given back as it was typed.
   mkdirSync(gone, { recursive: true });
-  assert.notEqual(realpathSync(gone), gone);
   expectExit(await cli(home, ['take', 'phone', '--checkout', gone]), 0);
   rmSync(parent, { recursive: true });
   assert.equal(json(await cli(home, ['env', '--checkout', gone])).devices[0].id, 'phone');
