@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { existsSync, readFileSync } from 'node:fs';
 import { loadInventory, type Inventory } from './inventory.ts';
-import { buildCatalog, deviceSelectors, isClassSelector, isGroupSelector, keyOf, namesOf, platformsOf, resolve, taggedAs } from './catalog.ts';
+import { buildCatalog, deviceKeys, deviceSelectors, isClassSelector, isGroupSelector, keyOf, namesOf, platformsOf, resolve, taggedAs } from './catalog.ts';
 import { discoverEach, firstPlatforms, realIo } from './discover.ts';
 import { probeDeadline, type Platform } from './devices.ts';
 import { bootedSims, listeningPorts, runningEmulators } from './devices.ts';
@@ -457,14 +457,15 @@ async function main(argv: string[]): Promise<number> {
   const heldBy = (o: Owner) => (db.prepare('SELECT resource FROM leases WHERE owner_type = ? AND owner_id = ?').all(o.type, o.id) as Lease[])
     .map((l) => l.resource).filter((r) => !r.startsWith('port:'));
   // The devices of what an owner holds, for its variables. A lease that only a failed platform could name is left out, with a
-  // warning. `required`: when nothing the owner holds can be named, the failure is the answer.
-  const withHeld = (o: Owner, required: boolean): Inventory => {
+  // warning. When nothing the owner holds can be named, the failure is the answer.
+  const withHeld = (o: Owner): Inventory => {
     const inv = inventory();
+    if (inv.listed) return withDevices(null); // the file's own devices, with their pins and excludes: nothing is probed
     const held = heldBy(o);
-    if (inv.listed || held.length === 0) return inv;
+    if (held.length === 0) return inv;
     const failures: MachineError[] = [];
     const found = discovered(inv, held, failures);
-    if (required && failures.length && !held.some((h) => resolve(found.devices, h).length)) throw failures[0]!;
+    if (failures.length && !held.some((h) => resolve(found.devices, h).length)) throw failures[0]!;
     return found;
   };
   try {
@@ -517,12 +518,13 @@ async function main(argv: string[]): Promise<number> {
       case 'env': {
         if (values.format !== 'json' && values.format !== 'sh') throw new Error('--format must be json or sh');
         const o = owner(true);
-        const inv = withHeld(o, true);
+        const inv = withHeld(o);
         const e = ownerEnv(db, inv, o);
         warnShared(e, inv);
         if (values.format === 'sh') {
           for (const w of warnings) console.error(w);
-          console.log(envSh(e, process.env));
+          const shown = new Set(inv.devices.filter((d) => e.devices.some((x) => x.id === d.id)).flatMap(deviceKeys));
+          console.log(envSh(e, process.env, heldBy(o).filter((r) => !shown.has(r)).flatMap((r) => namesOf(inv, bootRows(db), r))));
         } else out({ ...e, ...(warnings.length && { warnings }) });
         return 0;
       }

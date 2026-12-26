@@ -230,6 +230,20 @@ test('CLI: a broken simctl does not fail take of an emulator by AVD name, and en
   assert.doesNotMatch(sh.stdout, /not listed/);
 });
 
+// Source: review of the same change; a tool that does not answer says nothing about what the owner holds.
+test('CLI: env --format sh with a broken adb keeps the variables of a held emulator and unsets those of no lease', async () => {
+  const { dibs, script, tools, home } = machine();
+  expectExit(await dibs(['take', SE, 'Pixel_10', '--run', 'a']), 0);
+  // Pinned after the take: the caller has the variable under the pin's name, the lease is under the AVD name.
+  writeFileSync(join(home, 'inventory.yaml'), 'pin: {phone: Pixel_10}\n');
+  script('adb', 'echo "cannot connect to daemon" >&2; exit 1');
+  const earlier = { DIBS_DEVICE_PIXEL_10: 'Pixel_10', DIBS_SERIAL_PIXEL_10: 'emulator-5554', DIBS_DEVICE_PHONE: 'Pixel_10', DIBS_DEVICE_MEDIUM_TABLET: 'Medium_Tablet' };
+  const r = await cli(home, ['env', '--run', 'a', '--format', 'sh'], { env: { ...tools.env, ANDROID_AVD_HOME: join(home, 'avd'), ...earlier } });
+  expectExit(r, 0);
+  assert.match(r.stderr, /android not listed/);
+  assert.deepEqual(r.stdout.split('\n').filter((l) => l.startsWith('unset ')), ['unset DIBS_DEVICE_MEDIUM_TABLET']);
+});
+
 // Source: review of the same change; a missing tool is only a warning, so it must not hide that nothing could be listed.
 test('CLI: devices exits 8 when simctl fails and there are no Android tools, so it could list nothing', async () => {
   const { dibs, script, tools } = machine();
