@@ -31,8 +31,8 @@ All notable changes to this project are documented here. The format follows
   wait (the wait of a take is `--wait`), and `dibs list --run x` listed the leases of everybody. A flag other than `--take` given
   twice with a value is refused too; before, the last value won. `--wait` and `--timeout` take only a plain number such as `30` or
   `0.5`; before, an empty `--wait` was 0. If a script of yours now exits 1, the message names the flag to remove.
-- `dibs take` with nothing to take and `dibs give --force` without a resource exit 1, as other usage errors do. Before, they exited 3,
-  the code for an unknown device.
+- `dibs take` with nothing to take or with one device named twice, and `dibs give --force` without a resource, exit 1, as other usage
+  errors do. Before, they exited 3, the code for an unknown device.
 - The agent skill and the README say that agents in one git worktree are one owner: they get the same device and port, and a
   bare `dibs give` is for the whole worktree. An agent that may share its worktree now passes its own `--run <id>`, and checks
   the list that `give` prints: from another folder or with another id it acts for that other owner, and the list is empty, with

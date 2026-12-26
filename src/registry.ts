@@ -406,7 +406,7 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
     return { raw, ids: [...new Set(ids)], single: !isGroupSelector(raw) };
   });
   const single = groups.filter((g) => g.single).map((g) => g.ids[0]!);
-  if (new Set(single).size !== single.length) throw new MachineError('unknown-resource', 'a resource is listed twice');
+  if (new Set(single).size !== single.length) throw new Error('a resource is listed twice');
 
   const devices = new Map(inv.devices.map((d) => [d.id, d]));
   const candidates = [...new Set(groups.flatMap((g) => g.ids))].map((n) => devices.get(n)!);
