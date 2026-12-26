@@ -1107,23 +1107,24 @@ test('a take --boot whose emulator is given back before adb knows it leaves noth
   assert.deepEqual(await holders(m), []);
 });
 
-// Source: README, a failed boot gives back what it leased. The registry stayed locked at the check after the boots.
+// Source: README, a failed boot gives back what it leased. A write that fails stands for a registry that stayed locked at the check
+// after the boots: a real lock would have to be let go between two waits whose length SQLite does not measure by the clock.
 for (const [call, args] of [
   ['take', ['take', SE, '--boot', '--run', 'a']],
   ['run', ['run', '--take', SE, '--boot', '--run', 'a', '--', 'true']],
 ] as const) {
-  test(`a ${call} --boot that finds the registry locked after the boot shuts the device down, gives it back and exits 11`, async () => {
+  test(`a ${call} --boot whose closing check fails in the registry shuts the device down and gives it back`, async () => {
     const m = machine();
     m.tools.set('hold.txt', 'simctl bootstatus');
     const booting = m.dibs([...args]);
     await until('the boot', () => calls(m, /simctl bootstatus/).length === 1);
     const db = openRegistry(m.home);
-    db.exec('BEGIN IMMEDIATE');
-    m.tools.set('hold.txt');
-    await new Promise((res) => setTimeout(res, 18_000)); // past the 15 s dibs waits for the lock once
-    db.exec('COMMIT');
+    db.exec("CREATE TRIGGER fail_answer BEFORE UPDATE ON open_calls BEGIN SELECT RAISE(ABORT, 'the registry failed'); END");
     db.close();
-    expectExit(await booting, 11);
+    m.tools.set('hold.txt');
+    const r = await booting;
+    expectExit(r, 1);
+    assert.equal(errorJson(r).message, 'the registry failed');
     assert.deepEqual(m.tools.booted(), []);
     assert.deepEqual(await holders(m), []);
   });
