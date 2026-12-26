@@ -317,6 +317,9 @@ a lease uses it until its command ends.
 session (over ssh, from a daemon). A simulator has no window of its own, so `--headless` changes nothing for iOS: dibs
 never opens Simulator.app.
 
+What an emulator prints goes to `emulator-<avd>.log` in the registry folder, a new file at each start. The log of the
+start before it is kept as `emulator-<avd>.log.1`.
+
 An emulator that its last holder left running (with `--keep-booted`, or because the owner died) still has that holder's
 apps open. If dibs booted it less than `limits.boot_timeout_sec` ago (default 300), `take --boot` ends it and boots it
 again for the next holder. A retry of your own take does not restart it. An older emulator is handed over as it runs and
@@ -358,7 +361,8 @@ simulator and 3.8 GB for a Pixel 10 emulator booted headless. A device that has 
 
 `doctor` also reads `simctl`: it flags simulators whose runtime is gone (`unavailable-simulator`) and runtime disk images in
 state Unusable (`stale-runtime-volume`, with their size), except an entry that shares its image with a usable runtime: deleting that frees nothing. It deletes nothing unless you pass `--delete-unavailable`
-(`simctl delete <udid>`) or `--delete-stale-runtimes` (`simctl runtime delete <id>`).
+(`simctl delete <udid>`) or `--delete-stale-runtimes` (`simctl runtime delete <id>`). When one of them cannot be deleted, `doctor`
+still tries the others, and the one that is left stays a finding with the error in its message.
 
 ### Starting an emulator from a saved state
 
@@ -445,7 +449,7 @@ Success prints JSON on stdout:
 - `save` prints `{ "resource", "state", "serial" }`; `state` is `dibs_headless` or `dibs_window`.
 - `env` prints `{ "owner", "devices": [ { "id", "platform", "type", "udid"?, "avd"?, "serial"?, "booted_serial"? } ], "ports": [ { "port", "derived_from" } ] }`; with `--format sh` it prints `export` lines.
 - `reap` prints `{ "shutdown": [ { "resource", "ok", "error"? } ] }`.
-- `doctor` prints `{ "swept": [...], "fixed": [...], "freed_slots"?: [<pool slot, as in list>], "deleted"?: [ { "kind", "id" } ], "findings": [ { "kind", "resource"?, "message", "detail"? } ] }` and exits 10 while there are findings.
+- `doctor` prints `{ "swept": [...], "fixed": [...], "freed_slots"?: [<pool slot, as in list>], "deleted"?: [ { "kind", "id" } ], "findings": [ { "kind", "resource"?, "message", "detail"? } ] }` and exits 10 while there are findings. `deleted` is there when a delete flag had something to delete, and lists only what is gone: it is empty when every delete failed.
 - `prune` prints `{ "leases": [...] }` with the leases of dead owners it dropped.
 - `skill install|remove` prints `{ "dry_run": <true with --dry-run, else false>, "skill": [ { "target", "action", "backup" } ] }`; `action` is `install`, `update`, `remove`, `unchanged` or `absent`, and `backup` is the moved folder or null.
 - `disk` prints `{ "path", "free_gb", "dispatch_min_gb", "run_min_gb", "dispatch_ok", "run_ok" }`.

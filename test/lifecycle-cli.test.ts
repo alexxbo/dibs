@@ -369,6 +369,30 @@ test('doctor --delete-unavailable and --delete-stale-runtimes delete only what t
   expectExit(await both.dibs(['doctor', '--delete-unavailable', '--delete-stale-runtimes']), 0);
 });
 
+// Source: audit of 2026-12-26, "when one delete fails, the report hides what was deleted and the rest is not tried".
+test('doctor goes on after a delete that fails, lists what is gone and reports what is left with the error', async () => {
+  const PAD = '50A1EA9F-EFD4-4E30-93F4-8450964E97D8';
+  const gone = [SE, PRO_MAX, PAD];
+  const m = machine('', {
+    runtimes: ownImage(),
+    simctl: (s) => {
+      for (const d of (Object.values(s.devices) as any[]).flat()) if (gone.includes(d.udid)) d.isAvailable = false;
+    },
+  });
+  m.tools.set('fail-delete.txt', PRO_MAX);
+  const r = await m.dibs(['doctor', '--delete-unavailable', '--delete-stale-runtimes']);
+  expectExit(r, 10);
+  assert.deepEqual(calls(m, /simctl (delete|runtime delete)/).sort(), [...gone.map((u) => `xcrun simctl delete ${u}`), `xcrun simctl runtime delete ${STALE}`].sort());
+  const { deleted, findings } = json(r);
+  assert.deepEqual(deleted.map((d: { kind: string; id: string }) => `${d.kind} ${d.id}`).sort(), [`stale-runtime-volume ${STALE}`, `unavailable-simulator ${SE}`, `unavailable-simulator ${PAD}`].sort());
+  assert.deepEqual(findings.map((f: { kind: string; resource: string }) => `${f.kind} ${f.resource}`), [`unavailable-simulator ${PRO_MAX}`]);
+  assert.match(findings[0].message, /“data” couldn’t be moved/);
+
+  const none = machine('', { simctl: unavailableSE });
+  none.tools.set('fail-delete.txt', SE);
+  assert.deepEqual(json(await none.dibs(['doctor', '--delete-unavailable'])).deleted, []);
+});
+
 test('doctor on a Mac with no Xcode still answers about leases', async () => {
   const m = machine();
   writeFileSync(join(m.tools.bin, 'xcrun'), '#!/bin/sh\necho "xcrun: error: unable to find utility" >&2; exit 72\n');

@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { closeSync, openSync } from 'node:fs';
+import { closeSync, existsSync, openSync, renameSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { MachineError } from './errors.ts';
 import { ENDING_MS, LISTENING_ARGS, parseListening, run, runUntil, type Platform } from './devices.ts';
@@ -23,6 +23,7 @@ export type BootIo = {
   // The same for a tool that can take minutes: `stop` ends it.
   slowTool: (tool: string, cmd: string, args: string[], okStatuses: number[], limitMs: number) => Promise<string>;
   // Starts an emulator that outlives this process; `exited` is true once it has ended, `kill` ends the process dibs started.
+  // Its output goes to a new file at `logPath`: loadedState takes everything in there as said by this start.
   startEmulator: (args: string[], logPath: string) => EmulatorProcess;
   sleep: (ms: number) => Promise<void>; // rejects when `stop` aborts
   stop: AbortSignal; // aborted by a signal to dibs
@@ -41,6 +42,7 @@ export function realBootIo(emulatorBin: string, stop: AbortSignal): BootIo {
     tool: (tool, cmd, args, ok, limitMs) => run(tool, cmd, args, ok, limitMs, Infinity, true),
     slowTool: (tool, cmd, args, ok, limitMs) => runUntil(tool, cmd, args, ok, limitMs, stop),
     startEmulator: (args, logPath) => {
+      if (existsSync(logPath)) renameSync(logPath, `${logPath}.1`);
       const fd = openSync(logPath, 'a');
       let exited = false;
       const child = spawn(emulatorBin, args, { detached: true, stdio: ['ignore', fd, fd] });

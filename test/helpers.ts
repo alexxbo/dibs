@@ -160,7 +160,7 @@ export function stubDiscovery(o: { simctl: unknown; capabilities: Record<string,
 // and the switches fail-boot.txt, hang-bootstatus.txt, still-booting.txt (empty, or the one serial that does not finish booting), name-of-<serial>.txt, slow-end.txt (ms an emulator stays
 // listed after a kill, silent on its console, as a real one does for about 1500, and longer while its process runs on), slow-exit.txt
 // (ms its process runs on after a SIGTERM or a kill; a real one takes about 2000 after a kill), fail-adb.txt (adb exits 1), hold-listing.txt (while it exists, a started emulator runs but neither adb nor its ports show it), fail-load.txt and silent-load.txt (a saved state that exists does not load, or the emulator
-// starts without saying it loaded one), refuse-save.txt (what the console answers to a save), hold-shutdown.txt (while it exists, a
+// starts without saying it loaded one), refuse-save.txt (what the console answers to a save), fail-delete.txt (the udid or runtime id that simctl cannot delete), hold-shutdown.txt (while it exists, a
 // shutdown or a kill does not answer and the device runs on) and hold.txt (xcrun commands, one per line, that do not answer until their
 // line is gone). Every call is appended to calls.log before it is held.
 // The stand-in emulator writes ended-<pid>.txt as its process ends. A signal cannot tell a test that: it also succeeds on an ended process
@@ -194,7 +194,10 @@ else if (cmd === 'simctl help') { /* the real-device suite asks whether there is
 else if (args[1] === 'boot') { if (has('fail-boot.txt')) { console.error('Unable to boot device'); process.exit(1); } saveBooted([...booted(), args[2]]); }
 else if (args[1] === 'bootstatus') { if (has('hang-bootstatus.txt')) setTimeout(() => {}, 60000); else { if (args.includes('-b') && !booted().includes(args[2])) saveBooted([...booted(), args[2]]); process.exit(0); } }
 else if (args[1] === 'shutdown') { heldShutdown(); saveBooted(booted().filter((u) => u !== args[2])); }
-else if (args[1] === 'delete' || (args[1] === 'runtime' && args[2] === 'delete')) { /* only logged */ }
+else if (args[1] === 'delete' || (args[1] === 'runtime' && args[2] === 'delete')) { // only logged
+  // What simctl answers for a simulator whose folder it may not move (Xcode 27, 2026-12-26).
+  if (read('fail-delete.txt') === args.at(-1)) { console.error('An error was encountered processing the command (domain=NSCocoaErrorDomain, code=513):\\n“data” couldn’t be moved because you don’t have permission to access “Deleting-45837D7A-3A23-4A02-8DF1-164A25AE2F41”.'); process.exit(1); }
+}
 else { console.error('stand-in xcrun: unexpected ' + cmd); process.exit(2); }
 `);
   node('adb', `
