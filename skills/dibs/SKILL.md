@@ -10,6 +10,27 @@ what. Take what you need, use only what it returned, give it back.
 
 ## When `dibs` is installed (`command -v dibs`)
 
+### Can another agent share your worktree?
+
+Inside git the owner of a lease is the worktree, not you. All agents in one worktree are one owner: an agent and its
+subagent, or two sessions in one folder. Your `take` then gets the device and port that the other agent holds, with exit
+0. **A bare `dibs give` is for the whole worktree:** it gives back every lease and shuts down what dibs booted, also
+under the other agent.
+
+If another agent may share your worktree, or you are not sure, pass your own `--run <id>` to every `take`, `env` and
+`give` below, and also to `save`, `adopt` and `run`. Do the same outside git: there the owner is the parent shell of
+`dibs`, which a tool that starts a fresh shell for every command loses at once.
+
+```sh
+dibs take ios:iphone --boot port --run agent-login-fix
+dibs env --run agent-login-fix
+dibs give --run agent-login-fix   # when you are done
+```
+
+Write the id literally, chosen once, and name your own part of the work, so that a parent and its subagent do not choose
+the same one. Never build it from the clock or a random number: each command would get a new one and the lease would
+never be given back. A `--run` lease lasts until you give it back.
+
 1. Take. Ask for a class, not a name. The take is all or none and fails at once when busy (exit 2):
 
    ```sh
@@ -26,8 +47,8 @@ what. Take what you need, use only what it returned, give it back.
 
 3. Work on the leased device. Pass its udid to `xcrun simctl`, Xcode and Maestro, and the serial of an emulator dibs
    booted (`$DIBS_SERIAL_<ID>`, `booted_serial` in `dibs env`) to `adb -s`; `adb` rejects the AVD name. `--boot` has already booted it and waited until it is ready; if you hold it shut down, run the same
-   `dibs take ... --boot` again. Never boot it by hand. Outside git, load the variables first, so the command names the
-   device by `$DIBS_DEVICE_<ID>` or `$DIBS_SERIAL_<ID>`: `eval "$(dibs env --run <id> --format sh)"`.
+   `dibs take ... --boot` again. Never boot it by hand. Outside git, or if you took with `--run`, load the variables first,
+   so the command names the device by `$DIBS_DEVICE_<ID>` or `$DIBS_SERIAL_<ID>`: `eval "$(dibs env --run <id> --format sh)"`.
 4. A clean emulator, only when the task needs one: `dibs take android:phone --boot --headless --saved` starts an
    Android emulator from the state that `dibs save <emulator>` wrote, and **discards** every app, file and setting that
    came after that save, on every such call. Exit 2 means another of your own runs or boots uses it. Exit 13 says there is no usable state: take it without `--saved`, or set it up and save it
@@ -37,7 +58,12 @@ what. Take what you need, use only what it returned, give it back.
 
    ```sh
    dibs give                          # shuts down what dibs booted; --keep-booted leaves it running
+   dibs give --run <id>               # instead, if you took with --run
    ```
+
+   Check the list that `give` prints: it names the leases given back. From another folder (a nested repository, a folder
+   outside git) or with another `--run` id than the take, `give` acts for that other owner and yours stay. When that owner
+   holds nothing, the list is empty, still with exit 0. Run `give` the way you ran the take.
 
 Rules:
 
@@ -50,10 +76,6 @@ Rules:
 - Busy (exit 2) means someone holds it. Take another class or device, or retry with `--wait <seconds>`. Do not take
   the device by other means and do not `dibs give --force` a lease that is not yours.
 - Exit 6 means a device runs without a lease and may be in use. Leave it alone.
-- Your owner is the git worktree you are in. Outside a git worktree the owner defaults to the parent shell of `dibs`,
-  which a tool that starts a fresh shell for every command loses at once. Outside git, pass the same `--run <id>` to
-  every `take`, `env` and `give`, with a literal id that is yours alone, chosen once, for example `--run agent-login-fix`. Never build the id from the clock
-  or a random number: each command would get a new one and the lease would never be given back.
 - `dibs devices` lists what exists with class, state and holder. `dibs doctor` shows stale leases.
 
 ## Launch an Expo or React Native app
@@ -63,7 +85,8 @@ Maestro. Name the device and the port in every command. Without them the tools p
 which can be another agent's.
 
 `<IOS>` and `<ANDROID>` are the device ids from `dibs env`, in capitals with `_` for each other character (the names
-`dibs env --format sh` prints). A new shell has no variables: run `eval "$(dibs env --format sh)"` in it first.
+`dibs env --format sh` prints). A new shell has no variables: run `eval "$(dibs env --format sh)"` in it first
+(with your `--run <id>` if you took with one).
 Run the lines you need, from the app's folder. Metro and an `expo run` command stay running: start each in the background.
 
 ```sh

@@ -98,8 +98,9 @@ again after an upgrade to refresh it. No file of any project changes.
 
 The skill tells the agent to run `dibs take --boot`, to use only the udid, serial and ports it gets back from `dibs env`,
 never to boot or create a device by hand, and to run `dibs give` when it is done. The agent passes `--run <id>` when
-it works outside a git worktree, because the default owner there is the shell that called `dibs`, which a tool that
-starts a new shell for every command loses at once.
+another agent may share its git worktree, because agents in one worktree are [one owner](#owners-and-how-long-a-lease-lives),
+and when it works outside a git worktree, because the default owner there is the shell that called `dibs`, which a tool
+that starts a new shell for every command loses at once.
 
 The skill also has the launch commands for an Expo or React Native app, its Metro port and Maestro on the leased device.
 
@@ -197,6 +198,16 @@ same owner. The range is 19000 to 19999 unless you change it. `port+4000` adds t
 | process | outside git, the process that called `dibs`, named by pid and start time | when that process exits; a reused pid does not count |
 | run | `--run <id>` | at `dibs give --run <id>`; `doctor` flags one older than 24 h |
 | human | only with `--human` | at `dibs give`; `doctor` flags one older than 24 h |
+
+Inside git the owner is the worktree, not the agent. All agents that work in one worktree are one owner: an agent and its
+subagent, or two sessions in one folder. The second `take` of a class or a port exits 0 with the device and port that the
+first one got, and a bare `dibs give` from either is for the whole worktree: it gives back every lease and shuts down what
+dibs booted. An agent that may share its worktree passes its own literal `--run <id>` to every `take`, `env` and `give`,
+and also to `save`, `adopt` and `run`.
+
+`dibs give` prints the leases that it gave back. From another folder (a nested repository, a folder outside git) or with
+another `--run` id than the take, it acts for that other owner: your leases stay. If that owner holds nothing, it prints an
+empty list, `{ "leases": [] }`, and exits 0. Check the list.
 
 Every `take`, `list` and `doctor` first drops the leases of dead owners, inside the same write transaction. There is
 no timeout and no queue. `doctor --fix` frees old run leases; it never frees a human lease.

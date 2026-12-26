@@ -8,6 +8,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- The agent skill and the README say that agents in one git worktree are one owner: they get the same device and port, and a
+  bare `dibs give` is for the whole worktree. An agent that may share its worktree now passes its own `--run <id>`, and checks
+  the list that `give` prints: from another folder or with another id it acts for that other owner, and the list is empty, with
+  exit 0, when that owner holds nothing. Run `dibs skill install` again after the upgrade to get the new skill.
+- The message of the Claude Code hook also asks for `--run <id>` in a shared worktree.
 - The README starts with what dibs is, the problem it solves, who it is for, an example and the install steps, before the reference.
   The package and the Homebrew formula describe dibs in the same plain words.
 - In the README, the text on shutdown, idle time and limits is back under *Booting, limits and idle shutdown*, and the simulators and
