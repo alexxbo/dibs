@@ -170,7 +170,7 @@ test('CLI: a simulator that is booting or shutting down is not free for a class 
   expectExit(await m.dibs(['take', PRO_MAX, '--run', 'b']), 6);
 });
 
-// Intent (audit DIBS-130, cli-13): cheap boards that report one serial must not break the calls of every agent.
+// Intent: cheap boards that report one serial must not break the calls of every agent.
 test('CLI: two cabled Android devices with one serial are listed once with a warning, and other takes work', async () => {
   const { dibs, tools } = machine();
   const twice = 'List of devices attached\n0123456789ABCDEF\tdevice\n0123456789ABCDEF\tdevice\n';
@@ -182,7 +182,7 @@ test('CLI: two cabled Android devices with one serial are listed once with a war
   expectExit(await dibs(['take', SE, '--run', 'a']), 0);
 });
 
-// Intent (audit DIBS-130, cli-22): every entry of `dibs devices` has the class, name and state the README gives it.
+// Intent: every entry of `dibs devices` has the class, name and state the README gives it.
 test('CLI: a listed device that discovery does not find has class null, a name and state unknown', async () => {
   const { dibs } = machine(`devices:
   - {id: sim, platform: ios, type: sim, udid: ${SE}}

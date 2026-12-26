@@ -91,9 +91,11 @@ export function parseAvdConfig(name: string, config: string | null): Pick<Device
   return { class: androidClass(sw), name: display || name, ...(api && { runtime: api }) };
 }
 
-// `<avd>.ini` names the AVD's folder, which need not be beside it.
+// `<avd>.ini` names the AVD's folder, which need not be beside it. A moved AVD home leaves that path stale, and the
+// emulator still starts from the folder beside the .ini.
 export function avdDir(avdHome: string, avd: string, readFile: Io['readFile']): string {
-  return /^path=(.+)$/m.exec(readFile(join(avdHome, `${avd}.ini`)) ?? '')?.[1]?.trim() || join(avdHome, `${avd}.avd`);
+  const named = /^path=(.+)$/m.exec(readFile(join(avdHome, `${avd}.ini`)) ?? '')?.[1]?.trim();
+  return named && readFile(join(named, 'config.ini')) !== null ? named : join(avdHome, `${avd}.avd`);
 }
 
 export function androidSdk(env: NodeJS.ProcessEnv = process.env): string {
@@ -188,9 +190,7 @@ function discoverAndroid(io: Io, warnings: string[], o: Opts): Device[] {
   const names = listed.split('\n').map((l) => l.trim()).filter((l) => /^[\w.-]+$/.test(l));
   const avds: Device[] = names.map((name) => {
     const serial = running.get(name);
-    // A path left stale by a moved AVD home falls back to the folder beside the .ini.
-    const config = (dir: string) => io.readFile(join(dir, 'config.ini'));
-    const info = parseAvdConfig(name, config(avdDir(io.avdHome, name, io.readFile)) ?? config(join(io.avdHome, `${name}.avd`)));
+    const info = parseAvdConfig(name, io.readFile(join(avdDir(io.avdHome, name, io.readFile), 'config.ini')));
     return { id: name, platform: 'android', type: 'sim', avd: name, ...info, state: serial ? 'booted' : 'shutdown', ...(serial && { serial }) };
   });
   const cabled: Device[] = [];

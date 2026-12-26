@@ -161,7 +161,7 @@ test('an old-style inventory with its own device list stays the allow-list and k
   assert.deepEqual(resolve(cat, 'ios:iphone').map((d) => d.id), ['sim']);
 });
 
-// Intent (audit DIBS-130, cli-14): a Mac whose name ends in a bracketed number, as macOS renames one, is not a cabled phone.
+// Intent: a Mac whose name ends in a bracketed number, as macOS renames one, is not a cabled phone.
 test('iOS: a Mac renamed with a number is not listed, and a phone with one in its name is', () => {
   const text = [
     '== Devices ==',
@@ -171,7 +171,7 @@ test('iOS: a Mac renamed with a number is not listed, and a phone with one in it
   assert.deepEqual(parseXctrace(text).map((d) => [d.name, d.runtime]), [['Spare iPhone (2)', '26.5']]);
 });
 
-// Intent (audit DIBS-130, cli-15): an AVD takes its class from the folder its .ini names, else from the one beside it.
+// Intent: an AVD takes its class from the folder its .ini names, else from the one beside it.
 test('Android: a moved AVD is classed from the folder its .ini names, a stale path falls back to the default folder', () => {
   const config = fixture('avd/Pixel_10.config.ini');
   const files: Record<string, string> = {
@@ -184,7 +184,7 @@ test('Android: a moved AVD is classed from the folder its .ini names, a stale pa
   assert.deepEqual(r.devices.map((d) => [d.id, d.class]), [['Moved', 'android:phone'], ['Stale', 'android:phone']]);
 });
 
-// Intent (audit DIBS-130, docs-14): the commented `devices:` block of the example does not list what the file excludes.
+// Intent: the commented `devices:` block of the example does not list what the file excludes.
 test('the devices block of inventory.example.yaml, uncommented, offers every entry it lists', () => {
   const example = readFileSync(fileURLToPath(new URL('../inventory.example.yaml', import.meta.url)), 'utf8');
   const listed = validateInventory(parse(example.replace(/^# (?=devices:| {2}- )/gm, '')));
