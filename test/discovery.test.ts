@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { parse } from 'yaml';
 import { buildCatalog, resolve } from '../src/catalog.ts';
 import { discover, parseAvdConfig, parseSimctl, parseXctrace, smallestWidthDp, type Io, type SimctlCatalog } from '../src/discover.ts';
 import { MachineError } from '../src/errors.ts';
@@ -158,4 +159,35 @@ test('an old-style inventory with its own device list stays the allow-list and k
   assert.deepEqual(cat.map((d) => d.id), ['sim', 'phone']);
   assert.deepEqual([byId(cat, 'sim').class, byId(cat, 'sim').state], ['ios:iphone', 'shutdown']);
   assert.deepEqual(resolve(cat, 'ios:iphone').map((d) => d.id), ['sim']);
+});
+
+// Intent: a Mac whose name ends in a bracketed number, as macOS renames one, is not a cabled phone.
+test('iOS: a Mac renamed with a number is not listed, and a phone with one in its name is', () => {
+  const text = [
+    '== Devices ==',
+    'Studio Mac (2) (11111111-2222-3333-4444-555555555555)',
+    'Spare iPhone (2) (26.5) (00008110-0000000000000001)',
+  ].join('\n');
+  assert.deepEqual(parseXctrace(text).map((d) => [d.name, d.runtime]), [['Spare iPhone (2)', '26.5']]);
+});
+
+// Intent: an AVD takes its class from the folder its .ini names, else from the one beside it.
+test('Android: a moved AVD is classed from the folder its .ini names, a stale path falls back to the default folder', () => {
+  const config = fixture('avd/Pixel_10.config.ini');
+  const files: Record<string, string> = {
+    '/avd/Moved.ini': 'avd.ini.encoding=UTF-8\npath=/elsewhere/old-name.avd\n',
+    '/elsewhere/old-name.avd/config.ini': config,
+    '/avd/Stale.ini': 'path=/gone/Stale.avd\n',
+    '/avd/Stale.avd/config.ini': config,
+  };
+  const r = discover(new Set(['android']), io({ emulatorOut: 'Moved\nStale\n', readFile: (p) => files[p] ?? null }), false);
+  assert.deepEqual(r.devices.map((d) => [d.id, d.class]), [['Moved', 'android:phone'], ['Stale', 'android:phone']]);
+});
+
+// Intent: the commented `devices:` block of the example does not list what the file excludes.
+test('the devices block of inventory.example.yaml, uncommented, offers every entry it lists', () => {
+  const example = readFileSync(fileURLToPath(new URL('../inventory.example.yaml', import.meta.url)), 'utf8');
+  const listed = validateInventory(parse(example.replace(/^# (?=devices:| {2}- )/gm, '')));
+  assert.equal(listed.listed, true);
+  assert.deepEqual(buildCatalog(listed, []).map((d) => d.id), listed.devices.map((d) => d.id));
 });

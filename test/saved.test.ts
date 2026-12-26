@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { hasState } from '../src/saved.ts';
 import { cli, cliPath, errorJson, expectExit, json, scratch, stubLifecycle, until } from './helpers.ts';
 
 const fixture = (name: string) => readFileSync(fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url)), 'utf8');
@@ -245,4 +246,15 @@ test('--saved is for emulators and needs --boot', async () => {
   expectExit(noBoot, 1);
   assert.match(errorJson(noBoot).message, /--saved needs --boot/);
   assert.deepEqual([await m.leases(), m.starts()], [[], []]);
+});
+
+// Intent: a moved AVD home leaves a stale path in <avd>.ini, and the state saved beside the .ini is still found.
+test('a stale path in <avd>.ini does not hide the state saved in the folder beside it', () => {
+  const home = scratch();
+  const dir = join(home, 'Pixel_10.avd');
+  mkdirSync(join(dir, 'snapshots', 'dibs_headless'), { recursive: true });
+  writeFileSync(join(dir, 'config.ini'), fixture('avd/Pixel_10.config.ini'));
+  writeFileSync(join(dir, 'snapshots', 'dibs_headless', 'snapshot.pb'), '');
+  writeFileSync(join(home, 'Pixel_10.ini'), `path=${join(home, 'gone', 'Pixel_10.avd')}\n`);
+  assert.equal(hasState(home, 'Pixel_10', 'headless'), true);
 });

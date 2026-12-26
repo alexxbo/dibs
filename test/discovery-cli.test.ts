@@ -169,3 +169,28 @@ test('CLI: a simulator that is booting or shutting down is not free for a class 
   expectExit(await m.dibs(['take', 'ios:iphone', '--run', 'b']), 2);
   expectExit(await m.dibs(['take', PRO_MAX, '--run', 'b']), 6);
 });
+
+// Intent: cheap boards that report one serial must not break the calls of every agent.
+test('CLI: two cabled Android devices with one serial are listed once with a warning, and other takes work', async () => {
+  const { dibs, tools } = machine();
+  const twice = 'List of devices attached\n0123456789ABCDEF\tdevice\n0123456789ABCDEF\tdevice\n';
+  writeFileSync(join(tools.bin, 'data', 'adb.txt'), twice);
+  const r = await dibs(['devices']);
+  expectExit(r, 0);
+  assert.equal(json(r).devices.filter((d: { id: string }) => d.id === '0123456789ABCDEF').length, 1);
+  assert.match(json(r).warnings.join(), /0123456789ABCDEF/);
+  expectExit(await dibs(['take', SE, '--run', 'a']), 0);
+});
+
+// Intent: every entry of `dibs devices` has the class, name and state the README gives it.
+test('CLI: a listed device that discovery does not find has class null, a name and state unknown', async () => {
+  const { dibs } = machine(`devices:
+  - {id: sim, platform: ios, type: sim, udid: ${SE}}
+  - {id: tablet, platform: ios, type: physical, udid: 00008030-0000000000000FFF}
+`);
+  const r = await dibs(['devices']);
+  expectExit(r, 0);
+  const [sim, tablet] = json(r).devices as Record<string, unknown>[];
+  assert.deepEqual([sim!.class, sim!.state], ['ios:iphone', 'shutdown']);
+  assert.deepEqual([tablet!.class, tablet!.name, tablet!.state], [null, 'tablet', 'unknown']);
+});

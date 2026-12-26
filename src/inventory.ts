@@ -12,7 +12,7 @@ export type Device = {
   name?: string;
   class?: string | null; // ios:iphone, ios:ipad, android:phone, android:tablet; null when the device fits none
   runtime?: string; // ios version "27.3", android API level "36"
-  state?: 'booted' | 'shutdown' | 'transitional';
+  state?: 'booted' | 'shutdown' | 'transitional' | 'unknown'; // unknown: listed, and discovery did not find it
   tags?: string[];
 };
 

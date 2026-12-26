@@ -66,7 +66,10 @@ npm install -g https://github.com/alexxbo/dibs/releases/download/v<version>/dibs
 - macOS.
 - Node.js 24 or later. Homebrew installs it together with dibs. The registry uses the built-in `node:sqlite`, so there is no native dependency.
 - For iOS Simulators: Xcode.
-- For Android emulators: the Android platform tools and the Android Emulator package.
+- For Android emulators: the Android platform tools and the Android Emulator package. `adb` must be on your `PATH`.
+  dibs finds `emulator` in the SDK folder (`ANDROID_HOME`, `ANDROID_SDK_ROOT`, else `~/Library/Android/sdk`), but runs
+  `adb` by name. For the default SDK folder, add `export PATH="$HOME/Library/Android/sdk/platform-tools:$PATH"` to your
+  shell profile.
 
 You need the tools only for the platform that you use.
 
@@ -400,7 +403,7 @@ Success prints JSON on stdout:
 
 - `take` and `give` print `{ "leases": [...] }` with the leases taken or given. `take --boot` adds `"booted": [ { "resource", "platform", "serial" } ]` for the devices it booted (`serial` is null for iOS); `give` adds `"shutdown": [ { "resource", "ok", "error"? } ]` when it shut down a device. A shutdown that failed exits 8 and is retried by the next `reap`. A port lease has `resource` `port:<number>`.
 - `list` prints `{ "leases": [...], "pools": [ { "pool", "pid", "owner_type", "owner_id", "command", "started_at" } ] }`.
-- `devices` prints `{ "devices": [ { "id", "platform", "type", "class", "name", "runtime"?, "state", "udid"?, "avd"?, "serial"?, "tags"?, "lease": <lease or null> } ], "warnings": [...] }`. `class` is null when the device fits no class; `state` is `booted`, `shutdown` or `transitional`; a platform whose tool is not installed is left out with a warning.
+- `devices` prints `{ "devices": [ { "id", "platform", "type", "class", "name", "runtime"?, "state", "udid"?, "avd"?, "serial"?, "tags"?, "lease": <lease or null> } ], "warnings": [...] }`. `class` is null when the device fits no class; `state` is `booted`, `shutdown` or `transitional`, and `unknown` for a device of a `devices:` list that discovery does not find, whose `class` is `null` and `name` is its `id`; a platform whose tool is not installed is left out with a warning.
 - `adopt` prints `{ "leases": [<lease>] }`.
 - `save` prints `{ "resource", "state", "serial" }`; `state` is `dibs_headless` or `dibs_window`.
 - `env` prints `{ "owner", "devices": [ { "id", "platform", "type", "udid"?, "avd"?, "serial"?, "booted_serial"? } ], "ports": [ { "port", "derived_from" } ] }`; with `--format sh` it prints `export` lines.
