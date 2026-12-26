@@ -121,6 +121,8 @@ export async function killGroup(pgid: number, graceMs: number): Promise<void> {
 export type RunHooks = {
   // Runs once the pool slot is held, before the command; the variables it returns are added to the command's environment.
   setup?: () => Promise<Record<string, string>>;
+  // Gets the process id of the command, which leads its own process group, as soon as it has started.
+  spawned?: (pid: number) => void;
   // Runs after the command and its process group are gone, whatever the command did.
   teardown?: () => Promise<void>;
 };
@@ -184,13 +186,16 @@ export async function runInPool(
         // With leases of its own the run says what is held, so nothing inherited may stand beside it.
         env: { ...(hooks.setup ? withoutHoldings(process.env) : process.env), ...extra, [DEPTH_ENV]: String(depth + 1), ...(pool !== null && { [HELD_ENV]: nested ? held.join(',') : [...held, pool].join(',') }) },
       });
-      if (!nested && child.pid) {
+      if (child.pid) {
         try {
-          tx(db, () => {
-            db.prepare('DELETE FROM slot_starts WHERE pool = ? AND pid = ?').run(pool, holder);
-            db.prepare('UPDATE pool_slots SET pid = ? WHERE pool = ? AND pid = ?').run(child.pid!, pool, holder);
-          });
-          holder = child.pid;
+          if (!nested) {
+            tx(db, () => {
+              db.prepare('DELETE FROM slot_starts WHERE pool = ? AND pid = ?').run(pool, holder);
+              db.prepare('UPDATE pool_slots SET pid = ? WHERE pool = ? AND pid = ?').run(child.pid!, pool, holder);
+            });
+            holder = child.pid;
+          }
+          hooks.spawned?.(child.pid);
         } catch (e) {
           failed = e; // rejecting here would give the leases back while the command still uses them
           forward('SIGTERM');

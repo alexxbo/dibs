@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { doctor } from '../src/doctor.ts';
 import { pathExists } from '../src/owner.ts';
 import { take } from '../src/registry.ts';
-import { cli, cliHome, expectExit, INVENTORY_YAML, inv, json, scratch, setup, stubDiscovery, stubTools, until } from './helpers.ts';
+import { cli, cliHome, cliPath, expectExit, INVENTORY_YAML, inv, json, scratch, setup, stubDiscovery, stubTools, until } from './helpers.ts';
 
 const fixture = (name: string) => readFileSync(fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url)), 'utf8');
 const SE = '7DFC7024-088F-46B6-80D2-15216D206FA6';
@@ -67,6 +67,36 @@ test('doctor shows the lease of a dibs run that was killed, and --fix does not d
   } finally {
     process.kill(-Number(readFileSync(pidFile, 'utf8')), 'SIGKILL'); // the command outlived its dibs, in a group of its own
   }
+});
+
+test('outside git, a killed run whose script has ended keeps its lease while its command runs', async () => {
+  const home = cliHome();
+  const { env } = stubTools({});
+  const dir = scratch();
+  const read = (name: string) => readFileSync(join(dir, name), 'utf8');
+  const written = (name: string) => existsSync(join(dir, name)) && read(name).endsWith('\n');
+  // The script starts dibs run in the background and ends, as soon as the command is up.
+  const script = `"$@" >/dev/null 2>&1 & echo $! > "${dir}/dibs"; while [ ! -s "${dir}/command" ]; do sleep 0.05; done`;
+  const dibs = [process.execPath, '--disable-warning=ExperimentalWarning', cliPath, 'run', '--take', 'phone', '--', 'sh', '-c', `echo $$ > "${dir}/command"; exec sleep 60`];
+  execFileSync('/bin/sh', ['-c', script, 'sh', ...dibs], { cwd: dir, env: { ...process.env, ...env, DIBS_HOME: home, MACHINE_HOME: home } });
+  await until('the command started', () => written('command'));
+  const group = -Number(read('command'));
+  try {
+    process.kill(Number(read('dibs')), 'SIGKILL');
+    assert.deepEqual(await resources(home, env), ['phone']);
+    const r = await cli(home, ['doctor'], { env });
+    assert.deepEqual(json(r).findings.map((f: { kind: string }) => f.kind), ['dead-run-lease']);
+  } finally {
+    process.kill(group, 'SIGKILL');
+  }
+  await until('the command ended', () => {
+    try {
+      return !process.kill(group, 0);
+    } catch {
+      return true;
+    }
+  });
+  assert.deepEqual(await resources(home, env), []);
 });
 
 test('doctor shows a checkout lease older than 24 h, and --fix does not drop it', () => {

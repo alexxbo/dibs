@@ -10,12 +10,12 @@ import { probeDeadline, type Platform } from './devices.ts';
 import { bootedSims, listeningPorts, runningEmulators } from './devices.ts';
 import { EXIT, MachineError } from './errors.ts';
 import { Interrupted, catchSignals, pause, signalsSeen } from './interrupt.ts';
-import { RUNS_ENV, adopt, answerCall, devices, endCall, endRun, give, holds, leasedSince, list, openCall, openRegistry, prune, realDeps, startRun, take, takeWaiting, tx, type BootPlan, type Lease } from './registry.ts';
+import { RUNS_ENV, adopt, answerCall, devices, endCall, endRun, give, holds, leasedSince, list, noteCommand, openCall, openRegistry, prune, realDeps, startRun, take, takeWaiting, tx, type BootPlan, type Lease } from './registry.ts';
 import { bootDevice, endEmulator, endableBySerial, realBootIo, type BootIo, type BootTarget, type EmulatorProcess } from './boot.ts';
 import { RESTART_DUE, START_DUE, afterGive, bootRows, claimBoot, claimForShutdown, emulatorLog, endLeftRunning, reap, rowOf, shutdownRows, thisProcess, type BootRow } from './lifecycle.ts';
 import { simulatorHygiene } from './hygiene.ts';
 import { run as runTool } from './devices.ts';
-import { resolveOwner } from './owner.ts';
+import { processOwnerId, processStart, resolveOwner } from './owner.ts';
 import { doctor } from './doctor.ts';
 import { envSh, envVars, missesDevices, ownerEnv, sharedNames, type OwnerEnv } from './env.ts';
 import { disk, runInPool, slots } from './pools.ts';
@@ -469,6 +469,15 @@ async function main(argv: string[]): Promise<number> {
             });
             warnShared(held);
             return { ...Object.fromEntries(envVars(held)), [RUNS_ENV]: [...(deps.runs ?? []), call].join(',') };
+          },
+          spawned: (pid: number) => {
+            let start: string | null = null;
+            try {
+              start = processStart(pid);
+            } catch {
+              // a sandbox that blocks ps: the group is then known by its id alone
+            }
+            noteCommand(db, leases, call, processOwnerId(pid, start ?? ''));
           },
           // Only a device dibs booted is shut down.
           teardown: async () => {

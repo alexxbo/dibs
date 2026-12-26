@@ -221,7 +221,7 @@ same owner. The range is 19000 to 19999 unless you change it. `port+4000` adds t
 | Owner | How it is chosen | The lease ends |
 | ----- | ---------------- | -------------- |
 | checkout | inside git, the real path of the worktree root (or `--checkout <path>`) | when the path is gone; `doctor` flags one older than 24 h |
-| process | outside git, the process that called `dibs`, named by pid and start time | when that process exits; a reused pid does not count |
+| process | outside git, the process that called `dibs`, named by pid and start time | when that process exits, but not while the command of a `dibs run` under the lease still runs; a reused pid does not count |
 | run | `--run <id>` | at `dibs give --run <id>`; `doctor` flags one older than 24 h |
 | human | only with `--human` | at `dibs give`; `doctor` flags one older than 24 h |
 
