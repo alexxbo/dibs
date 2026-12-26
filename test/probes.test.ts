@@ -64,9 +64,9 @@ test('a failing or garbled simctl, and an adb emulator without a name, are probe
 });
 
 test('probes read only the platforms asked: iOS works on a Mac without adb', () => {
-  const { bin } = stubTools({ iosBooted: ['UDID-1'], adb: false });
+  const { bin } = stubTools({ iosBooted: ['B7E4D21A-3C58-4F09-9D6E-1A2F8C40B7D3'], adb: false });
   const only = `${bin}:/usr/bin:/bin`;
-  assert.deepEqual([...withPath(only, () => bootedSims(new Set(['ios'])))], ['UDID-1']);
+  assert.deepEqual([...withPath(only, () => bootedSims(new Set(['ios'])))], ['B7E4D21A-3C58-4F09-9D6E-1A2F8C40B7D3']);
 });
 
 test('adb lists the AVD names of running emulators and skips physical phones', () => {

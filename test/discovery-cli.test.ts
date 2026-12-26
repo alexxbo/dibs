@@ -131,7 +131,7 @@ test('CLI: probes run only for what the call needs', async () => {
   expectExit(await classTake.dibs(['take', 'ios:iphone', '--run', 'a']), 0);
   assert.doesNotMatch(calls(classTake.tools.log), /xctrace|adb|emulator/); // a class never matches a cabled device
 
-  const listed = machine(`devices:\n  - {id: phone, platform: ios, type: physical, udid: PHONE-UDID}\n`);
+  const listed = machine(`devices:\n  - {id: phone, platform: ios, type: physical, udid: 00008030-001A2B3C4D5E802E}\n`);
   expectExit(await listed.dibs(['take', 'phone', '--run', 'a']), 0);
   expectExit(await listed.dibs(['env', '--run', 'a']), 0);
   assert.equal(calls(listed.tools.log), ''); // a listed inventory already holds every field these read

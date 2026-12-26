@@ -417,7 +417,11 @@ works with `take --boot` and `run --boot`, only for Android emulators, never for
 `$MACHINE_HOME`, else `~/.machine`) only to override the defaults (exclude a
 simulator you use yourself, pin an id, tag devices, change the port range, pools or disk thresholds). See
 [`inventory.example.yaml`](inventory.example.yaml). A file that lists `devices:` is the old hand-kept inventory and
-still works: only the devices it lists can be leased.
+still works: only the devices it lists can be leased, under their listed ids. A `pin` of a listed device is a second
+name for it.
+
+dibs refuses the whole file, with exit 1, when a key is unknown, when one name could mean two devices, when a device is
+listed or pinned twice, or when a udid, AVD name or number is not one that dibs can use. The message says what to fix.
 
 ### Exit codes
 

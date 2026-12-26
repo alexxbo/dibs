@@ -13,10 +13,10 @@ export const inv = validateInventory({
   ports: { from: 19000, to: 19002 },
   disk: { dispatch_min_gb: 40, run_min_gb: 15 },
   devices: [
-    { id: 'iphone-16', platform: 'ios', type: 'sim', udid: 'UDID-1' },
+    { id: 'iphone-16', platform: 'ios', type: 'sim', udid: 'B7E4D21A-3C58-4F09-9D6E-1A2F8C40B7D3' },
     { id: 'pixel-emu', platform: 'android', type: 'sim', avd: 'pixel_avd' },
     { id: 'pixel-emu-2', platform: 'android', type: 'sim', avd: 'pixel_avd_2' },
-    { id: 'iphone-real', platform: 'ios', type: 'physical', udid: 'UDID-REAL' },
+    { id: 'iphone-real', platform: 'ios', type: 'physical', udid: '00008101-000A1B2C3D4E001E' },
   ],
 });
 
@@ -45,8 +45,8 @@ export const code = (fn: () => unknown) => {
 export const INVENTORY_YAML = `ports: {from: 19000, to: 19999}
 disk: {dispatch_min_gb: 40, run_min_gb: 15}
 devices:
-  - {id: phone, platform: ios, type: physical, udid: PHONE-UDID}
-  - {id: sim, platform: ios, type: sim, udid: SIM-UDID}
+  - {id: phone, platform: ios, type: physical, udid: 00008030-001A2B3C4D5E802E}
+  - {id: sim, platform: ios, type: sim, udid: 5C1F0A7E-9B2D-4E61-8A34-2D7B90C1E4F5}
   - {id: emu, platform: android, type: sim, avd: avd_one}
 `;
 

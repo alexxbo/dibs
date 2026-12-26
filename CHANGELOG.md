@@ -62,6 +62,18 @@ All notable changes to this project are documented here. The format follows
   on the other platform.
 - Two held ids that differ only in case or punctuation get no `DIBS_DEVICE_` variable, and dibs says so on stderr. Before,
   they shared one, so a script could use the wrong device.
+- With a `devices:` list, `exclude`, `pin` and `tag` now apply to every call, not only to a class or tag selector. A pin of a
+  listed device is a second name of it and its lease keeps the listed id, so it can no longer be leased twice, `exclude` also
+  stops a take by id, and `env` lists the device. A lease that an earlier version stored under the pin is still found. A class
+  take of such a device now answers with the listed id. With or without a list, `exclude` and `tag` also take a pinned id.
+- `run --pool constructor` and `take tag:toString` no longer pass for a pool or a tag that `inventory.yaml` does not name.
+- `inventory.yaml`: **a file that loaded before may now be refused**, with exit 1 and a message that names the fault. Until you fix
+  it, the commands that read the file fail. dibs now refuses: an unknown key (the message names the nearest known one, so a
+  misspelt `exclude` no longer excludes nothing); a top-level list; a udid, AVD name or serial that two `devices:` entries share;
+  two pins of one device; one name on two devices; a udid that is not hex digits and dashes; an AVD name outside letters, digits,
+  `_ . -`; the `simctl` words `all` and `booted` as a udid or AVD name (`udid: all` shut every simulator down); and numbers out of
+  range (disk thresholds below 0, `max_booted` over 100, `memory_budget_gb` over 10000, `cost_gb` over 1000, `idle_minutes` over
+  525600, `boot_timeout_sec` over 86400).
 - For contributors: `npm run test:real` no longer boots and shuts down a simulator or emulator that somebody else holds. It now
   uses your own dibs registry, so it leases each device before it boots it, keeps the limits of your `inventory.yaml`, and skips a
   device that dibs refuses.

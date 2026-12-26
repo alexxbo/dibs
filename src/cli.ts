@@ -170,7 +170,7 @@ async function main(argv: string[]): Promise<number> {
     const inv = inventory();
     const named = selectors && deviceSelectors(selectors);
     if (named && named.length === 0) return inv;
-    if (inv.listed && !(named ?? []).some((s) => s.split('|').some(isGroupSelector))) return inv;
+    if (inv.listed && !(named ?? []).some((s) => s.split('|').some(isGroupSelector))) return { ...inv, devices: buildCatalog(inv, []) };
     const classOnly = !!named && named.every(isClassSelector);
     const platforms: Set<Platform> = named ? platformsOf(named) : new Set(['ios', 'android']);
     const found = discover(platforms, realIo(probeDeadline()), !classOnly, !classOnly);

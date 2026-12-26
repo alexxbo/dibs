@@ -45,7 +45,7 @@ test('only inventory resources can be taken', () => {
 });
 
 test('a booted simulator without a lease is not taken; a physical device is not checked', () => {
-  const { db, deps } = setup({ booted: () => new Set(['UDID-1', 'pixel_avd', 'UDID-REAL']) });
+  const { db, deps } = setup({ booted: () => new Set(['B7E4D21A-3C58-4F09-9D6E-1A2F8C40B7D3', 'pixel_avd', '00008101-000A1B2C3D4E001E']) });
   assert.equal(code(() => take(db, inv, run1, ['iphone-16'], null, deps)), 'booted-without-lease');
   assert.equal(code(() => take(db, inv, run1, ['pixel-emu'], null, deps)), 'booted-without-lease');
   assert.equal(code(() => take(db, inv, run1, ['iphone-real'], null, deps)), 'ok');
@@ -55,7 +55,7 @@ test('own booted simulator can be re-taken', () => {
   let booted = new Set<string>();
   const { db, deps } = setup({ booted: () => booted });
   take(db, inv, run1, ['iphone-16'], null, deps);
-  booted = new Set(['UDID-1']);
+  booted = new Set(['B7E4D21A-3C58-4F09-9D6E-1A2F8C40B7D3']);
   assert.equal(code(() => take(db, inv, run1, ['iphone-16'], null, deps)), 'ok');
 });
 
@@ -140,7 +140,7 @@ function shells() {
     take(db, inv, run1, wanted, null, { ...deps, runs: inside }, { limits: { ...inv.limits, memory_budget_gb: 18 }, boot, call, targets: [], rows: [], created: [] });
   return {
     db, deps, sim,
-    on: () => (booted = new Set(['UDID-1'])),
+    on: () => (booted = new Set(['B7E4D21A-3C58-4F09-9D6E-1A2F8C40B7D3'])),
     held: () => list(db, alive).map((l) => l.resource),
     noted,
     take: (inside: string[] = []) => take(db, inv, run1, [sim], null, { ...deps, runs: inside }),

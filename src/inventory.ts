@@ -14,6 +14,7 @@ export type Device = {
   runtime?: string; // ios version "27.3", android API level "36"
   state?: 'booted' | 'shutdown' | 'transitional' | 'unknown'; // unknown: listed, and discovery did not find it
   tags?: string[];
+  alias?: string; // the pin of a listed device: a second name, since its id stays the lease name
 };
 
 // The file holds overrides only; every key is optional. A non-empty `devices` list is the old hand-kept inventory:
@@ -42,8 +43,32 @@ export type Limits = {
 // simulator on iOS 27.3, 3.8 GB for the Pixel_10 emulator booted headless), rounded to the nearest GB.
 export const DEFAULT_LIMITS: Limits = { max_booted: 4, memory_budget_gb: null, cost_gb: { ios: 3, android: 4 }, idle_minutes: 30, boot_timeout_sec: 300 };
 
+// simctl reads these as every device or every booted one.
+const SIMCTL_WORDS = /^(all|booted)$/i;
+
 export const DEFAULT_PORTS = { from: 19000, to: 19999 };
 export const DEFAULT_DISK = { dispatch_min_gb: 40, run_min_gb: 15 };
+
+// Every key the file may hold. Device entries also keep what `dibs devices` prints about a device.
+const KEYS = {
+  top: ['devices', 'exclude', 'pin', 'tag', 'ports', 'pools', 'disk', 'limits'],
+  device: ['id', 'platform', 'type', 'udid', 'avd', 'serial', 'name', 'class', 'runtime', 'state', 'tags'],
+  ports: ['from', 'to'],
+  disk: ['dispatch_min_gb', 'run_min_gb'],
+  limits: ['max_booted', 'memory_budget_gb', 'cost_gb', 'idle_minutes', 'boot_timeout_sec'],
+  cost_gb: ['ios', 'android'],
+};
+
+// Levenshtein distance, to name the key a misspelt one was meant to be.
+function distance(a: string, b: string): number {
+  let row = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const next = [i];
+    for (let j = 1; j <= b.length; j++) next[j] = Math.min(row[j]! + 1, next[j - 1]! + 1, row[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1));
+    row = next;
+  }
+  return row[b.length]!;
+}
 
 // A missing file means the defaults; a broken file is an error, never an empty inventory.
 export function loadInventory(path: string): Inventory {
@@ -61,10 +86,19 @@ export function validateInventory(raw: unknown, where = 'inventory'): Inventory 
   const fail = (msg: string): never => {
     throw new Error(`${where}: ${msg}`);
   };
-  if (!raw || typeof raw !== 'object') fail('not a mapping');
-  const r = raw as Record<string, unknown>;
+  // Without `known` the keys are names the user chose.
+  const map = (v: unknown, name: string, known?: string[]): Record<string, unknown> => {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) fail(`${name} must be a mapping`);
+    for (const k of known ? Object.keys(v as object) : []) {
+      if (known!.includes(k)) continue;
+      const nearest = known!.reduce((a, b) => (distance(k, b) < distance(k, a) ? b : a));
+      fail(`${name}: unknown key "${k}", did you mean "${nearest}"?`);
+    }
+    return v as Record<string, unknown>;
+  };
+  const r = map(raw, 'inventory', KEYS.top);
 
-  const ports = (r.ports ?? DEFAULT_PORTS) as Record<string, unknown>;
+  const ports = map(r.ports ?? DEFAULT_PORTS, 'ports', KEYS.ports);
   if (!Number.isInteger(ports.from) || !Number.isInteger(ports.to)) fail('ports.from and ports.to must be integers');
   const from = ports.from as number;
   const to = ports.to as number;
@@ -73,7 +107,9 @@ export function validateInventory(raw: unknown, where = 'inventory'): Inventory 
   const devices = (r.devices ?? []) as unknown[];
   if (!Array.isArray(devices)) fail('devices must be a list');
   const seen = new Set<string>();
-  for (const d of devices as Record<string, unknown>[]) {
+  const hardware = new Map<string, string>(); // udid, avd or serial -> the id that lists it
+  for (const [i, entry] of devices.entries()) {
+    const d = map(entry, `devices[${i}]`, KEYS.device);
     if (typeof d?.id !== 'string' || !d.id) fail('every device needs an id');
     const id = d.id as string;
     if (id === 'port' || id.startsWith('port:')) fail(`device id "${id}" is reserved`);
@@ -83,51 +119,63 @@ export function validateInventory(raw: unknown, where = 'inventory'): Inventory 
     if (d.type !== 'sim' && d.type !== 'physical') fail(`device ${id}: type must be sim or physical`);
     if (d.platform === 'ios' && typeof d.udid !== 'string') fail(`device ${id}: ios needs udid`);
     if (d.platform === 'android' && d.type === 'sim' && typeof d.avd !== 'string') fail(`device ${id}: android emulator needs avd`);
+    // These reach simctl and adb as arguments and name the emulator log file.
+    for (const [key, form] of [['udid', /^[0-9a-f][0-9a-f-]*$/i], ['avd', /^[\w.-]+$/]] as const) {
+      const v = d[key];
+      if (v !== undefined && (typeof v !== 'string' || !form.test(v) || SIMCTL_WORDS.test(v))) {
+        fail(`device ${id}: ${key} "${v}" is not ${key === 'udid' ? 'a udid (hex digits and dashes)' : 'an AVD name (letters, digits, _ . -)'}`);
+      }
+    }
+    for (const key of ['udid', 'avd', 'serial'] as const) {
+      if (d[key] === undefined) continue;
+      const name = key === 'udid' ? String(d[key]).toUpperCase() : String(d[key]); // a udid is the same in either case
+      const other = hardware.get(name);
+      if (other !== undefined && other !== id) fail(`devices ${other} and ${id} share the ${key} "${d[key]}"`);
+      hardware.set(name, id);
+    }
   }
-  const pools = (r.pools ?? {}) as Record<string, unknown>;
-  if (typeof pools !== 'object' || Array.isArray(pools)) fail('pools must be a mapping name: size');
+  const pools = map(r.pools ?? {}, 'pools');
   for (const [name, n] of Object.entries(pools)) {
     if (!Number.isInteger(n) || (n as number) < 1) fail(`pool ${name}: size must be an integer >= 1`);
   }
 
-  const disk = (r.disk ?? DEFAULT_DISK) as Record<string, unknown>;
-  if (typeof disk.dispatch_min_gb !== 'number' || typeof disk.run_min_gb !== 'number') {
-    fail('disk.dispatch_min_gb and disk.run_min_gb must be numbers');
+  const disk = map(r.disk ?? DEFAULT_DISK, 'disk', KEYS.disk);
+  if (![disk.dispatch_min_gb, disk.run_min_gb].every((v) => typeof v === 'number' && Number.isFinite(v) && v >= 0)) {
+    fail('disk.dispatch_min_gb and disk.run_min_gb must be numbers >= 0');
   }
   if ((disk.run_min_gb as number) > (disk.dispatch_min_gb as number)) fail('disk.run_min_gb must be <= dispatch_min_gb');
 
   const exclude = r.exclude ?? [];
   if (!Array.isArray(exclude) || !exclude.every((x) => typeof x === 'string')) fail('exclude must be a list of ids, udids, avd names or serials');
-  const mapping = (key: string): Record<string, unknown> => {
-    const v = r[key] ?? {};
-    if (typeof v !== 'object' || Array.isArray(v) || v === null) fail(`${key} must be a mapping`);
-    return v as Record<string, unknown>;
-  };
-  const pin = mapping('pin');
+  const pin = map(r.pin ?? {}, 'pin');
+  const pinned = new Set<string>();
   for (const [alias, key] of Object.entries(pin)) {
     if (typeof key !== 'string' || !key) fail(`pin ${alias}: needs the udid, avd name or serial of a device`);
     if (alias === 'port' || alias.startsWith('port:') || /[|:@]/.test(alias)) fail(`pin id "${alias}" is reserved or has a character of a selector (| : @)`);
+    // Only one of the two names would reach the device.
+    if (pinned.has(key as string)) fail(`pin ${alias}: "${key}" already has a pin`);
+    pinned.add(key as string);
   }
-  const tag = mapping('tag');
+  const tag = map(r.tag ?? {}, 'tag');
   for (const [key, tags] of Object.entries(tag)) {
     if (!Array.isArray(tags) || !tags.every((t) => typeof t === 'string' && t)) fail(`tag ${key}: must be a list of names`);
   }
 
-  const lim = (r.limits ?? {}) as Record<string, unknown>;
-  if (typeof lim !== 'object' || Array.isArray(lim) || lim === null) fail('limits must be a mapping');
-  const cost = (lim.cost_gb ?? {}) as Record<string, unknown>;
-  const num = (v: unknown, def: number, name: string, min: number, int = false): number => {
+  const lim = map(r.limits ?? {}, 'limits', KEYS.limits);
+  const cost = map(lim.cost_gb ?? {}, 'limits.cost_gb', KEYS.cost_gb);
+  const num = (v: unknown, def: number, name: string, min: number, max: number, int = false): number => {
     if (v === undefined) return def;
-    if (typeof v !== 'number' || !Number.isFinite(v) || v < min || (int && !Number.isInteger(v))) fail(`limits.${name} must be ${int ? 'an integer' : 'a number'} >= ${min}`);
+    if (typeof v !== 'number' || !(v >= min && v <= max) || (int && !Number.isInteger(v))) fail(`limits.${name} must be ${int ? 'an integer' : 'a number'} from ${min} to ${max}`);
     return v as number;
   };
-  const budget = lim.memory_budget_gb === undefined ? null : num(lim.memory_budget_gb, 0, 'memory_budget_gb', 0.1);
+  // Upper bounds far past any real Mac: a day to boot (a longer timer overflows), a year of idle time.
+  const budget = lim.memory_budget_gb === undefined ? null : num(lim.memory_budget_gb, 0, 'memory_budget_gb', 0.1, 10_000);
   const limits: Limits = {
-    max_booted: num(lim.max_booted, DEFAULT_LIMITS.max_booted, 'max_booted', 1, true),
+    max_booted: num(lim.max_booted, DEFAULT_LIMITS.max_booted, 'max_booted', 1, 100, true),
     memory_budget_gb: budget,
-    cost_gb: { ios: num(cost.ios, DEFAULT_LIMITS.cost_gb.ios, 'cost_gb.ios', 0.1), android: num(cost.android, DEFAULT_LIMITS.cost_gb.android, 'cost_gb.android', 0.1) },
-    idle_minutes: num(lim.idle_minutes, DEFAULT_LIMITS.idle_minutes, 'idle_minutes', 0),
-    boot_timeout_sec: num(lim.boot_timeout_sec, DEFAULT_LIMITS.boot_timeout_sec, 'boot_timeout_sec', 10),
+    cost_gb: { ios: num(cost.ios, DEFAULT_LIMITS.cost_gb.ios, 'cost_gb.ios', 0.1, 1000), android: num(cost.android, DEFAULT_LIMITS.cost_gb.android, 'cost_gb.android', 0.1, 1000) },
+    idle_minutes: num(lim.idle_minutes, DEFAULT_LIMITS.idle_minutes, 'idle_minutes', 0, 525_600),
+    boot_timeout_sec: num(lim.boot_timeout_sec, DEFAULT_LIMITS.boot_timeout_sec, 'boot_timeout_sec', 10, 86_400),
   };
 
   return {

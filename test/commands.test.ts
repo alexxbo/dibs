@@ -67,14 +67,14 @@ test('CLI: env prints the devices and ports of one owner as JSON and as shell ex
   assert.deepEqual(j.owner, { type: 'run', id: '1' });
   assert.deepEqual(j.devices, [
     { id: 'my-phone', platform: 'android', type: 'physical', serial: 'R5CT12' },
-    { id: 'phone', platform: 'ios', type: 'physical', udid: 'PHONE-UDID' },
+    { id: 'phone', platform: 'ios', type: 'physical', udid: '00008030-001A2B3C4D5E802E' },
   ]);
   assert.deepEqual(j.ports, [{ port: 19000, derived_from: null }, { port: 23000, derived_from: 19000 }]);
 
   const sh = await cli(home, ['env', '--run', '1', '--format', 'sh'], { env });
   expectExit(sh, 0);
   const seen = execFileSync('sh', ['-c', 'eval "$1"; echo "$DIBS_PORT $DIBS_PORT_PLUS_4000 $DIBS_PORTS $DIBS_DEVICE_MY_PHONE $DIBS_DEVICE_PHONE $DIBS_OWNER"', 'sh', sh.stdout], { encoding: 'utf8' });
-  assert.equal(seen.trim(), '19000 23000 19000 23000 R5CT12 PHONE-UDID run:1');
+  assert.equal(seen.trim(), '19000 23000 19000 23000 R5CT12 00008030-001A2B3C4D5E802E run:1');
 
   assert.deepEqual(json(await cli(home, ['env', '--run', '9'], { env })).devices, []);
   expectExit(await cli(home, ['env', '--run', '1', '--format', 'xml'], { env }), 1);
@@ -83,7 +83,7 @@ test('CLI: env prints the devices and ports of one owner as JSON and as shell ex
 // Source: "adopt <device> for a device booted without a lease".
 test('CLI: adopt leases a device that runs without a lease, once, for its caller only', async () => {
   const home = cliHome();
-  const { env } = stubTools({ iosBooted: ['SIM-UDID'] });
+  const { env } = stubTools({ iosBooted: ['5C1F0A7E-9B2D-4E61-8A34-2D7B90C1E4F5'] });
   expectExit(await cli(home, ['take', 'sim', '--run', '1'], { env }), 6);
   const a = await cli(home, ['adopt', 'sim', '--run', '1'], { env });
   expectExit(a, 0);
@@ -97,7 +97,7 @@ test('CLI: adopt leases a device that runs without a lease, once, for its caller
 
 test('CLI: doctor names a device booted without a lease and, when a probe fails, says so instead of staying silent', async () => {
   const home = cliHome();
-  const booted = await cli(home, ['doctor'], { env: stubTools({ iosBooted: ['SIM-UDID'] }).env });
+  const booted = await cli(home, ['doctor'], { env: stubTools({ iosBooted: ['5C1F0A7E-9B2D-4E61-8A34-2D7B90C1E4F5'] }).env });
   expectExit(booted, 10);
   assert.deepEqual(json(booted).findings.map((f: { kind: string; resource: string }) => [f.kind, f.resource]), [['booted-without-lease', 'sim']]);
   const noTools = await cli(home, ['doctor'], { env: { PATH: stubTools({ adb: false, xcrun: false }).bin } });
