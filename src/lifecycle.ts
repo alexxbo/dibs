@@ -195,9 +195,7 @@ export function reap(
   db: DatabaseSync, l: Limits, running: Set<string>, probed: Set<Platform>, io: BootIo, now: string, deps: Pick<Deps, 'pathExists' | 'processStart' | 'listening' | 'emulators'>,
 ): ShutdownResult[] {
   const claimed = tx(db, () => {
-    // The lease dibs holds while it shuts a device down stays where this pass cannot end the device, as a take leaves it.
-    const unprobed = bootRows(db).filter((r) => r.due === 1 && !probed.has(r.platform)).map((r) => r.resource);
-    sweep(db, { ...deps, now: () => now }, new Set(unprobed)); // a dead owner's device starts its idle time here, for callers that never take
+    sweep(db, { ...deps, now: () => now }, probed); // a dead owner's device starts its idle time here, for callers that never take
     const out: BootRow[] = [];
     const deadline = probeDeadline(); // one budget for all second looks: they run under the lock
     // Nobody holds it and no idle time runs: whatever should have started one did not get there, and nothing else would ever end it.

@@ -9,7 +9,7 @@ import { bootDevice, endEmulator, freeConsolePort, type BootIo, type BootTarget,
 import { doctor } from '../src/doctor.ts';
 import { DEFAULT_LIMITS, validateInventory } from '../src/inventory.ts';
 import { afterGive, bootRows, checkCapacity, claimBoot, endLeftRunning, memoryBudgetGb, reap, shutdownRows } from '../src/lifecycle.ts';
-import { adopt, give, MachineError, openRegistry, sweep, take, type BootPlan, type Deps, type Owner } from '../src/registry.ts';
+import { adopt, devices, give, list, MachineError, openRegistry, prune, sweep, take, type BootPlan, type Deps, type Owner } from '../src/registry.ts';
 import { alive, code, inv, scratch, setup } from './helpers.ts';
 
 const GIB = 2 ** 30;
@@ -234,6 +234,24 @@ test('a take leaves the lease of a dibs that was killed while shutting a device 
   take(db, inv, b, ['pixel-emu'], null, dead, p);
   assert.deepEqual(p.targets, [{ resource: 'pixel-emu', platform: 'android', key: 'pixel_avd', serial: 'emulator-5554', port: 5554 }]); // started, not resumed
 });
+
+// Source: review of the give that was killed half way. Each of these dropped the lease, and adopt then leased a device that was going down.
+for (const [what, ask, answer] of [
+  ['list shows', (db, deps) => list(db, deps).map((l) => l.resource), ['iphone-16']],
+  ['devices shows', (db, deps) => devices(db, inv, deps).filter((d) => d.lease).map((d) => d.id), ['iphone-16']],
+  ['prune keeps', (db, deps) => prune(db, deps), []],
+  ['adopt is busy with', (db, deps) => code(() => adopt(db, inv, { type: 'run', id: 'b' }, 'iphone-16', deps)), 'busy'],
+  ['doctor --fix keeps', (db, deps) => doctor(db, inv, deps, true).swept, []],
+] as [string, (db: DatabaseSync, deps: Deps) => unknown, unknown][]) {
+  test(`${what} the lease of a dibs that was killed while shutting a device down`, () => {
+    const { db, deps } = setup();
+    const a = { type: 'run', id: 'a' } as const;
+    takeAndStart(db, a, ['iphone-16'], deps);
+    afterGive(db, give(db, a, [], false), false, deps.now()); // and no shutdown follows
+    assert.deepEqual(ask(db, { ...deps, booted: () => new Set(['UDID-1']), processStart: () => null }), answer);
+    assert.deepEqual(db.prepare('SELECT resource, note FROM leases').all().map((l) => ({ ...l })), [{ resource: 'iphone-16', note: 'dibs is shutting it down' }]);
+  });
+}
 
 // Source: review of a give killed while its kill was on the way. The emulator was still listed for the reap but no longer told its name;
 // the next take waited boot_timeout_sec for a boot nobody had started.
