@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 export type OwnerType = 'process' | 'checkout' | 'run' | 'human';
 export type Owner = { type: OwnerType; id: string };
 
-const exists = (pid: number): boolean => {
+export const exists = (pid: number): boolean => {
   try {
     process.kill(pid, 0);
     return true;

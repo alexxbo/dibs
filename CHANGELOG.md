@@ -20,6 +20,13 @@ All notable changes to this project are documented here. The format follows
   list.
 - A `give`, the end of `dibs run` or a failed `take --boot` that is killed or finds the registry locked part way no longer leaves a device
   that nothing shuts down. A device already left like that starts its idle time at the next `take`, `give`, `doctor` or `reap`.
+- SIGQUIT (`Ctrl-\`) to `dibs run` now reaches its command, and dibs gives back its leases and slot when the command ends. During a
+  `take --boot` or `run --boot` it stops the call as SIGINT does, with exit 131. Before, it ended dibs alone: the command ran on, and
+  its leases stayed.
+- A pool slot whose holder has ended is freed also when another program has its process id by now. Before, a full pool then stayed full
+  until that program ended, and no dibs command could free the slot.
+- `dibs doctor` flags a pool slot that is held for 24 hours or more (`old-pool-slot`, exit 10). `doctor --fix` frees one only when dibs does not
+  know when its process started, as for a slot of 0.3.0 or older, and lists it under `freed_slots`.
 - When `adb` or `simctl` does not answer, the idle devices of the other platform are still shut down.
 - Two cabled Android devices that report one serial no longer fail every call that reads both platforms. `dibs devices` lists
   the serial once and warns.
@@ -51,6 +58,8 @@ All notable changes to this project are documented here. The format follows
   exit 0, when that owner holds nothing. Run `dibs skill install` again after the upgrade to get the new skill.
 - The Claude Code hook now also refuses `simctl shutdown`, `erase` and `delete`, and `adb emu kill`, also for your own
   device. Run `claude plugin marketplace update dibs` and `claude plugin update dibs-guard@dibs` to get the new hook.
+- The README says to nest different pools in one fixed order: two runs that nest them in opposite order wait for each other until
+  a `--timeout` passes. It also says that a `dibs run` ended by SIGKILL leaves its leases until you give them back.
 - The message of the Claude Code hook also asks for `--run <id>` in a shared worktree.
 - The README starts with what dibs is, the problem it solves, who it is for, an example and the install steps, before the reference.
   The package and the Homebrew formula describe dibs in the same plain words.

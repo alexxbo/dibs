@@ -1,7 +1,7 @@
 import { constants } from 'node:os';
 import { setImmediate as turn, setTimeout as sleep } from 'node:timers/promises';
 
-export const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
+export const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT'] as const;
 
 // The exit code is the one a shell reports for a process this signal killed.
 export class Interrupted extends Error {

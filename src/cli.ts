@@ -34,8 +34,8 @@ const USAGE = `dibs — leases and pools of this machine
   dibs list
   dibs devices                 discovered devices, each with class, boot state, serial and its lease or null
   dibs doctor [--fix] [--delete-unavailable] [--delete-stale-runtimes]
-                               sweep dead owners; flag old run and human leases, devices booted without a lease,
-                               unavailable simulators and unusable runtime images (deleted only with their flag)
+                               sweep dead owners; flag old run and human leases, old pool slots,
+                               devices booted without a lease, unavailable simulators and unusable runtime images (deleted only with their flag)
   dibs prune
   dibs disk [--path <dir>]
   dibs skill install|remove [--dry-run]   write or delete the agent skill in ~/.agents/skills/dibs and ~/.claude/skills/dibs
@@ -61,9 +61,9 @@ give shuts down only what dibs booted, unless --keep-booted.
 run holds its --take leases and pool slot while the command runs and kills the command's whole process group at the end. Then it
 gives the leases back, also one that the command itself gave back and took again, but not what another call of the same owner
 got or still waits for.
-SIGTERM to run ends the group early: what still runs 10 s later gets SIGKILL. A signal while take --boot or run --boot boots a
-device shuts down what the call started and gives its leases back, except what another call of the same owner uses (exit 128
-plus the signal number).
+SIGTERM to run ends the group early: what still runs 10 s later gets SIGKILL. SIGINT, SIGHUP and SIGQUIT
+are only passed on. Any of the four while take --boot or run --boot boots a device shuts down what the call started and gives its
+leases back, except what another call of the same owner uses (exit 128 plus the signal number).
 A command refuses a flag that its line above does not list, and a flag other than --take given twice with a value (exit 1).
 Output is JSON on stdout. A resource a|b takes the first free of a and b; busy when none is. port+N is the port N above
 the port taken in the same call. Leases never wait unless you pass --wait; pools wait up to --timeout (default 1800 s).

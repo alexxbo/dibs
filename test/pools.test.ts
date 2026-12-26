@@ -8,8 +8,13 @@ import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { validateInventory } from '../src/inventory.ts';
 import { openRegistry } from '../src/registry.ts';
-import { DEPTH_ENV, HELD_ENV, disk, killGroup, runInPool, slots, tryAcquire } from '../src/pools.ts';
-import { until } from './helpers.ts';
+import { DEPTH_ENV, HELD_ENV, disk, killGroup, runInPool, slots, tryAcquire, type Slot } from '../src/pools.ts';
+import { doctor } from '../src/doctor.ts';
+import { processStart } from '../src/owner.ts';
+import { setup, until } from './helpers.ts';
+
+// A start time as ps prints it, of no process that runs during a test.
+const STARTED = 'Mon Nov 16 00:00:00 2026';
 
 const cli = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
 const node = process.execPath;
@@ -174,9 +179,69 @@ test('slot of a dead holder is freed', () => {
   const db = openRegistry(h);
   const inv = validateInventory({ ports: { from: 19000, to: 19001 }, pools: { 'native-build': 1 }, disk: { dispatch_min_gb: 40, run_min_gb: 15 } });
   const human = { type: 'human' as const, id: 'human' };
-  assert.ok(tryAcquire(db, inv, 'native-build', human, 999_999, 'xcodebuild', () => true));
-  assert.equal(tryAcquire(db, inv, 'native-build', human, 1, 'gradle', () => true), false);
-  assert.ok(tryAcquire(db, inv, 'native-build', human, 1, 'gradle', (pid) => pid !== 999_999));
+  assert.ok(tryAcquire(db, inv, 'native-build', human, 999_999, 'xcodebuild', () => STARTED));
+  assert.equal(tryAcquire(db, inv, 'native-build', human, 1, 'gradle', () => STARTED), false);
+  assert.ok(tryAcquire(db, inv, 'native-build', human, 1, 'gradle', (pid) => (pid === 999_999 ? null : STARTED)));
+});
+
+// Source: audit finding cli-18. A pid is used again after a crash or a restart of the Mac, and the slot it left then never
+// became free. This test process plays the program that has the pid now.
+test('slot of a holder whose pid another program has now is freed', async () => {
+  const h = home();
+  const db = openRegistry(h);
+  const inv = validateInventory({ pools: { 'native-build': 1 } });
+  assert.ok(tryAcquire(db, inv, 'native-build', { type: 'human', id: 'human' }, process.pid, 'xcodebuild', () => STARTED));
+  assert.equal(await machine(h, ['run', '--pool', 'native-build', '--timeout', '0', '--', 'true']), 0);
+  assert.deepEqual(slots(db), []);
+});
+
+// Source: the same finding: the pid can also be the one the new dibs run gets, and its own slot then failed on the old one (exit 1).
+test('a slot left on the pid of the process that asks does not stop it', () => {
+  const db = openRegistry(home());
+  db.prepare("INSERT INTO pool_slots VALUES ('native-build', ?, 'human', 'human', 'xcodebuild', '2026-11-16T09:00:00Z')").run(process.pid);
+  const inv = validateInventory({ pools: { 'native-build': 1 } });
+  assert.ok(tryAcquire(db, inv, 'native-build', { type: 'run', id: 'a' }, process.pid, 'gradle'));
+  assert.deepEqual(slots(db).map((s) => s.command), ['gradle']);
+});
+
+test('the slot of a running command is freed once its pid has another start time', async () => {
+  const h = home();
+  const db = openRegistry(h);
+  const dibs = spawn(node, ['--disable-warning=ExperimentalWarning', cli, 'run', '--pool', 'native-build', '--', ...HOLD], {
+    env: { ...process.env, DIBS_HOME: h, MACHINE_HOME: h, MACHINE_POOLS_HELD: '' },
+    stdio: 'ignore',
+  });
+  const exited = once(dibs, 'exit');
+  try {
+    await until('the slot moves to the command', () => slots(db).some((s) => s.pid !== dibs.pid));
+    await until('the slot is freed', () => slots(db, () => STARTED).length === 0);
+  } finally {
+    endHold(h);
+  }
+  assert.deepEqual(await exited, [0, null]);
+});
+
+// Source: audit finding cli-18: no dibs command could clear such a slot. dibs 0.3.0 and older recorded no start time.
+test('doctor flags a slot held for a day, and --fix frees it only when dibs has no start time to know its holder by', () => {
+  const { db, deps: stubs } = setup();
+  const deps = { ...stubs, processStart, now: () => '2026-11-17T10:00:00Z' };
+  const inv = validateInventory({ pools: { build: 1, test: 2 } });
+  const human = { type: 'human' as const, id: 'human' };
+  const startedAt = db.prepare('UPDATE pool_slots SET started_at = ? WHERE pool = ? AND pid = ?');
+  db.prepare("INSERT INTO pool_slots VALUES ('build', ?, 'human', 'human', 'xcodebuild', '2026-11-16T09:00:00Z')").run(process.pid);
+  assert.ok(tryAcquire(db, inv, 'test', human, process.pid, 'npm test'));
+  startedAt.run('2026-11-16T08:00:00Z', 'test', process.pid);
+  assert.ok(tryAcquire(db, inv, 'test', human, process.ppid, 'npm test'));
+  startedAt.run('2026-11-16T11:00:00Z', 'test', process.ppid);
+  const flagged = (fix: boolean) => {
+    const r = doctor(db, inv, deps, fix);
+    return { findings: r.findings.map((f) => [f.kind, (f.detail as Slot).pool, (f.detail as Slot).pid]), freed: r.freed_slots?.map((s) => s.pool) };
+  };
+  const build = ['old-pool-slot', 'build', process.pid];
+  const known = ['old-pool-slot', 'test', process.pid];
+  assert.deepEqual(flagged(false), { findings: [build, known], freed: undefined });
+  assert.deepEqual(flagged(true), { findings: [known], freed: ['build'] });
+  assert.deepEqual(flagged(false), { findings: [known], freed: undefined });
 });
 
 test('disk reports free space against the thresholds', () => {
