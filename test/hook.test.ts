@@ -53,7 +53,7 @@ test('the hook lets other commands pass, including reads of simctl and emulator 
   assert.equal(denied(await hook(w.tools.env, w.tree, 'xcrun simctl boot ABC-123', 'Read')), 'allow', 'only Bash is judged');
 });
 
-// Source: audit findings security-1 and docs-3: a boot by hand passed when the hook did not reach the program word.
+// Source: the task goal: a boot by hand is refused in compound shell forms too, not only as the first word of the line.
 test('the hook denies a boot behind a shell keyword, a wrapper, a single &, a shell -c string or bootstatus -b', async () => {
   const w = world();
   for (const c of [
@@ -78,15 +78,21 @@ test('the hook denies a boot behind a shell keyword, a wrapper, a single &, a sh
     'xcrun simctl bootstatus ABC-123 -b',
     'xcrun simctl bootstatus -b ABC-123',
     'timeout 120 \\\n  xcrun simctl boot ABC-123',
+    'emulator @$(emulator -list-avds | head -1)',
+    "bash -ce 'xcrun simctl boot ABC-123'",
+    'xcrun simctl bootstatus "$(cat udid)" -b',
   ])
     assert.equal(denied(await hook(w.tools.env, w.tree, c)), 'deny', c);
 });
 
-// Source: audit finding docs-10: the skill forbids shutting down, erasing and deleting by hand, and these end another holder's device.
+// Source: the skill forbids shutting down, erasing and deleting a device by hand: each can end another holder's device.
 test('the hook denies shutting down, erasing and deleting a device by hand', async () => {
   const w = world();
-  for (const c of ['xcrun simctl shutdown all', 'xcrun simctl shutdown ABC-123', 'xcrun simctl erase all', 'xcrun simctl delete ABC-123', 'adb -s emulator-5554 emu kill'])
+  for (const c of ['xcrun simctl shutdown all', 'xcrun simctl shutdown ABC-123', 'xcrun simctl erase all', 'xcrun simctl delete ABC-123', 'adb -s emulator-5554 emu kill', 'adb -s "$(cat serial)" emu kill'])
     assert.equal(denied(await hook(w.tools.env, w.tree, c)), 'deny', c);
+  // The refused `delete unavailable` has a dibs way, which the message names.
+  const r = await hook(w.tools.env, w.tree, 'xcrun simctl delete unavailable');
+  assert.match(JSON.parse(r.out).hookSpecificOutput.permissionDecisionReason, /dibs doctor --delete-unavailable/);
 });
 
 // Source: the lifecycle goal, "take --boot boots what it leases": dibs boots and counts the device, so the agent never

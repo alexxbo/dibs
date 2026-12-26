@@ -124,9 +124,10 @@ It reads the text of the command and nothing else, so it is a guard against a sl
   above.
 - It does not stop tools that boot a device themselves, such as `open -a Simulator`, `expo start --ios`, `expo run:ios`,
   `xcodebuild test` or `flutter emulators --launch`.
-- It does not stop `adb emu avd snapshot` or other changes to a running device.
-- It cuts the line without reading quotes, so it can also refuse a commit message or a heredoc that has one of these
-  commands after `;`, `|`, `&` or a bracket, or at the start of a line.
+- It does not stop `avdmanager create avd` or `delete avd`, `adb emu avd snapshot` or other changes to a running device.
+- It cuts the line without reading quotes, so it can also refuse quoted text that has one of these commands after `;`,
+  `|`, `&` or a bracket, or at the start of a line: a commit message, a heredoc, or a search pattern such as
+  `grep "simctl boot\|simctl erase"`.
 
 Everything on a machine without `dibs` goes through. The hook runs with `node` from your `PATH`. The Homebrew install of
 `dibs` does not put one there: add `$(brew --prefix node@24)/bin` to your `PATH`, or install Node another way. Without it

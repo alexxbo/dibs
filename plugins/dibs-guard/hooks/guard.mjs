@@ -47,7 +47,7 @@ function program(words) {
       while (words[i]?.startsWith('-')) i += WRAPPERS[name]?.test(words[i]) ? 2 : 1;
       if (name === 'timeout') i++; // its duration
     } else if (/^(ba|z|da|k)?sh$/.test(name)) {
-      const c = words.findIndex((w, j) => j > i && /^-[a-z]*c$/.test(w));
+      const c = words.findIndex((w, j) => j > i && /^-[a-z]*c[a-z]*$/.test(w));
       if (c < 0) break;
       i = c + 1; // the string after -c is a command line of its own
     } else break;
@@ -57,23 +57,31 @@ function program(words) {
 
 // Each device command in the line.
 function offences(line) {
-  const found = [];
+  const found = new Set();
+  // A second reading with each substitution as one `$`, so the cuts at its brackets do not split the words after it
+  // from their program. The first reading judges the commands inside.
+  const joined = line.replace(/\\\n/g, ' ');
+  let outer = joined;
+  for (let before; before !== outer; ) {
+    before = outer;
+    outer = outer.replace(/\$\([^()]*\)|`[^`]*`/g, () => '$');
+  }
   // The cuts ignore quotes, so the commands inside a `-c` string are judged too. A single & cuts; 2>&1 only leaves a digit.
-  for (const segment of line.replace(/\\\n/g, ' ').split(/&|\||;|\n|\(|\)|`|\$\(/)) {
+  for (const segment of `${joined}\n${outer}`.split(/[&|;\n()`]/)) {
     const t = program(segment.trim().split(/\s+/).map(unquote));
     const name = basename(t[0] ?? '');
     const sim = ['xcrun', 'simctl'].includes(name) ? t.indexOf('simctl') : -1;
     if (sim >= 0) {
       const args = t.slice(sim + 1);
       const verb = args.find((a) => !a.startsWith('-'));
-      if (['boot', 'create', 'clone', 'shutdown', 'erase', 'delete'].includes(verb)) found.push(`simctl ${verb}`);
+      if (['boot', 'create', 'clone', 'shutdown', 'erase', 'delete'].includes(verb)) found.add(`simctl ${verb}`);
       // Without -b, bootstatus only waits.
-      if (verb === 'bootstatus' && args.some((a) => /^-[cd]*b[bcd]*$/.test(a))) found.push('simctl bootstatus -b');
+      if (verb === 'bootstatus' && args.some((a) => /^-[cd]*b[bcd]*$/.test(a))) found.add('simctl bootstatus -b');
     }
-    if (name === 'emulator' && t.slice(1).some((a) => a === '-avd' || /^@\S/.test(a))) found.push('emulator -avd');
-    if (name === 'adb' && t.some((a, i) => a === 'emu' && t[i + 1] === 'kill')) found.push('adb emu kill');
+    if (name === 'emulator' && t.slice(1).some((a) => a === '-avd' || /^@\S/.test(a))) found.add('emulator -avd');
+    if (name === 'adb' && t.some((a, i) => a === 'emu' && t[i + 1] === 'kill')) found.add('adb emu kill');
   }
-  return found;
+  return [...found];
 }
 
 const found = offences(command);
@@ -93,7 +101,8 @@ const reason =
   'Run `dibs take ios:iphone --boot` (or android:phone --boot, add --headless for an emulator without a window, or a device id) ' +
   'and then `dibs env` for the udid, serial and ports; use only those. If you already hold the device and it is shut down, run the same take again. ' +
   'Never create, erase or delete a device. If another agent may share your git worktree, or outside one, pass your own literal --run <id> to take, env and give. ' +
-  'Give back with `dibs give`, with the same --run <id> if you took with one; it shuts down what dibs booted.';
+  'Give back with `dibs give`, with the same --run <id> if you took with one; it shuts down what dibs booted. ' +
+  'Leave a device you did not take alone; `dibs doctor --delete-unavailable` removes unavailable simulators.';
 process.stdout.write(
   JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } }) + '\n',
 );

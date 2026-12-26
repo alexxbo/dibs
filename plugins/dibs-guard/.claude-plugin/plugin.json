@@ -1,7 +1,7 @@
 {
   "name": "dibs-guard",
   "version": "0.2.0",
-  "description": "Denies booting, creating, shutting down or erasing a simulator or emulator by hand, and tells the agent to use dibs take.",
+  "description": "Claude Code hook: denies simctl boot, create, clone, shutdown, erase and delete, emulator -avd and adb emu kill, and names dibs take.",
   "author": { "name": "alexxbo" },
   "license": "MIT",
   "repository": "https://github.com/alexxbo/dibs"

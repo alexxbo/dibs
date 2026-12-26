@@ -1,6 +1,6 @@
 {
   "name": "dibs",
-  "description": "Plugins that keep Claude Code from booting, creating or wiping simulators and emulators by hand instead of through dibs.",
+  "description": "Plugins that keep Claude Code from booting and shutting down simulators and emulators by hand instead of through dibs.",
   "owner": {
     "name": "alexxbo"
   },
