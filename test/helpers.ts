@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -67,15 +68,18 @@ export function cliHome(yaml = INVENTORY_YAML) {
 }
 
 export type Run = { code: number; stdout: string; stderr: string };
+type CliOptions = { env?: Record<string, string>; cwd?: string; detached?: boolean; spawned?: (p: ChildProcess) => void; preload?: string };
 
 const running = new Set<Promise<Run>>(); // dibs calls that have not ended
+const STAND_INS = stubTools({}).env;
 
-// `detached` gives dibs a process group of its own, `spawned` gets the process, for a test that signals either.
-export function cli(home: string, args: string[], opts: { env?: Record<string, string>; cwd?: string; detached?: boolean; spawned?: (p: ChildProcess) => void } = {}): Promise<Run> {
+// `detached` gives dibs a process group of its own, `spawned` gets the process, for a test that signals either. `preload` is a module that
+// the process loads before dibs. dibs finds the stand-ins of stubTools, with nothing booted and no port in use, unless `env` has a PATH.
+export function cli(home: string, args: string[], opts: CliOptions = {}): Promise<Run> {
   const call = new Promise<Run>((resolve) => {
     // No Android SDK, AVD folder or installed skill of the real machine: dibs reads only this scratch home.
-    const base = { ...process.env, HOME: join(home, 'user'), DIBS_HOME: home, MACHINE_HOME: home, MACHINE_POOLS_HELD: '', ANDROID_HOME: join(home, 'no-sdk'), ANDROID_SDK_ROOT: join(home, 'no-sdk'), ANDROID_AVD_HOME: join(home, 'avd') };
-    const p = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', cliPath, ...args], {
+    const base = { ...process.env, ...STAND_INS, HOME: join(home, 'user'), DIBS_HOME: home, MACHINE_HOME: home, MACHINE_POOLS_HELD: '', ANDROID_HOME: join(home, 'no-sdk'), ANDROID_SDK_ROOT: join(home, 'no-sdk'), ANDROID_AVD_HOME: join(home, 'avd') };
+    const p = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', ...(opts.preload ? ['--import', opts.preload] : []), cliPath, ...args], {
       env: { ...base, ...opts.env },
       cwd: opts.cwd ?? tmpdir(),
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -91,6 +95,39 @@ export function cli(home: string, args: string[], opts: { env?: Record<string, s
   running.add(call);
   void call.then(() => running.delete(call));
   return call;
+}
+
+// A dibs call of which a test can tell that it waits. Neither a call that waits for the write lock of the registry nor one that was
+// refused and will try again starts a tool or writes a row a test could wait for.
+export function watched(home: string, args: string[], opts: CliOptions = {}) {
+  const log = join(scratch(), 'transactions.log');
+  const logged = (statement: string) => (existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter((l) => l === statement).length : 0);
+  return {
+    ended: cli(home, args, { ...opts, env: { ...opts.env, DIBS_TEST_TRANSACTIONS: log }, preload: new URL('./fixtures/log-transactions.ts', import.meta.url).href }),
+    began: () => logged('BEGIN IMMEDIATE'), // how often it has asked for the write lock
+    refused: () => logged('ROLLBACK'),
+  };
+}
+
+// Opens the registry of `home` in six processes at the same moment and returns their exit codes. None opens it before all six have loaded
+// dibs, so their opens overlap however long a process takes to start. One whose test process is gone ends.
+export async function openAtOnce(home: string): Promise<(number | null)[]> {
+  const go = join(scratch(), 'go');
+  const child = `const [go, home, registry] = process.argv.slice(1);
+    const { existsSync, writeSync } = await import('node:fs');
+    const { openRegistry } = await import(registry);
+    writeSync(1, 'ready');
+    while (!existsSync(go)) if (process.ppid === 1) process.exit(1);
+    openRegistry(home).close();`;
+  const args = ['--disable-warning=ExperimentalWarning', '--input-type=module', '-e', child, go, home, new URL('../src/registry.ts', import.meta.url).href];
+  const opens = Array.from({ length: 6 }, () => spawn(process.execPath, args, { stdio: ['ignore', 'pipe', 'inherit'] }));
+  const exits = opens.map((p) => once(p, 'exit').then(([exit]) => exit));
+  try {
+    await Promise.all(opens.map((p, i) => Promise.race([once(p.stdout, 'data'), exits[i]!.then((exit) => assert.fail(`exit ${exit} before it opened the registry`))])));
+  } finally {
+    writeFileSync(go, '');
+  }
+  return Promise.all(exits);
 }
 
 export const json = (r: Run) => JSON.parse(r.stdout);
@@ -120,6 +157,15 @@ export function stubTools(o: { iosBooted?: string[]; androidBooted?: Record<stri
   chmodSync(join(bin, 'lsof'), 0o755);
   return { bin, env: { PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin` } };
 }
+
+export const isRunning = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
 
 // Gives up after 10 s in which no dibs call ran, never while one still runs: a slow machine needed 20 s to bring two overlapping calls
 // where a test wanted them. The limits of dibs itself end a call that never gets there.

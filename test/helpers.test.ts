@@ -3,22 +3,14 @@
 import assert from 'node:assert/strict';
 import { type ChildProcessByStdio, spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { scratch, stubLifecycle, until } from './helpers.ts';
+import { cli, cliHome, expectExit, isRunning, scratch, stubLifecycle, until } from './helpers.ts';
 
 const TWO_STAND_INS = fileURLToPath(new URL('./fixtures/two-stand-ins.ts', import.meta.url));
-
-const running = (pid: number) => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-};
 
 const ends: Record<string, (run: ChildProcessByStdio<Writable, Readable, null>) => void> = {
   'is interrupted': (run) => run.kill('SIGINT'),
@@ -32,13 +24,13 @@ for (const [how, end] of Object.entries(ends)) {
     const [line] = await Promise.race([once(run.stdout, 'data'), exited.then(() => assert.fail('the run ended before both stand-ins ran'))]);
     const pids: number[] = JSON.parse(String(line));
     try {
-      assert.deepEqual(pids.map(running), [true, true]);
+      assert.deepEqual(pids.map(isRunning), [true, true]);
       end(run);
       await exited;
-      await until('both stand-ins are gone', () => !pids.some(running));
+      await until('both stand-ins are gone', () => !pids.some(isRunning));
     } finally {
       run.kill('SIGKILL');
-      for (const pid of pids.filter(running)) process.kill(pid, 'SIGKILL');
+      for (const pid of pids.filter(isRunning)) process.kill(pid, 'SIGKILL');
     }
   });
 }
@@ -51,4 +43,23 @@ test('the stand-in adb delists an emulator with no recorded process and does not
   const adb = spawn(join(m.bin, 'adb'), ['-s', 'emulator-5554', 'emu', 'kill'], { stdio: 'ignore', detached: true });
   assert.deepEqual(await once(adb, 'exit'), [0, null]);
   assert.deepEqual(m.emus(), {});
+});
+
+// Source: an audit that found tests without stand-ins running the xcrun, adb and lsof of the machine.
+test('a dibs call of a test finds stand-in tools and not those on the PATH of the test run, unless the test names a PATH', async () => {
+  const bin = scratch('dibs machine ');
+  const ran = join(bin, 'ran');
+  for (const tool of ['xcrun', 'adb', 'lsof']) writeFileSync(join(bin, tool), `#!/bin/sh\necho ${tool} >> "${ran}"\nexit 2\n`, { mode: 0o755 });
+  const before = process.env.PATH;
+  const PATH = `${bin}:${before}`;
+  process.env.PATH = PATH;
+  try {
+    const home = cliHome();
+    expectExit(await cli(home, ['take', 'port', 'sim', 'emu', '--run', 'a']), 0);
+    assert.equal(existsSync(ran), false);
+    expectExit(await cli(home, ['take', 'port', '--run', 'b'], { env: { PATH } }), 8);
+    assert.equal(existsSync(ran), true);
+  } finally {
+    process.env.PATH = before;
+  }
 });

@@ -2,9 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
-import { spawn } from 'node:child_process';
 import { endRun, give, openRegistry, take } from '../src/registry.ts';
-import { inv, scratch, setup } from './helpers.ts';
+import { inv, openAtOnce, scratch, setup } from './helpers.ts';
 
 // The v2 file exactly as the previous release wrote it, with live leases of every owner type.
 function writeV2(home: string, withSlots = true) {
@@ -86,24 +85,10 @@ test('a registry that 0.2.1 wrote tells what the command of one run took from wh
 
 // Several dibs processes meeting a v2 file at once must migrate it once and all succeed.
 test('concurrent opens of a v2 registry all succeed and keep the leases', async () => {
-  const registry = new URL('../src/registry.ts', import.meta.url).href;
-  const child = `const [t, home, mod] = process.argv.slice(1);
-    const { openRegistry } = await import(mod);
-    while (Date.now() < Number(t));
-    openRegistry(home).close();`;
   for (let round = 0; round < 4; round++) {
     const home = scratch();
     writeV2(home);
-    const start = Date.now() + 600;
-    const codes = await Promise.all(
-      Array.from({ length: 6 }, () =>
-        new Promise<number>((res) => {
-          const p = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', '--input-type=module', '-e', child, String(start), home, registry], { stdio: 'ignore' });
-          p.on('exit', (c) => res(c ?? -1));
-        }),
-      ),
-    );
-    assert.deepEqual(codes, [0, 0, 0, 0, 0, 0], `round ${round}`);
+    assert.deepEqual(await openAtOnce(home), [0, 0, 0, 0, 0, 0], `round ${round}`);
     assert.equal(leaseRows(home).rows.length, 3);
   }
 });

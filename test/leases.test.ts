@@ -9,7 +9,7 @@ import { parseListening } from '../src/devices.ts';
 import { envVars, ownerEnv } from '../src/env.ts';
 import type { Device } from '../src/inventory.ts';
 import { MachineError, adopt, answerCall, devices, endCall, endRun, give, list, openRegistry, startRun, take, tx, type BootPlan, type Deps, type Owner } from '../src/registry.ts';
-import { alive, cli, cliHome, code, errorJson, inv, json, scratch, setup, stubTools } from './helpers.ts';
+import { alive, cli, cliHome, code, errorJson, inv, json, openAtOnce, scratch, setup, stubTools } from './helpers.ts';
 
 const run1: Owner = { type: 'run', id: '101' };
 const run2: Owner = { type: 'run', id: '102' };
@@ -537,24 +537,6 @@ test('DIBS_HOME wins over MACHINE_HOME; MACHINE_HOME alone still works', async (
 });
 
 // Several processes opening a brand-new registry at once must all succeed, not fail with "database is locked".
-// The children spin until a shared start time, so their opens really overlap.
 test('concurrent first opens of a new registry all succeed', async () => {
-  const registry = new URL('../src/registry.ts', import.meta.url).href;
-  const child = `const [t, home, mod] = process.argv.slice(1);
-    const { openRegistry } = await import(mod);
-    while (Date.now() < Number(t));
-    openRegistry(home).close();`;
-  for (let round = 0; round < 8; round++) {
-    const home = scratch();
-    const start = Date.now() + 600;
-    const codes = await Promise.all(
-      Array.from({ length: 6 }, () =>
-        new Promise<number>((res) => {
-          const p = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', '--input-type=module', '-e', child, String(start), home, registry], { stdio: 'ignore' });
-          p.on('exit', (c) => res(c ?? -1));
-        }),
-      ),
-    );
-    assert.deepEqual(codes, [0, 0, 0, 0, 0, 0], `round ${round}`);
-  }
+  for (let round = 0; round < 8; round++) assert.deepEqual(await openAtOnce(scratch()), [0, 0, 0, 0, 0, 0], `round ${round}`);
 });

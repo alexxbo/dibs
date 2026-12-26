@@ -5,7 +5,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { MachineError } from '../src/errors.ts';
 import { takeWaiting, type Lease } from '../src/registry.ts';
-import { cli, cliHome, errorJson, expectExit, INVENTORY_YAML, json, scratch, stubTools } from './helpers.ts';
+import { cli, cliHome, errorJson, expectExit, INVENTORY_YAML, json, scratch, stubTools, until, watched } from './helpers.ts';
 
 const lease = { resource: 'x' } as Lease;
 const busy = () => new MachineError('busy', 'busy');
@@ -37,24 +37,29 @@ test('CLI: take --wait gets the device once its holder gives it back, and gives 
   expectExit(quick, 2);
   assert.equal(errorJson(quick).detail[0].owner_id, '1');
 
-  const waiting = cli(home, ['take', 'phone', '--run', '2', '--wait', '10'], { env });
-  await new Promise((r) => setTimeout(r, 800));
+  const waiting = watched(home, ['take', 'phone', '--run', '2', '--wait', '60'], { env });
+  await until('the second take is refused and waits', () => waiting.refused() > 0);
   expectExit(await cli(home, ['give', '--run', '1'], { env }), 0);
-  const got = await waiting;
+  const got = await waiting.ended;
   expectExit(got, 0);
   assert.equal(json(got).leases[0].owner_id, '2');
 });
 
-test('CLI: two waiters for one released device: one wins, the other is still busy, no queue order is promised', async () => {
+test('CLI: two waiters for one released device: one wins, the other waits on until the winner gives it back, no queue order is promised', async () => {
   const home = cliHome();
   const { env } = stubTools({});
   expectExit(await cli(home, ['take', 'phone', '--run', '1'], { env }), 0);
-  const a = cli(home, ['take', 'phone', '--run', 'a', '--wait', '3'], { env });
-  const b = cli(home, ['take', 'phone', '--run', 'b', '--wait', '3'], { env });
-  await new Promise((r) => setTimeout(r, 800));
+  const waiters = ['a', 'b'].map((run) => ({ run, ...watched(home, ['take', 'phone', '--run', run, '--wait', '60'], { env }) }));
+  await until('both takes are refused and wait', () => waiters.every((w) => w.refused() > 0));
   expectExit(await cli(home, ['give', '--run', '1'], { env }), 0);
-  const codes = (await Promise.all([a, b])).map((r) => r.code).sort();
-  assert.deepEqual(codes, [0, 2]);
+  const winner = await Promise.race(waiters.map((w) => w.ended.then((r) => (expectExit(r, 0), w))));
+  const other = waiters.find((w) => w !== winner)!;
+  const before = other.refused();
+  await until('the other take is refused again', () => other.refused() > before);
+  expectExit(await cli(home, ['give', '--run', winner.run], { env }), 0);
+  const got = await other.ended;
+  expectExit(got, 0);
+  assert.equal(json(got).leases[0].owner_id, other.run);
 });
 
 // Source: "Add env [--format json|sh] printing one owner's devices and ports".
