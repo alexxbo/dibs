@@ -1,8 +1,8 @@
 import { before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, symlinkSync } from 'node:fs';
-import { join } from 'node:path';
+import { cpSync, mkdirSync, readFileSync, realpathSync, symlinkSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cliHome, scratch, stubTools } from './helpers.ts';
 
@@ -20,8 +20,9 @@ before(() => {
   symlinkSync(join(root, 'node_modules'), join(copy, 'node_modules'));
   // Source: npm builds a git install with `prepare`, so that alone must make the command.
   npm(copy, ['run', 'prepare']);
-  // The release job's own steps: the version comes from the tag, then pack.
-  npm(copy, ['pkg', 'set', 'version=9.8.7']);
+  // The release job's own edits of package.json, read from the workflow, then pack. The version comes from the tag.
+  const edits = readFileSync(join(root, '.github/workflows/release.yml'), 'utf8').match(/^ +npm pkg .*$/gm) ?? [];
+  execFileSync('sh', ['-ec', edits.join('\n')], { cwd: copy, env: { ...process.env, VERSION: '9.8.7' } });
   const out = scratch('dibs pack ');
   npm(copy, ['pack', '--pack-destination', out]);
   // Source: offline with an empty cache, the install gets only what the
@@ -38,6 +39,12 @@ const dibs = (args: string[], env: Record<string, string> = {}, nodeArgs: string
 test('the installed package says the version it was packed with', () => {
   const r = dibs(['--version']);
   assert.deepEqual([r.status, r.stdout, r.stderr], [0, '9.8.7\n', '']);
+});
+
+// Source: installing the release tarball must not ask the user to approve a script that the tarball does not carry.
+test('the installed package declares no script that npm runs for it', () => {
+  const manifest = JSON.parse(readFileSync(join(dirname(realpathSync(installed)), '..', 'package.json'), 'utf8'));
+  assert.deepEqual(['preinstall', 'install', 'postinstall', 'prepare'].filter((s) => s in (manifest.scripts ?? {})), []);
 });
 
 test('the installed package reads inventory.yaml with the yaml it carries, and keeps stderr empty', () => {

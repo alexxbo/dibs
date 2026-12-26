@@ -51,6 +51,9 @@ jobs:
         # The tag is the only source of the version.
         run: |
           npm pkg set version="$VERSION"
+          # npm ci already built dist/. A "prepare" left in the tarball makes newer npm ask each user to approve a
+          # script that the tarball does not carry.
+          npm pkg delete scripts.prepare
           mkdir dist-release
           npm pack --pack-destination dist-release
           (cd dist-release && shasum -a 256 "dibs-cli-$VERSION.tgz" > "dibs-cli-$VERSION.tgz.sha256")
