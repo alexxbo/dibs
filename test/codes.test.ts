@@ -11,6 +11,27 @@ test('every failure cause has its own exit code, and 2 to 5 keep their old meani
   assert.ok(codes.every((c) => c >= 2));
 });
 
+// Source: the exit table of README.md ("Exit codes"). Scripts branch on these numbers, so the whole table is pinned, not only
+// the names of the errors.
+test('each failure cause keeps the exit code the README documents, registry-locked (11) included', () => {
+  assert.deepEqual(EXIT, {
+    busy: 2,
+    'unknown-resource': 3,
+    'not-owner': 4,
+    'pool-timeout': 5,
+    'booted-without-lease': 6,
+    'no-free-port': 7,
+    'probe-failed': 8,
+    'unknown-lease': 9,
+    'doctor-findings': 10,
+    'registry-locked': 11,
+    'not-booted': 12,
+    'boot-failed': 13,
+    capacity: 14,
+    'save-failed': 15,
+  });
+});
+
 test('CLI: each cause exits with its code and an error JSON on stderr', async () => {
   const one = `ports: {from: 19000, to: 19000}\ndisk: {dispatch_min_gb: 40, run_min_gb: 15}\ndevices:\n  - {id: phone, platform: ios, type: physical, udid: P}\n  - {id: sim, platform: ios, type: sim, udid: SIM-UDID}\n  - {id: emu, platform: android, type: sim, avd: avd_one}\n`;
   const home = cliHome(one);

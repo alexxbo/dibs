@@ -127,7 +127,7 @@ test('skill without install or remove is a usage error', async () => {
 // Source: the task goal: a sandbox that cannot write -wal and -shm beside leases.db must be named.
 test('a registry folder the process cannot write fails with the sandbox rule, not a bare SQLite message', async () => {
   const home = scratch();
-  expectExit(await cli(home, ['take', 'port', '--run', 'x']), 0);
+  expectExit(await cli(home, ['take', 'port', '--run', 'x'], { env: stubTools({}).env }), 0);
   chmodSync(home, 0o555);
   try {
     const r = await cli(home, ['list']);

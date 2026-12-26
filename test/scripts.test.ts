@@ -2,10 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
+import { scratch } from './helpers.ts';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const SHA = 'a'.repeat(64);
@@ -22,7 +22,7 @@ const stub = (dir: string, name: string, body: string) => writeFileSync(join(dir
 
 // Release-notes gate: a tag without a CHANGELOG section must not publish.
 function notesRepo(changelog: string) {
-  const dir = mkdtempSync(join(tmpdir(), 'dibs scripts '));
+  const dir = scratch('dibs scripts ');
   mkdirSync(join(dir, 'scripts'));
   copyFileSync(join(root, 'scripts/release-notes.sh'), join(dir, 'scripts/release-notes.sh'));
   writeFileSync(join(dir, 'CHANGELOG.md'), changelog);
@@ -64,7 +64,7 @@ test('release notes: a version without a section fails', () => {
 
 // The bump script changes only the url and sha256 lines of the formula it is given.
 const formula = () => {
-  const dir = mkdtempSync(join(tmpdir(), 'dibs formula '));
+  const dir = scratch('dibs formula ');
   const f = join(dir, 'dibs.rb');
   copyFileSync(join(root, 'packaging/dibs.rb'), f);
   return f;
@@ -88,7 +88,7 @@ test('formula bump: refuses a bad version, a bad checksum and a formula without 
   const f = formula();
   assert.equal(bump(f, 'v1.2', SHA).status, 1);
   assert.equal(bump(f, '1.2.3', 'abc').status, 1);
-  const bare = join(mkdtempSync(join(tmpdir(), 'dibs formula ')), 'x.rb');
+  const bare = join(scratch('dibs formula '), 'x.rb');
   writeFileSync(bare, 'class X < Formula\nend\n');
   assert.equal(bump(bare, '1.2.3', SHA).status, 1);
 });
@@ -96,7 +96,7 @@ test('formula bump: refuses a bad version, a bad checksum and a formula without 
 // The rerun workflow must repeat a run that got no machine and leave a real failure red. A stand-in gh answers the job
 // list through the workflow's own --jq filter and logs the rerun it is asked for.
 function rerunStep(jobs: object[], gh: { rerunExit?: number; status?: string; viewExit?: number } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), 'dibs rerun '));
+  const dir = scratch('dibs rerun ');
   const log = join(dir, 'log');
   writeFileSync(log, '');
   writeFileSync(join(dir, 'jobs.json'), JSON.stringify({ jobs }));
@@ -142,7 +142,7 @@ test('rerun: a refused request is an error only when nobody else reran the run',
 // A pre-release must not reach brew, and a tag off main must publish nothing. The version step runs in a scratch
 // repository whose origin/main is one commit behind a side branch.
 function versionStep(tag: string, { repository = 'alexxbo/dibs', offMain = false } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), 'dibs version '));
+  const dir = scratch('dibs version ');
   const env = { PATH: process.env.PATH, HOME: dir, GIT_CONFIG_NOSYSTEM: '1' };
   const git = (...args: string[]) =>
     execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: dir, env });
@@ -186,7 +186,7 @@ test('release: a malformed tag or a commit that is not on main publishes nothing
 // The formula steps against a local bare repository that stands in for the tap: git rewrites the tap's address to it,
 // and ssh is a stand-in that fails, so nothing here can reach the real tap.
 function tap(version: string) {
-  const dir = mkdtempSync(join(tmpdir(), 'dibs tap '));
+  const dir = scratch('dibs tap ');
   const bin = join(dir, 'bin');
   const home = join(dir, 'home');
   const remote = join(dir, 'tap.git');
@@ -293,7 +293,7 @@ test('release: a missing deploy key fails the formula job', () => {
 
 // The public release says that Homebrew lacks the version until the formula job succeeds.
 function note(body: string, result: string) {
-  const dir = mkdtempSync(join(tmpdir(), 'dibs note '));
+  const dir = scratch('dibs note ');
   writeFileSync(join(dir, 'body'), body);
   stub(
     dir,
@@ -340,7 +340,7 @@ test('formula: the first line it rewrites is the first line of the CLI', () => {
 });
 
 function checkFormula(failing: string, env: NodeJS.ProcessEnv = { GITHUB_ACTIONS: 'true' }) {
-  const dir = mkdtempSync(join(tmpdir(), 'dibs brew '));
+  const dir = scratch('dibs brew ');
   mkdirSync(join(dir, 'Formula'));
   writeFileSync(join(dir, 'log'), '');
   stub(

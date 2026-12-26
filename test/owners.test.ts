@@ -4,10 +4,15 @@ import { chmodSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from '
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { gitRoot, processStart, resolveOwner } from '../src/owner.ts';
-import { cli, cliHome, expectExit, json, scratch } from './helpers.ts';
+import { cli, cliHome, expectExit, json, scratch, stubTools } from './helpers.ts';
 
+// The developer's global git config (signing, hooks) is left out: it would prompt for or fail the throwaway commits.
 const git = (cwd: string, ...args: string[]) =>
-  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd, stdio: 'ignore' });
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], {
+    cwd,
+    stdio: 'ignore',
+    env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+  });
 
 function repo() {
   const dir = scratch('dibs repo ');
@@ -15,6 +20,21 @@ function repo() {
   git(dir, 'commit', '-q', '--allow-empty', '-m', 'first');
   return realpathSync(dir);
 }
+
+// Source: a developer whose git signs every commit and fails to sign must still get
+// the scratch repositories these tests need.
+test('scratch repositories commit whatever the global git config says', () => {
+  const hostile = join(scratch('dibs gitcfg '), 'config');
+  writeFileSync(hostile, '[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = /usr/bin/false\n');
+  const before = process.env.GIT_CONFIG_GLOBAL;
+  process.env.GIT_CONFIG_GLOBAL = hostile;
+  try {
+    assert.doesNotThrow(() => repo());
+  } finally {
+    if (before === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+    else process.env.GIT_CONFIG_GLOBAL = before;
+  }
+});
 
 // Source: "default owner becomes the realpath of the git worktree root inside git".
 test('inside git the owner is the realpath of the worktree root, from a subfolder and through a symlink', () => {
@@ -62,13 +82,13 @@ test('CLI: take in a git worktree leases to the checkout, in a plain folder to t
   expectExit(a, 0);
   assert.deepEqual(json(a).leases.map((l: { owner_type: string; owner_id: string }) => [l.owner_type, l.owner_id]), [['checkout', root]]);
 
-  const c = await cli(home, ['take', 'port'], { cwd: scratch('dibs plain ') });
+  const c = await cli(home, ['take', 'port'], { cwd: scratch('dibs plain '), env: stubTools({}).env });
   expectExit(c, 0);
   const lease = json(c).leases[0];
   assert.equal(lease.owner_type, 'process');
   assert.match(lease.owner_id, new RegExp(`^${process.pid}:`));
 
-  const d = await cli(home, ['take', 'port', '--human'], { cwd: root });
+  const d = await cli(home, ['take', 'port', '--human'], { cwd: root, env: stubTools({}).env });
   expectExit(d, 0);
   assert.equal(json(d).leases[0].owner_type, 'human');
 });
