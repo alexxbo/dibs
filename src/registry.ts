@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { closeSync, existsSync, mkdirSync, openSync } from 'node:fs';
+import { closeSync, mkdirSync, openSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Device, Inventory, Limits } from './inventory.ts';
 import { probeDeadline, runningEmulators, simKey, type Platform } from './devices.ts';
