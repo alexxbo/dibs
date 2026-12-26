@@ -251,7 +251,16 @@ once that process has exited and so has the command of the run.
 udid, AVD name or serial.
 
 A process owner is the parent of `dibs`, which is usually a shell. A tool that runs each command in a fresh shell
-should use `--run <id>` or work inside a git worktree. Registry and inventory live in `$DIBS_HOME`, else
+should use `--run <id>` or work inside a git worktree. Outside git, a `dibs` call inside `$(...)` or in the background can
+belong to a short-lived subshell: it sees none of the script's leases, and a lease it takes ends with it. There, pass the
+same `--run <id>` to every `take`, `env` and `give`.
+
+dibs exits 1 rather than act for an owner you did not mean: when `--run` or `--checkout` is empty, and when `--checkout`
+names a path that does not exist (`give` and `env` accept a removed worktree). Without an owner flag it also exits 1 when
+git cannot say whether the folder is in a worktree (it refuses the repository, is not on `PATH`, does not answer in 30 s, or
+the folder is inside `.git` or a bare repository), and, outside git, when the process that called it has already ended. A
+launchd job that runs `dibs` directly outside git therefore needs `--run`. A `dibs run --pool` without `--take` holds no
+lease, so the default owner never stops it. Registry and inventory live in `$DIBS_HOME`, else
 `$MACHINE_HOME`, else `~/.machine`. A registry written by an earlier version is upgraded in place on first use and
 keeps its leases.
 
@@ -507,14 +516,18 @@ A project script that works with and without the tool:
 
 ```sh
 if command -v dibs >/dev/null 2>&1; then
-  dibs take ios:iphone --boot port || exit $?   # exit 2: busy, pick another device
-  trap 'dibs give' EXIT
-  SIM=$(dibs env | sed -n 's/.*"udid": "\(.*\)".*/\1/p' | head -1)   # the leased simulator
+  RUN="e2e-$$"   # one owner for the whole script, also inside $(...) and outside git
+  dibs take ios:iphone --boot port --run "$RUN" || exit $?   # exit 2: busy, pick another device
+  trap 'dibs give --run "$RUN"' EXIT
+  SIM=$(dibs env --run "$RUN" | sed -n 's/.*"udid": "\(.*\)".*/\1/p' | head -1)   # the leased simulator
 else
   SIM="${SIM:?set SIM to the simulator udid you were told to use}"
   echo "tip: install dibs to avoid clashes with other agents: brew install alexxbo/tap/dibs" >&2
 fi
 ```
+
+A `--run` lease does not end with its process. If the script is killed before its `trap` runs, give the lease back with
+`dibs give --run <id>`; `dibs list` shows the id.
 
 ## Build from source
 

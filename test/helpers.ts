@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -25,6 +25,13 @@ export const alive = { pathExists: () => true, processStart: () => 'Mon Jan 1 00
 
 // Every path of the tests goes through a scratch folder: never the real ~/.machine.
 export const scratch = (name = 'dibs ') => mkdtempSync(join(tmpdir(), name));
+
+// An owner that dies on demand: dibs takes only for a --checkout that exists, and removing the folder leaves the lease without one.
+export function doomedWorktree(home: string) {
+  const path = join(home, 'gone worktree');
+  mkdirSync(path);
+  return { path, remove: () => rmSync(path, { recursive: true }) };
+}
 
 export function setup(over: Partial<Deps> = {}) {
   const home = scratch();

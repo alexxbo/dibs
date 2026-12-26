@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { realpathSync, existsSync, statSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 
 export type OwnerType = 'process' | 'checkout' | 'run' | 'human';
 export type Owner = { type: OwnerType; id: string };
@@ -64,32 +64,55 @@ export function parseProcessOwner(id: string): { pid: number; start: string } | 
 }
 
 // Top of the git worktree that contains dir (a linked worktree gives its own root), symlinks resolved; null outside git.
+// Only git's own "no repository here" is null. Any other failure (a refused or broken repository, a hung or missing git)
+// throws: the caller's leases may be the checkout's, and another owner would answer for them without a word.
 export function gitRoot(dir: string): string | null {
   try {
     const top = execFileSync('git', ['rev-parse', '--show-toplevel'], {
       cwd: dir,
       encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: 5_000,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      // No answer refuses the call, so the limit is only for a hung git: a loaded machine's git has taken over 5 s.
+      timeout: 30_000,
+      env: { ...process.env, LC_ALL: 'C' }, // the message is read below
     }).trim();
     return top ? realpathSync(top) : null;
-  } catch {
-    return null; // not a repository, or no git: the caller falls back to the process
+  } catch (e) {
+    const err = e as NodeJS.ErrnoException & { stderr?: string };
+    const said = err.stderr?.trim();
+    // "not a git repository: <path>" without "(or any" is a worktree whose git folder is gone: a failure, not a plain folder.
+    // On any line: git may print traces and warnings before it.
+    if (said && /^fatal: not a git repository \(or any /m.test(said)) return null;
+    const cause = err.code === 'ETIMEDOUT' ? 'git did not answer in 30 s' : err.code === 'ENOENT' ? 'git is not on PATH' : said || err.message;
+    throw new Error(`cannot tell whether ${dir} is in a git worktree: ${cause}. Pass --run <id> or --checkout <path>.`);
   }
 }
+
+// realpath of a folder that may be gone: what is left of it is resolved, so that a removed worktree reached through a symlink
+// (/tmp and /var on macOS) still names the owner its lease was stored under.
+const realPath = (path: string): string => (existsSync(path) ? realpathSync(path) : join(realPath(dirname(path)), basename(path)));
 
 export type OwnerFlags = { run?: string; checkout?: string; human?: boolean };
 
 // Explicit flag first; otherwise the worktree root inside git; otherwise the calling process. The caller of dibs is its
-// parent: dibs itself is gone when the lease is read.
-export function resolveOwner(flags: OwnerFlags, cwd: string, ppid: number = process.ppid): Owner {
+// parent: dibs itself is gone when the lease is read. mayBeGone is for calls that only read or give back: a removed
+// worktree still has leases to return, but a new lease for a missing path would be swept by the next call.
+export function resolveOwner(flags: OwnerFlags, cwd: string, ppid: number = process.ppid, mayBeGone = false): Owner {
+  // An empty value is most often an unset variable; taken as no flag, the call would act for the default owner.
+  if (flags.run === '') throw new Error('--run is empty');
+  if (flags.checkout === '') throw new Error('--checkout is empty');
   const given = [flags.run, flags.checkout, flags.human].filter((v) => v).length;
   if (given > 1) throw new Error('use one of --run, --checkout or --human');
   if (flags.run) return { type: 'run', id: flags.run };
-  if (flags.checkout) return { type: 'checkout', id: existsSync(flags.checkout) ? realpathSync(flags.checkout) : resolve(flags.checkout) };
+  if (flags.checkout) {
+    if (!mayBeGone && !existsSync(flags.checkout)) throw new Error(`--checkout ${flags.checkout} does not exist or cannot be read`);
+    return { type: 'checkout', id: realPath(resolve(flags.checkout)) };
+  }
   if (flags.human) return { type: 'human', id: 'human' };
   const root = gitRoot(cwd);
   if (root) return { type: 'checkout', id: root };
+  // launchd adopts a child whose parent has ended. It never ends, so its lease would not either, and all orphans would share it.
+  if (ppid === 1) throw new Error('the process that called dibs has ended (the parent is now launchd). Pass --run <id>, or work inside a git worktree.');
   let start: string | null;
   try {
     start = processStart(ppid);
