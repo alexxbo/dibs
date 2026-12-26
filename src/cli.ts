@@ -218,7 +218,7 @@ async function main(argv: string[]): Promise<number> {
 
   const out = (v: unknown) => console.log(JSON.stringify(v, null, 2));
   // A pin leaves the id of a listed device as it is, so only a rename helps there. A lease held under a listed id or a pin names no
-  // device after the rename, and another owner could take the device: hence the give first, and the look at dibs list, since anyone may
+  // device after the rename, so dibs env would leave the device out: hence the give first, and the look at dibs list, since anyone may
   // have taken the device after the give. The lease of a device without a pin is found by its udid, AVD name or serial, so that one can
   // be pinned while it is held.
   const warnShared = (e: OwnerEnv, { listed, pin }: Inventory) => {
