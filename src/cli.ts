@@ -181,11 +181,16 @@ async function main(argv: string[]): Promise<number> {
   };
 
   const out = (v: unknown) => console.log(JSON.stringify(v, null, 2));
-  // A pin leaves the id of a listed device as it is, so only a rename helps there. Given back first: a lease held under the old id
-  // names no device after the rename, and another owner could take the device.
-  const warnShared = (e: OwnerEnv, { listed }: Inventory) => {
-    const fix = listed ? 'give one of them back, then rename its id under devices: in inventory.yaml' : 'pin one of them under another id in inventory.yaml';
-    for (const ids of sharedNames(e)) console.error(`dibs: ${ids.join(' and ')} would share one DIBS_DEVICE_ variable, so neither is set: ${fix}`);
+  // A pin leaves the id of a listed device as it is, so only a rename helps there. Given back first: a lease held under a listed id or a
+  // pin names no device after the rename, and another owner could take the device. The lease of a device without a pin is found by its
+  // udid, AVD name or serial, so that one can be pinned while it is held.
+  const warnShared = (e: OwnerEnv, { listed, pin }: Inventory) => {
+    const rename = (key: string) => `give one of them back, then rename its id under ${key}: in inventory.yaml`;
+    for (const ids of sharedNames(e)) {
+      const unpinned = ids.filter((id) => !Object.hasOwn(pin, id));
+      const fix = listed ? rename('devices') : unpinned.length ? `pin ${unpinned.join(' or ')} under another id in inventory.yaml` : rename('pin');
+      console.error(`dibs: ${ids.join(' and ')} would share one DIBS_DEVICE_ variable, so neither is set: ${fix}`);
+    }
   };
   const deps = realDeps(bootedSims, listeningPorts);
   if (values.headless && !values.boot) throw new Error('--headless needs --boot');
