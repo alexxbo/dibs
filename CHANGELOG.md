@@ -83,7 +83,7 @@ All notable changes to this project are documented here. The format follows
 - The Claude Code hook now also refuses `simctl shutdown`, `erase` and `delete`, and `adb emu kill`, also for your own
   device. Run `claude plugin marketplace update dibs` and `claude plugin update dibs-guard@dibs` to get the new hook.
 - The README says to nest different pools in one fixed order: two runs that nest them in opposite order wait for each other until
-  a `--timeout` passes. It also says that a `dibs run` ended by SIGKILL leaves its leases until you give them back.
+  a `--timeout` passes. It also says that a `dibs run` ended by SIGKILL leaves its command running and its leases held.
 - The message of the Claude Code hook also asks for `--run <id>` in a shared worktree.
 - The README starts with what dibs is, the problem it solves, who it is for, an example and the install steps, before the reference.
   The package and the Homebrew formula describe dibs in the same plain words.
