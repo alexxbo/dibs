@@ -350,7 +350,7 @@ test('two held listed ids that would share a variable get none, and the rename t
   const run = await cli(home, ['run', '--take', 'phone', '--run', 'a', '--', 'env'], { env });
   expectExit(run, 0);
   assert.deepEqual(holdings(run.stdout), { DIBS_DEVICE_PHONE: '00008030-001A2B3C4D5E802E', DIBS_PORTS: '' });
-  for (const r of [run, await dibs('env')]) assert.match(r.stderr, /^dibs: a\.b and a_b would share .*: give one of them back, then rename its id under devices: in inventory\.yaml$/m);
+  for (const r of [run, await dibs('env')]) assert.match(r.stderr, /^dibs: a\.b and a_b would share .*: give one of them back and, once dibs list shows no lease of it, rename its id under devices: in inventory\.yaml$/m);
 
   expectExit(await dibs('give', 'a_b'), 0);
   writeFileSync(join(home, 'inventory.yaml'), listing('second'));
@@ -367,10 +367,48 @@ test('two held discovered ids that would share a variable get none, and the pin 
   expectExit(await dibs('take', 'Pixel_10', 'Pixel.10'), 0);
   const before = await dibs('env', '--format', 'sh');
   assert.doesNotMatch(before.stdout, /DIBS_DEVICE_/);
-  assert.match(before.stderr, /^dibs: Pixel\.10 and Pixel_10 would share .*: pin one of them under another id in inventory\.yaml$/m);
+  assert.match(before.stderr, /^dibs: Pixel\.10 and Pixel_10 would share .*: pin Pixel\.10 or Pixel_10 under another id in inventory\.yaml$/m);
 
   writeFileSync(join(home, 'inventory.yaml'), 'pin: {ci-droid: Pixel.10}\n');
   const after = await dibs('env', '--format', 'sh');
   assert.equal(after.stderr, '');
   assert.match(after.stdout, /^export DIBS_DEVICE_CI_DROID='Pixel\.10'\nexport DIBS_DEVICE_PIXEL_10='Pixel_10'$/m);
+});
+
+// A lease held under a pin names no device once the pin is renamed, and another owner could take the device: the message must not lead there.
+const pinnedAs = (pins: string) => {
+  const home = cliHome(`pin: ${pins}\n`);
+  const { env } = stubDiscovery({ simctl: { devices: {} }, capabilities: {}, xctrace: '', avds: ['Pixel_10', 'Pixel_9'] });
+  return { leased: () => resources(home, env), dibs: (...args: string[]) => cli(home, args, { env }), pin: (next: string) => writeFileSync(join(home, 'inventory.yaml'), `pin: ${next}\n`) };
+};
+
+test('two held pins that would share a variable: dibs asks to give one back before its rename, and both stay with their owner', async () => {
+  const { dibs, pin, leased } = pinnedAs('{ci-droid: Pixel_10, ci_droid: Pixel_9}');
+  expectExit(await dibs('take', 'ci-droid', 'ci_droid', '--run', 'a'), 0);
+  assert.match((await dibs('env', '--run', 'a')).stderr, /^dibs: ci-droid and ci_droid would share .*: give one of them back and, once dibs list shows no lease of it, rename its id under pin: in inventory\.yaml$/m);
+
+  expectExit(await dibs('give', 'ci_droid', '--run', 'a'), 0);
+  expectExit(await dibs('take', 'ci_droid', '--run', 'b'), 0); // faster than the rename: the list tells the reader to leave the pin
+  assert.deepEqual(await leased(), ['ci-droid', 'ci_droid']);
+  expectExit(await dibs('take', 'ci_droid', '--run', 'a'), 2);
+  expectExit(await dibs('give', 'ci_droid', '--run', 'b'), 0);
+  assert.deepEqual(await leased(), ['ci-droid']);
+  pin('{ci-droid: Pixel_10, second: Pixel_9}');
+  expectExit(await dibs('take', 'second', '--run', 'a'), 0);
+  const after = await dibs('env', '--run', 'a', '--format', 'sh');
+  assert.equal(after.stderr, '');
+  assert.match(after.stdout, /^export DIBS_DEVICE_CI_DROID='Pixel_10'\nexport DIBS_DEVICE_SECOND='Pixel_9'$/m);
+  for (const avd of ['Pixel_10', 'Pixel_9']) expectExit(await dibs('take', avd, '--run', 'b'), 2);
+});
+
+test('a held pin and a held AVD name that would share a variable: dibs names the one to pin, and both stay with their owner', async () => {
+  const { dibs, pin } = pinnedAs('{pixel-10: Pixel_9}');
+  expectExit(await dibs('take', 'pixel-10', 'Pixel_10', '--run', 'a'), 0);
+  assert.match((await dibs('env', '--run', 'a')).stderr, /^dibs: Pixel_10 and pixel-10 would share .*: pin Pixel_10 under another id in inventory\.yaml$/m);
+
+  pin('{pixel-10: Pixel_9, second: Pixel_10}');
+  const after = await dibs('env', '--run', 'a', '--format', 'sh');
+  assert.equal(after.stderr, '');
+  assert.match(after.stdout, /^export DIBS_DEVICE_SECOND='Pixel_10'\nexport DIBS_DEVICE_PIXEL_10='Pixel_9'$/m);
+  for (const avd of ['Pixel_10', 'Pixel_9']) expectExit(await dibs('take', avd, '--run', 'b'), 2);
 });
