@@ -217,10 +217,10 @@ export function stubDiscovery(o: { simctl: unknown; capabilities: Record<string,
 // listed after a kill, silent on its console, as a real one does for about 1500, and longer while its process runs on), slow-exit.txt
 // (ms its process runs on after a SIGTERM or a kill; a real one takes about 2000 after a kill), fail-adb.txt (adb exits 1), hold-listing.txt (while it exists, a started emulator runs but neither adb nor its ports show it), fail-load.txt and silent-load.txt (a saved state that exists does not load, or the emulator
 // starts without saying it loaded one), refuse-save.txt (what the console answers to a save), fail-delete.txt (the udid or runtime id that simctl cannot delete), hold-shutdown.txt (while it exists, a
-// shutdown or a kill does not answer and the device runs on) and hold.txt (xcrun commands, one per line, that do not answer until their
-// line is gone), boot-raced.txt (a simctl boot boots the simulator and answers 149, already booted, as when another call won the race)
-// and shutdown-already.txt (a simctl shutdown answers with the code in the file and changes nothing, as for a simulator that is
-// shut down already). Every call is appended to calls.log before it is held.
+// shutdown or a kill does not answer and the device runs on) and hold.txt (xcrun and emulator commands, one per line, that do not answer until their
+// line is gone; an xcrun one is named without `xcrun`), boot-raced.txt (a simctl boot boots the simulator and answers 149, already booted,
+// as when another call won the race) and shutdown-already.txt (a simctl shutdown answers with the code in the file and changes nothing,
+// as for a simulator that is shut down already). Every call is appended to calls.log before it is held.
 // The stand-in emulator writes ended-<pid>.txt as its process ends. A signal cannot tell a test that: it also succeeds on an ended process
 // whose parent has not read its end yet, and in dibs run --boot that parent is dibs.
 // The stand-in emulator stays alive until `adb emu kill` ends it, as a real one does, or until the test process that made
@@ -236,13 +236,13 @@ export function stubLifecycle(o: Parameters<typeof stubDiscovery>[0] & { runtime
   writeFileSync(join(state, 'session.txt'), o.aqua === false ? 'Background' : 'Aqua');
   writeFileSync(join(t.bin, 'data', 'runtimes.json'), JSON.stringify(o.runtimes ?? {}));
   const node = (name: string, body: string) => {
-    writeFileSync(join(t.bin, name), `#!${process.execPath}\nconst fs = require('node:fs');\nconst bin = ${JSON.stringify(t.bin)};\nconst state = bin + '/state';\nconst data = bin + '/data';\nconst log = (s) => fs.appendFileSync(bin + '/calls.log', s + '\\n');\nconst args = process.argv.slice(2);\nconst read = (f, d = '') => { try { return fs.readFileSync(state + '/' + f, 'utf8'); } catch { return d; } };\nconst has = (f) => fs.existsSync(state + '/' + f);\nconst emus = () => JSON.parse(read('emus.json', '{}'));\n// Renamed into place: another stand-in may read it at any moment.\nconst saveEmus = (e) => { const tmp = state + '/emus.' + process.pid; fs.writeFileSync(tmp, JSON.stringify(e)); fs.renameSync(tmp, state + '/emus.json'); };\nconst booted = () => read('ios-booted.txt').split('\\n').filter(Boolean);\nconst saveBooted = (b) => fs.writeFileSync(state + '/ios-booted.txt', b.join('\\n'));\nconst endWithTest = () => { try { process.kill(${process.pid}, 0); } catch { process.exit(); } };\nconst heldShutdown = () => { for (; has('hold-shutdown.txt'); endWithTest()) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20); };\n${body}`);
+    writeFileSync(join(t.bin, name), `#!${process.execPath}\nconst fs = require('node:fs');\nconst bin = ${JSON.stringify(t.bin)};\nconst state = bin + '/state';\nconst data = bin + '/data';\nconst log = (s) => fs.appendFileSync(bin + '/calls.log', s + '\\n');\nconst args = process.argv.slice(2);\nconst read = (f, d = '') => { try { return fs.readFileSync(state + '/' + f, 'utf8'); } catch { return d; } };\nconst has = (f) => fs.existsSync(state + '/' + f);\nconst emus = () => JSON.parse(read('emus.json', '{}'));\n// Renamed into place: another stand-in may read it at any moment.\nconst saveEmus = (e) => { const tmp = state + '/emus.' + process.pid; fs.writeFileSync(tmp, JSON.stringify(e)); fs.renameSync(tmp, state + '/emus.json'); };\nconst booted = () => read('ios-booted.txt').split('\\n').filter(Boolean);\nconst saveBooted = (b) => fs.writeFileSync(state + '/ios-booted.txt', b.join('\\n'));\nconst endWithTest = () => { try { process.kill(${process.pid}, 0); } catch { process.exit(); } };\nconst held = (cmd) => { for (; read('hold.txt').split('\\n').some((h) => h && cmd.startsWith(h)); endWithTest()) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20); };\nconst heldShutdown = () => { for (; has('hold-shutdown.txt'); endWithTest()) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20); };\n${body}`);
     chmodSync(join(t.bin, name), 0o755);
   };
   node('xcrun', `
 log('xcrun ' + args.join(' '));
 const cmd = args.join(' ');
-for (; read('hold.txt').split('\\n').some((h) => h && cmd.startsWith(h)); endWithTest()) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+held(cmd);
 const patched = (file) => { const j = JSON.parse(fs.readFileSync(data + '/' + file, 'utf8')); for (const ds of Object.values(j.devices)) for (const d of ds) d.state = booted().includes(d.udid) ? 'Booted' : 'Shutdown'; return j; };
 if (cmd === 'simctl list -j') { const j = patched('simctl.json'); console.log(JSON.stringify(j)); }
 else if (cmd === 'simctl list devices -j') console.log(JSON.stringify(patched('simctl.json')));
@@ -284,6 +284,7 @@ else if (args[0] === '-s') {
 `);
   node('emulator', `
 log('emulator ' + args.join(' '));
+held('emulator ' + args.join(' '));
 if (args[0] === '-list-avds') { process.stdout.write(fs.readFileSync(data + '/avds.txt', 'utf8')); process.exit(0); }
 const avd = args[args.indexOf('-avd') + 1];
 const port = args[args.indexOf('-port') + 1];

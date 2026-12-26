@@ -150,26 +150,25 @@ test('a take --boot of a device another call of its holder has not started yet b
 });
 
 // Source: review of the same change; the failing call looked for boots of other calls before it gave its leases back, and missed a take
-// that was still probing under the write lock.
-test('a call that is still probing when another call of its holder fails keeps its lease and boots its device', async () => {
+// that was still probing.
+test('a call that is still probing when another call of its holder fails ends with its lease and boots its device', async () => {
   const m = machine();
   const probes = () => calls(m, /simctl list devices -j/).length;
   m.tools.set('fail-boot.txt');
   m.tools.set('hold.txt', 'simctl boot');
-  const first = m.watched(['take', SE, 'Pixel_10', '--boot', '--run', 'b']);
+  const first = m.dibs(['take', SE, 'Pixel_10', '--boot', '--run', 'b']);
   await until('the first call boots the simulator', () => calls(m, /simctl boot /).length === 1);
   const before = probes();
   m.tools.set('hold.txt', 'simctl boot\nsimctl list devices -j');
-  // A dibs run, because a plain take probes for idle devices once before it takes the lock. Its command ends after 30 s at the latest.
+  // A dibs run, because a plain take also probes for idle devices before its own probe. Its command ends after 30 s at the latest.
   const go = join(m.home, 'go.txt');
   const command = ['/bin/sh', '-c', 'i=0; while [ ! -e "$1" ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done', 'sh', go];
   const second = m.dibs(['run', '--take', 'Pixel_10', '--boot', '--run', 'b', '--', ...command]);
-  await until('the second call probes under the write lock', () => probes() === before + 1);
-  const asked = first.began();
+  await until('the second call probes', () => probes() === before + 1);
   m.tools.set('hold.txt', 'simctl list devices -j');
-  await until('the first call has failed and waits for the lock', () => first.began() > asked);
+  // The probe holds no lock, so the first call fails and gives the shared lease back while the second still waits for its answer.
+  expectExit(await first, 13);
   m.tools.set('hold.txt');
-  expectExit(await first.ended, 13);
   await until('the second call has booted the phone', () => Object.values(m.tools.emus()).includes('Pixel_10'));
   assert.deepEqual(json(await m.dibs(['list'])).leases.map((l: { resource: string }) => l.resource), ['Pixel_10']);
   writeFileSync(go, '');

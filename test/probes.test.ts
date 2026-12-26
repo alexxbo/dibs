@@ -98,24 +98,23 @@ test('a probe error stops the take and leases nothing, also for the resources th
   assert.deepEqual(list(db, alive), []);
 });
 
-// Source: "the booted state is checked again under the write lock".
-test('the booted state is read while the write lock is held', () => {
-  const { db, deps, home } = setup();
-  const other = new DatabaseSync(join(home, 'leases.db'), { timeout: 0 });
-  let locked = '';
-  take(db, inv, { type: 'run', id: '1' }, ['iphone-16'], null, {
-    ...deps,
+// Source: "the booted state is checked again under the write lock". The probe itself holds no lock (audit findings leases-7 and
+// cli-1), so what is checked there is the boot record: the probe is asked again when dibs has booted or shut the device down.
+test('a device that dibs shut down while the take probed is probed again, not refused', () => {
+  let probes = 0;
+  const { db, deps, home } = setup({
     booted: () => {
-      try {
-        other.exec('BEGIN IMMEDIATE');
-        other.exec('ROLLBACK');
-      } catch (e) {
-        locked = (e as Error).message;
-      }
-      return new Set();
+      if (probes++) return new Set();
+      const reap = new DatabaseSync(join(home, 'leases.db'), { timeout: 0 });
+      reap.exec('DELETE FROM booted'); // the shutdown of the idle device ends
+      reap.close();
+      return new Set([inv.devices[0]!.udid!]);
     },
   });
-  assert.match(locked, /locked/);
+  db.prepare("INSERT INTO booted (key, resource, platform, booted_at, idle_since, due) VALUES (?, 'iphone-16', 'ios', '2026-11-16T00:00:00Z', '2026-11-16T00:00:00Z', 0)").run(inv.devices[0]!.udid!);
+
+  assert.equal(code(() => take(db, inv, { type: 'run', id: '1' }, ['iphone-16'], null, deps)), 'ok');
+  assert.equal(probes, 2);
 });
 
 test('CLI: take of an Android emulator without adb exits 8 with the tool in the detail; an iOS take on the same PATH works', async () => {
@@ -128,7 +127,7 @@ test('CLI: take of an Android emulator without adb exits 8 with the tool in the 
   expectExit(await cli(home, ['take', 'sim', '--run', '1'], { env: bare }), 0);
 });
 
-// Source: the probes run under the write lock, which other callers wait 15 s for.
+// Source: a probe that has to be made under the write lock must end before the 15 s other callers wait for it.
 test('the probes of one call share a budget below the lock wait, and a spent budget fails before any tool starts', () => {
   assert.ok(PROBE_BUDGET_MS < 15_000);
   const bin = scratch('dibs ok ');
@@ -157,4 +156,19 @@ test('a registry another connection holds locked is registry-locked', () => {
     db.exec('ROLLBACK');
   }
   assert.equal(tx(waiter, () => 1), 1);
+});
+
+// Source: audit findings cli-2 and cli-11: a probe ends at its limit, and a long answer is not a slow one.
+test('a tool that ignores SIGTERM is ended at its limit all the same', () => {
+  const bin = scratch('dibs stubborn ');
+  script(bin, 'xcrun', "trap '' TERM; exec sleep 20");
+  const started = Date.now();
+  assert.equal(withPath(`${bin}:/bin`, () => kind(() => bootedSims(new Set(['ios']), undefined, 300))), 'probe-failed/timeout');
+  assert.ok(Date.now() - started < 10_000);
+});
+
+test('a simctl answer over 1 MiB is read', () => {
+  const bin = scratch('dibs big ');
+  script(bin, 'xcrun', `head -c 2000000 /dev/zero | tr '\\0' ' '; echo '{"devices":{"iOS":[{"udid":"UDID-1","state":"Booted"}]}}'`);
+  assert.deepEqual([...withPath(`${bin}:/usr/bin:/bin`, () => bootedSims(new Set(['ios'])))], ['UDID-1']);
 });

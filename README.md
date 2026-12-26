@@ -287,7 +287,7 @@ lease, so the default owner never stops it. Registry and inventory live in `$DIB
 keeps its leases.
 
 Leases never wait unless you pass `--wait`: a busy resource fails at once with the holder named, so an agent can pick another
-device. `--wait <sec>` retries the same take for you, with no queue. `dibs run` waits for a free pool slot up to `--timeout` seconds (default 1800) and exits with the
+device. `--wait <sec>` retries the same take for you, with no queue, also after exit 11 (the registry stayed locked). `dibs run` waits for a free pool slot up to `--timeout` seconds (default 1800) and exits with the
 command's own code. A nested `dibs run` of a pool the process tree already holds runs at once. A slot of a dead holder
 is freed, also when another program has the holder's process id by now.
 
@@ -478,7 +478,7 @@ listed or pinned twice, or when a udid, AVD name or number is not one that dibs 
 | 8 | A probe failed: `simctl`, `adb` or `lsof` is missing, did not answer in 10 s or gave unreadable output |
 | 9 | `give` or `save` of an id that holds no lease, or `give` of a class or port word that matches no lease of yours; nothing was released or saved |
 | 10 | `doctor` has findings |
-| 11 | The registry stayed locked for 15 s |
+| 11 | The registry stayed locked for 15 s; run the call again. After `take --boot` or `dibs run`, check `dibs list` first and give back what is still yours; the command of `dibs run` may have run already |
 | 12 | `adopt` of a device that is not booted; `save` of an emulator that dibs did not start or that has not finished booting |
 | 13 | `take --boot`: the device did not boot, its lease ended while dibs booted, or with `--saved` it could not be started from its saved state; nothing it started or leased is left, except a device whose lease it had lost by then, or what another call of the same owner uses |
 | 14 | `take --boot`: the boot would pass `limits.max_booted` or the memory budget |
@@ -500,10 +500,10 @@ Success prints JSON on stdout:
 
 - `take` and `give` print `{ "leases": [...] }` with the leases taken or given. `take --boot` adds `"booted": [ { "resource", "platform", "serial" } ]` for the devices it booted (`serial` is null for iOS); `give` adds `"shutdown": [ { "resource", "ok", "error"? } ]` when it shut down a device. A shutdown that failed exits 8 and is retried by the next `reap`. A port lease has `resource` `port:<number>`.
 - `list` prints `{ "leases": [...], "pools": [ { "pool", "pid", "owner_type", "owner_id", "command", "started_at" } ] }`.
-- `devices` prints `{ "devices": [ { "id", "platform", "type", "class", "name", "runtime"?, "state", "udid"?, "avd"?, "serial"?, "tags"?, "alias"?, "lease": <lease or null> } ], "warnings": [...] }`. `class` is null when the device fits no class; `state` is `booted`, `shutdown` or `transitional`, and `unknown` for a device of a `devices:` list that discovery does not find, whose `class` is `null` and `name` is its `id`; `alias` is the `pin` of a device of a `devices:` list, whose `id` stays the listed one; a platform whose tool is not installed is left out with a warning.
+- `devices` prints `{ "devices": [ { "id", "platform", "type", "class", "name", "runtime"?, "state", "udid"?, "avd"?, "serial"?, "tags"?, "alias"?, "lease": <lease or null> } ], "warnings": [...] }`. `class` is null when the device fits no class; `state` is `booted`, `shutdown` or `transitional`, and `unknown` for a device of a `devices:` list that discovery does not find, whose `class` is `null` and `name` is its `id`; `alias` is the `pin` of a device of a `devices:` list, whose `id` stays the listed one; a platform whose tool is not installed, or does not answer, is left out with a warning.
 - `adopt` prints `{ "leases": [<lease>] }`.
 - `save` prints `{ "resource", "state", "serial" }`; `state` is `dibs_headless` or `dibs_window`.
-- `env` prints `{ "owner", "devices": [ { "id", "platform", "type", "udid"?, "avd"?, "serial"?, "booted_serial"? } ], "ports": [ { "port", "derived_from" } ] }`; with `--format sh` it prints `export` lines, after one `unset` line for the `DIBS_DEVICE_*`, `DIBS_SERIAL_*`, `DIBS_PORT` and `DIBS_PORT_PLUS_*` variables of the caller that the owner no longer holds. Two held ids that differ only in case or punctuation would share a variable: neither is set, and `dibs` says so on stderr.
+- `env` prints `{ "owner", "devices": [ { "id", "platform", "type", "udid"?, "avd"?, "serial"?, "booted_serial"? } ], "ports": [ { "port", "derived_from" } ] }`, plus `"warnings"` when a platform of a lease could not be listed; with `--format sh` it prints `export` lines, after one `unset` line for the `DIBS_DEVICE_*`, `DIBS_SERIAL_*`, `DIBS_PORT` and `DIBS_PORT_PLUS_*` variables of the caller that the owner no longer holds. Two held ids that differ only in case or punctuation would share a variable: neither is set, and `dibs` says so on stderr.
 - `reap` prints `{ "shutdown": [ { "resource", "ok", "error"? } ] }`.
 - `doctor` prints `{ "swept": [...], "fixed": [...], "freed_slots"?: [<pool slot, as in list>], "deleted"?: [ { "kind", "id" } ], "findings": [ { "kind", "resource"?, "message", "detail"? } ] }` and exits 10 while there are findings. `deleted` is there when a delete flag had something to delete, and lists only what is gone: it is empty when every delete failed. The kind `stale-skill` names an installed agent skill that differs from the shipped one, with `detail` `{ target }`.
 - `prune` prints `{ "leases": [...] }` with the leases of dead owners it dropped.

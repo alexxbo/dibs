@@ -186,3 +186,13 @@ test('a pid that exists but whose start time ps cannot print is an error, never 
     process.env.PATH = before;
   }
 });
+
+// Source: audit review note: a loaded Mac answers ps slowly, and the default owner must not be refused for that.
+test('CLI: outside git a take gets its process owner from a ps that answers after 6 s', async () => {
+  const bin = scratch('dibs slow ps ');
+  writeFileSync(join(bin, 'ps'), '#!/bin/sh\nsleep 6\nexec /bin/ps "$@"\n');
+  chmodSync(join(bin, 'ps'), 0o755);
+  const r = await cli(cliHome(), ['take', 'phone'], { cwd: scratch('dibs plain '), env: { PATH: `${bin}:/usr/bin:/bin` } });
+  expectExit(r, 0);
+  assert.match(json(r).leases[0].owner_id, new RegExp(`^${process.pid}:`));
+});

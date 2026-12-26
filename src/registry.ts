@@ -189,6 +189,7 @@ export function openRegistry(home: string): DatabaseSync {
     return db;
   } catch (e) {
     db?.close();
+    if (/locked|busy/i.test((e as Error).message)) throw new MachineError('registry-locked', LOCKED);
     // A sandbox that lets the agent write leases.db but not its folder stops SQLite from creating -wal and -shm. The
     // bare "unable to open database file" names neither the cause nor the fix.
     if (/unable to open|readonly|read-only|disk I\/O|not permitted|permission/i.test((e as Error).message))
@@ -197,13 +198,15 @@ export function openRegistry(home: string): DatabaseSync {
   }
 }
 
+const LOCKED = 'the registry stayed locked by another process for 15 s';
+
 // Inside a transaction of the caller, `fn` joins it: steps that must not be seen apart are wrapped in one by whoever combines them.
 export function tx<T>(db: DatabaseSync, fn: () => T): T {
   if (db.isTransaction) return fn();
   try {
     db.exec('BEGIN IMMEDIATE');
   } catch (e) {
-    if (/locked|busy/i.test((e as Error).message)) throw new MachineError('registry-locked', 'the registry stayed locked by another process for 15 s');
+    if (/locked|busy/i.test((e as Error).message)) throw new MachineError('registry-locked', LOCKED);
     throw e;
   }
   try {
@@ -458,6 +461,39 @@ export function basePorts(ports: HeldPort[], asked: number[] = []): number[] {
     .sort((a, b) => has(b).length - has(a).length || above(b).length - above(a).length || a - b);
 }
 
+// The boot records of these devices. A boot or a shutdown by dibs changes them, a lease alone does not.
+const bootRecords = (db: DatabaseSync, keys: Set<string>): string =>
+  JSON.stringify(bootRows(db).filter((r) => keys.has(r.key)).map((r) => [r.key, r.booted_at, r.due]));
+
+// Asks the probes without the write lock, so a slow tool delays only its own call, then runs `decide` under the lock. An answer is
+// used only while the boot records of `keys` are as they were before the probes were asked: a device that dibs has booted or shut
+// down since would be judged by a stale answer. `check` runs under the lock before each use of it, and throws when the call has its
+// answer without probes. Records that changed under two probes in a row are probed a third time under the lock, so the call ends.
+function probeAndLock<P, T>(db: DatabaseSync, keys: Set<string>, check: () => void, probe: () => P, decide: (seen: P) => T): T {
+  for (let attempt = 0; ; attempt++) {
+    const before = tx(db, () => (check(), bootRecords(db, keys)));
+    const early = attempt < 2 ? { seen: probe() } : null;
+    const done = tx(db, () => {
+      check();
+      if (early && bootRecords(db, keys) !== before) return null;
+      return { out: decide(early ? early.seen : probe()) };
+    });
+    if (done) return done.out;
+  }
+}
+
+// Asks now and answers later, also with the error: a probe that only some outcomes need must not fail the others.
+function settle<T>(fn: () => T): () => T {
+  try {
+    const value = fn();
+    return () => value;
+  } catch (e) {
+    return () => {
+      throw e;
+    };
+  }
+}
+
 const holder = (l: Lease) => `${l.resource} (${l.owner_type} ${l.owner_id})`;
 // A failed call keeps its lease until it has shut the device down. The device is busy for its owner too: it would go away under the new holder.
 const ending = (db: DatabaseSync, l: Lease, deps: Pick<Deps, 'processStart'>): boolean =>
@@ -469,7 +505,7 @@ const PORT_PLUS = /^port\+(\d+)$/;
 // which must be free too (Maestro next to Metro); `a|b` means "the first free of a and b": not leased by another owner
 // and not booted without a lease, an own lease first (two runs share a device kind).
 // An owner that already holds ports gets them again, so a retried take never grows the lease set.
-// The probes run under the write lock: a device booted between a probe and the insert would be leased twice.
+// The probes run before the write lock, see probeAndLock.
 // What a take created (`created`) and, with `boot`, what it must boot, both filled by take; the caller boots the targets after the lock
 // is released, since a boot takes minutes. `rows` are the records of the targets to start as this take leaves them: another call of the
 // owner may plan the same devices as soon as the lock is free, and only the records tell its boots from the ones of this call.
@@ -532,29 +568,55 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
   const candidates = [...new Set(groups.flatMap((g) => g.ids))].map((n) => devices.get(n)!);
   const platforms = new Set(candidates.filter((d) => simKey(d)).map((d) => d.platform));
 
-  return tx(db, () => {
+  const get = db.prepare('SELECT * FROM leases WHERE resource = ?');
+  const leaseOf = (n: string) => deviceKeys(devices.get(n)!).map((k) => get.get(k) as Lease | undefined).find(Boolean);
+  const check = () => {
     sweep(db, deps);
-    const get = db.prepare('SELECT * FROM leases WHERE resource = ?');
-    const leaseOf = (n: string) => deviceKeys(devices.get(n)!).map((k) => get.get(k) as Lease | undefined).find(Boolean);
-    // A named device someone else holds is busy whatever the probes say: answer before running them, so a busy take
-    // (and each retry of take --wait) does not hold the write lock for simctl, adb and lsof.
+    // A named device someone else holds is busy whatever the probes say: answer before running them.
     const early = single.map(leaseOf).filter((l): l is Lease => !!l && (!same(l, owner) || ending(db, l, deps)));
     if (early.length) throw new MachineError('busy', `busy: ${early.map((l) => holder(l) + (same(l, owner) ? ' is being shut down' : '')).join(', ')}`, early);
+  };
+  const portsWanted = bare > 0;
+  const recordId = (r: BootRow) => `${r.key} ${r.booted_at}`;
+  const probe = () => {
     const deadline = probeDeadline();
     const booted = platforms.size ? deps.booted(platforms, deadline) : new Set<string>();
-    const portsWanted = bare > 0;
-    let listened: Set<number> | null = portsWanted ? deps.listening(deadline) : null;
-    const listening = listened ?? new Set<number>();
+    // The record of a device that no longer runs is dropped, unless its boot may still be in progress or the device is leased. One
+    // that runs although the probe missed it counts as booted, so it is neither started a second time nor taken for shut down.
+    const bootWindow = Math.min(BOOT_GRACE_MS, plan ? plan.limits.boot_timeout_sec * 1000 : BOOT_GRACE_MS);
+    const gone = new Set<string>();
+    for (const r of bootRows(db)) {
+      if (!platforms.has(r.platform) || booted.has(r.key) || Date.parse(deps.now()) - Date.parse(r.booted_at) <= bootWindow) continue;
+      if (stillRuns(r, deps, deadline)) booted.add(r.key);
+      else gone.add(recordId(r));
+    }
+    const listened = portsWanted ? deps.listening(deadline) : null;
+    // What planBoots needs is asked here too: the other platform's running devices for the cap, and the ports for a console port.
+    const toBoot = plan?.boot ? candidates.filter((d) => simKey(d) && !booted.has(simKey(d)!)) : [];
+    const running = settle(() => {
+      const all = new Set(booted);
+      for (const p of toBoot.length ? (['ios', 'android'] as const) : []) {
+        if (platforms.has(p)) continue;
+        // A Mac without the other platform's tool has none of its devices running.
+        try {
+          for (const k of deps.booted(new Set([p]), deadline)) all.add(k);
+        } catch (e) {
+          if (!(e instanceof MachineError) || (e.detail as { kind?: string } | undefined)?.kind !== 'missing') throw e;
+        }
+      }
+      return all;
+    });
+    const consolePorts = toBoot.some((d) => d.platform === 'android') ? settle(() => listened ?? deps.listening(deadline)) : () => listened ?? new Set<number>();
+    return { booted, gone, listening: listened ?? new Set<number>(), running, consolePorts };
+  };
+  const keys = new Set(candidates.flatMap((d) => simKey(d) ?? []));
+
+  return probeAndLock(db, keys, check, probe, ({ booted, gone, listening, running, consolePorts }) => {
     const toolBooted = deps.toolBooted?.() ?? new Set<string>();
     const rows = bootRows(db);
-    // A row of a device that no longer runs is dropped, unless its boot may still be in progress or the device is leased. One that runs
-    // although the probe missed it counts as booted, so it is neither started a second time nor taken for shut down.
-    const bootWindow = Math.min(BOOT_GRACE_MS, plan ? plan.limits.boot_timeout_sec * 1000 : BOOT_GRACE_MS);
     for (const r of rows) {
-      const age = Date.parse(deps.now()) - Date.parse(r.booted_at);
-      if (!platforms.has(r.platform) || booted.has(r.key) || age <= bootWindow) continue;
-      if (stillRuns(r, deps, deadline)) booted.add(r.key);
-      else if (age > BOOT_GRACE_MS && ![r.resource, r.key].some((n) => get.get(n))) db.prepare('DELETE FROM booted WHERE key = ?').run(r.key);
+      const old = gone.has(recordId(r)) && Date.parse(deps.now()) - Date.parse(r.booted_at) > BOOT_GRACE_MS;
+      if (old && ![r.resource, r.key].some((n) => get.get(n))) db.prepare('DELETE FROM booted WHERE key = ?').run(r.key);
     }
     const toolKeys = new Set(rows.map((r) => r.key));
     // A device dibs booted itself and nobody holds is free although it runs.
@@ -614,7 +676,7 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
     }
 
     const now = deps.now();
-    if (plan?.boot) planBoots(db, inv, sims, mine, booted, platforms, deadline, deps, plan, () => (listened ??= deps.listening(deadline)), now);
+    if (plan?.boot) planBoots(db, inv, sims, mine, booted, running, deps, plan, consolePorts, now);
     const out: Lease[] = [];
     const add = (resource: string, base: number | null) => {
       const l = insertLease(db, { resource, owner_type: owner.type, owner_id: owner.id, note, taken_at: now, base_port: base }, deps);
@@ -667,7 +729,7 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
 // Decides which of the leased simulators and emulators must be booted, refuses a boot past the cap or the memory
 // budget, and writes a row per target (with an emulator's console port) so the boot is accounted for from its start.
 function planBoots(
-  db: DatabaseSync, inv: Inventory, sims: Device[], mine: string[], booted: Set<string>, probed: Set<Platform>, deadline: number, deps: Deps,
+  db: DatabaseSync, inv: Inventory, sims: Device[], mine: string[], booted: Set<string>, allRunning: () => Set<string>, deps: Deps,
   plan: BootPlan, listening: () => Set<number>, now: string,
 ): void {
   // A device whose row is within its boot window may still be booting for an earlier call of this owner (a retry after a
@@ -696,16 +758,7 @@ function planBoots(
   }
   const todo = sims.filter((d) => !booted.has(simKey(d)!) && !planned.has(simKey(d)!));
   if (todo.length === 0) return;
-  const running = new Set(booted);
-  for (const p of ['ios', 'android'] as const) {
-    if (probed.has(p)) continue;
-    // A Mac without the other platform's tool has none of its devices running.
-    try {
-      for (const k of deps.booted(new Set([p]), deadline)) running.add(k);
-    } catch (e) {
-      if (!(e instanceof MachineError) || (e.detail as { kind?: string } | undefined)?.kind !== 'missing') throw e;
-    }
-  }
+  const running = allRunning();
   const platformOf = new Map(inv.devices.flatMap((d) => (simKey(d) ? [[simKey(d)!, d.platform] as const] : [])));
   const count: Running = { ios: 0, android: 0 };
   for (const k of running) count[platformOf.get(k) ?? (UUID.test(k) ? 'ios' : 'android')]++;
@@ -767,7 +820,8 @@ function savedTarget(
 }
 
 // `take --wait`: the same call again until it stops being busy or the time is up. No queue: whoever calls first after
-// a give wins, as with a plain take. Only a busy answer is retried; a probe error or a refusal is final.
+// a give wins, as with a plain take. A busy answer is retried, and a locked registry, which another try can find free; a probe
+// error or a refusal is final.
 export async function takeWaiting(
   attempt: () => Lease[], waitSec: number, sleepMs: (ms: number) => Promise<void>, nowMs: () => number = Date.now,
 ): Promise<Lease[]> {
@@ -776,7 +830,7 @@ export async function takeWaiting(
     try {
       return attempt();
     } catch (e) {
-      if (!(e instanceof MachineError) || e.code !== 'busy' || nowMs() >= deadline) throw e;
+      if (!(e instanceof MachineError) || (e.code !== 'busy' && e.code !== 'registry-locked') || nowMs() >= deadline) throw e;
     }
     await sleepMs(Math.min(1000, Math.max(0, deadline - nowMs())));
   }
@@ -871,16 +925,22 @@ export function adopt(db: DatabaseSync, inv: Inventory, owner: Owner, id: string
   id = d.id;
   const key = simKey(d);
   if (!key) throw new MachineError('not-booted', `${id} is a physical device: take it, there is nothing to adopt`, { resource: id });
-  return tx(db, () => {
+  const get = db.prepare('SELECT * FROM leases WHERE resource = ?');
+  const leaseOf = () => deviceKeys(d).map((k) => get.get(k) as Lease | undefined).find(Boolean);
+  const check = () => {
     sweep(db, deps);
-    const get = db.prepare('SELECT * FROM leases WHERE resource = ?');
-    const l = deviceKeys(d).map((k) => get.get(k) as Lease | undefined).find(Boolean);
+    const l = leaseOf();
     if (l && (!same(l, owner) || ending(db, l, deps))) throw new MachineError('busy', `busy: ${holder(l)}${same(l, owner) ? ' is being shut down' : ''}`, [l]);
+  };
+  const probe = () => (leaseOf() ? null : deps.booted(new Set([d.platform]), probeDeadline()));
+  return probeAndLock(db, new Set([key]), check, probe, (booted) => {
+    const l = leaseOf();
     if (l) {
       answer(db, l.resource, deps);
       return l;
     }
-    if (!deps.booted(new Set([d.platform]), probeDeadline()).has(key)) throw new MachineError('not-booted', `${id} is not booted: take it instead`, { resource: id });
+    // null: the device had a lease when the probe was due, and it is gone now.
+    if (!(booted ?? deps.booted(new Set([d.platform]), probeDeadline())).has(key)) throw new MachineError('not-booted', `${id} is not booted: take it instead`, { resource: id });
     const adopted = insertLease(db, { resource: id, owner_type: owner.type, owner_id: owner.id, note: 'adopted', taken_at: deps.now(), base_port: null }, deps);
     // Adopted as it runs: a restart left due would end the owner's work, and a shutdown left due or an old idle time would cut short
     // the idle time that starts at its give. The record takes the lease's name, or reap finds no lease on a device pinned after its boot.

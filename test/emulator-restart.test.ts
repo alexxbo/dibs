@@ -123,9 +123,11 @@ for (const lost of LOST) {
 
 // Starts a take that has reaped, which sweeps the lease of a dead owner, and that leases nothing until `release`.
 const nextTake = async (m: ReturnType<typeof machine>, device: string) => {
-  const discoveries = () => calls(m, /simctl list -j$/).length;
+  // Discovery asks only the platform of the device.
+  const listing = device === SE ? 'simctl list -j' : 'emulator -list-avds';
+  const discoveries = () => calls(m, new RegExp(`${listing}$`)).length;
   const before = discoveries();
-  m.tools.set('hold.txt', 'simctl list -j');
+  m.tools.set('hold.txt', listing);
   const ended = m.dibs(['take', device, '--boot', '--run', 'b']);
   await until('the next take asks which devices there are', () => discoveries() === before + 1);
   return { ended, release: () => m.tools.set('hold.txt') };

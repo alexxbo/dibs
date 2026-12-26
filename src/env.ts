@@ -64,9 +64,11 @@ const HOLDING = /^DIBS_((DEVICE|SERIAL|PORT_PLUS)_[A-Z0-9_]+|PORT)$/;
 export const withoutHoldings = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => Object.fromEntries(Object.entries(env).filter(([k]) => !HOLDING.test(k)));
 
 // POSIX lines, safe to eval: `unset` for what `env`, the caller's environment, still holds from earlier, then the exports.
-export function envSh(e: OwnerEnv, env: NodeJS.ProcessEnv = {}): string {
+// `unshown` are the names of leases the owner holds that `e` cannot show, because their platform did not answer: their
+// variables are still true, so they stay.
+export function envSh(e: OwnerEnv, env: NodeJS.ProcessEnv = {}, unshown: string[] = []): string {
   const vars = envVars(e);
-  const names = new Set(vars.map(([k]) => k));
+  const names = new Set([...vars.map(([k]) => k), ...unshown.flatMap((n) => [`DIBS_DEVICE_${upper(n)}`, `DIBS_SERIAL_${upper(n)}`])]);
   const stale = Object.keys(env).filter((k) => HOLDING.test(k) && !names.has(k));
   return [...(stale.length ? [`unset ${stale.join(' ')}`] : []), ...vars.map(([k, v]) => `export ${k}=${quote(v)}`)].join('\n');
 }

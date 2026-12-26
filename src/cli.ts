@@ -3,8 +3,8 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { existsSync, readFileSync } from 'node:fs';
 import { loadInventory, type Inventory } from './inventory.ts';
-import { buildCatalog, deviceSelectors, isClassSelector, isGroupSelector, keyOf, namesOf, platformsOf, resolve, taggedAs } from './catalog.ts';
-import { discover, realIo } from './discover.ts';
+import { buildCatalog, deviceKeys, deviceSelectors, isClassSelector, isGroupSelector, keyOf, namesOf, platformsOf, resolve, taggedAs } from './catalog.ts';
+import { discoverEach, firstPlatforms, realIo } from './discover.ts';
 import { probeDeadline, type Platform } from './devices.ts';
 import { bootedSims, listeningPorts, runningEmulators } from './devices.ts';
 import { EXIT, MachineError } from './errors.ts';
@@ -73,10 +73,10 @@ A command refuses a flag that its line above does not list, and a flag other tha
 env, reap, list, devices, doctor, prune and disk also refuse a word after their name (exit 1).
 run also refuses --timeout without --pool, and --wait, --note, --boot or --keep-booted without --take: they would do nothing.
 Output is JSON on stdout. A resource a|b takes the first free of a and b; busy when none is. port+N is the port N above
-the port taken in the same call, and a give of that port gives it back too. Leases never wait unless you pass --wait; pools wait up to --timeout (default 1800 s).
-A lease of a dead process or a removed worktree is dropped on the next take, list or doctor. That of a dibs killed while it shut a
-device down stays until a take, give, doctor or reap has ended the device. doctor flags the lease of a killed dibs run and a
-checkout lease older than 24 h, and --fix drops neither.
+the port taken in the same call, and a give of that port gives it back too. Leases never wait unless you pass --wait, which also
+retries a locked registry; pools wait up to --timeout (default 1800 s). A lease of a dead process or a removed worktree is dropped on
+the next take, list or doctor. That of a dibs killed while it shut a device down stays until a take, give, doctor or reap has ended
+the device. doctor flags the lease of a killed dibs run and a checkout lease older than 24 h, and --fix drops neither.
 Exit: 0 ok, 1 usage or error, 2 busy, 3 not a known device or a class with no match, 4 not owner, 5 pool timeout, 6 booted without a lease,
 7 no free port, 8 probe failed (simctl, adb or lsof missing, slow or broken), 9 give or save of an id that holds no lease, or give of a class or port of which you hold none,
 10 doctor has findings, 11 registry stayed locked, 12 adopt or save of a device that is not booted, 13 boot failed, 14 over the cap or the memory budget,
@@ -119,6 +119,17 @@ const seconds = (v: string, flag: string): number => {
   if (!Number.isFinite(n)) throw new Error(`${flag} must be seconds >= 0, such as 30 or 0.5`);
   return n;
 };
+
+// SQLite does not serve the waiting calls in turn, so one can wait out its time while others come and go. For a step that
+// changed nothing when it failed.
+function again<T>(step: () => T): T {
+  try {
+    return step();
+  } catch (e) {
+    if (!(e instanceof MachineError) || e.code !== 'registry-locked') throw e;
+    return step();
+  }
+}
 
 async function main(argv: string[]): Promise<number> {
   const { values, positionals, tokens } = parseArgs({
@@ -177,16 +188,32 @@ async function main(argv: string[]): Promise<number> {
   // `port`, not for a listed (old-style) inventory unless a selector is a class or a tag, and a class-only call
   // neither lists cabled devices nor tolerates a missing tool (exit 8, not "no device matches").
   const warnings: string[] = [];
-  const withDevices = (selectors: string[] | null): Inventory => {
+  // `named` null: everything. `failures` gets the errors of the platforms that did not answer, when the caller reports them
+  // itself; otherwise the first is raised if a selector names nothing in what the others answered, or with `named` null if
+  // they answered no device at all.
+  const discovered = (inv: Inventory, named: string[] | null, failures?: MachineError[]): Inventory => {
+    const parts = (named ?? []).flatMap((s) => s.split('|'));
+    const classOnly = !!named && named.every(isClassSelector);
+    const platforms: Set<Platform> = named ? platformsOf(named) : new Set(['ios', 'android']);
+    const answered = (devices: Inventory['devices']) => parts.every((p) => resolve(devices, p).length > 0);
+    const byId = !!named && !parts.some(isGroupSelector);
+    const found = discoverEach(
+      firstPlatforms(parts.map((p) => (Object.hasOwn(inv.pin, p) ? inv.pin[p]! : p))).filter((p) => platforms.has(p)),
+      () => realIo(probeDeadline()), !classOnly, !classOnly,
+      (devices) => byId && answered(buildCatalog(inv, devices)),
+    );
+    const devices = buildCatalog(inv, found.devices);
+    if (failures) failures.push(...found.failed);
+    else if (found.failed.length && (named ? !answered(devices) : !found.devices.length)) throw found.failed[0]!;
+    warnings.push(...found.warnings);
+    return { ...inv, devices };
+  };
+  const withDevices = (selectors: string[] | null, failures?: MachineError[]): Inventory => {
     const inv = inventory();
     const named = selectors && deviceSelectors(selectors);
     if (inv.listed && !(named ?? []).some((s) => s.split('|').some(isGroupSelector))) return { ...inv, devices: buildCatalog(inv, []) };
     if (named && named.length === 0) return inv;
-    const classOnly = !!named && named.every(isClassSelector);
-    const platforms: Set<Platform> = named ? platformsOf(named) : new Set(['ios', 'android']);
-    const found = discover(platforms, realIo(probeDeadline()), !classOnly, !classOnly);
-    warnings.push(...found.warnings);
-    return { ...inv, devices: buildCatalog(inv, found.devices) };
+    return discovered(inv, named, failures);
   };
 
   const out = (v: unknown) => console.log(JSON.stringify(v, null, 2));
@@ -232,7 +259,19 @@ async function main(argv: string[]): Promise<number> {
         failure ??= e;
       }
     }
-    const shut = reap(db, inventory().limits, running, probed, io(), deps.now(), deps);
+    let shut;
+    try {
+      shut = reap(db, inventory().limits, running, probed, io(), deps.now(), deps);
+    } catch (e) {
+      // A reap before a take or a give is a courtesy, so a locked registry does not fail the call.
+      if (strict || !(e instanceof MachineError) || e.code !== 'registry-locked') throw e;
+      // It may have claimed a device and not written its end. This process lives on, so the claim is freed here; the row
+      // stays due and the next reap ends the device.
+      if (db.prepare("SELECT 1 FROM leases WHERE owner_type = 'process' AND owner_id = ?").get(thisProcess())) {
+        again(() => tx(db, () => db.prepare("DELETE FROM leases WHERE owner_type = 'process' AND owner_id = ?").run(thisProcess())));
+      }
+      return [];
+    }
     if (strict && failure) throw failure;
     return shut;
   };
@@ -415,6 +454,20 @@ async function main(argv: string[]): Promise<number> {
   }
 
   const db = openRegistry(home);
+  const heldBy = (o: Owner) => (db.prepare('SELECT resource FROM leases WHERE owner_type = ? AND owner_id = ?').all(o.type, o.id) as Lease[])
+    .map((l) => l.resource).filter((r) => !r.startsWith('port:'));
+  // The devices of what an owner holds, for its variables. A lease that only a failed platform could name is left out, with a
+  // warning. When nothing the owner holds can be named, the failure is the answer.
+  const withHeld = (o: Owner): Inventory => {
+    const inv = inventory();
+    if (inv.listed) return withDevices(null); // the file's own devices, with their pins and excludes: nothing is probed
+    const held = heldBy(o);
+    if (held.length === 0) return inv;
+    const failures: MachineError[] = [];
+    const found = discovered(inv, held, failures);
+    if (failures.length && !held.some((h) => resolve(found.devices, h).length)) throw failures[0]!;
+    return found;
+  };
   try {
     if (cmd === 'take' || cmd === 'give' || cmd === 'doctor') reapIdle(false);
     switch (cmd) {
@@ -441,10 +494,10 @@ async function main(argv: string[]): Promise<number> {
         const by = values.force && !explicit ? null : owner(true);
         const namesOfWord = giveNames(rest); // before the lock: it may ask adb
         // One transaction: a dibs that stops between the two would leave a device with neither a lease nor an idle time.
-        const { given, claimed } = tx(db, () => {
+        const { given, claimed } = again(() => tx(db, () => {
           const given = give(db, by, rest, values.force, namesOfWord);
           return { given, claimed: afterGive(db, given, values['keep-booted'], deps.now()) };
-        });
+        }));
         const shut = claimed.length ? shutdownRows(db, claimed, io(), deps.now()) : [];
         out({ leases: given, ...(shut.length && { shutdown: shut }) });
         if (shut.some((r) => !r.ok)) throw new MachineError('probe-failed', `could not shut down: ${shut.filter((r) => !r.ok).map((r) => `${r.resource} (${r.error})`).join('; ')}`, shut);
@@ -464,11 +517,15 @@ async function main(argv: string[]): Promise<number> {
       }
       case 'env': {
         if (values.format !== 'json' && values.format !== 'sh') throw new Error('--format must be json or sh');
-        const inv = withDevices(null);
-        const e = ownerEnv(db, inv, owner(true));
+        const o = owner(true);
+        const inv = withHeld(o);
+        const e = ownerEnv(db, inv, o);
         warnShared(e, inv);
-        if (values.format === 'sh') console.log(envSh(e, process.env));
-        else out(e);
+        if (values.format === 'sh') {
+          for (const w of warnings) console.error(w);
+          const shown = new Set(inv.devices.filter((d) => e.devices.some((x) => x.id === d.id)).flatMap(deviceKeys));
+          console.log(envSh(e, process.env, heldBy(o).filter((r) => !shown.has(r)).flatMap((r) => namesOf(inv, bootRows(db), r))));
+        } else out({ ...e, ...(warnings.length && { warnings }) });
         return 0;
       }
       case 'reap':
@@ -504,12 +561,15 @@ async function main(argv: string[]): Promise<number> {
             let known = inv;
             if (missesDevices(db, ownerEnv(db, inv, o))) {
               try {
-                known = withDevices(null);
+                // What the take has already found stays, whatever this second look answers.
+                const more = withDevices(null).devices.filter((d) => !inv.devices.some((x) => x.id === d.id));
+                known = { ...inv, devices: [...inv.devices, ...more] };
               } catch (e) {
                 if (!(e instanceof MachineError)) throw e;
                 console.error(`dibs: the command gets no variable for some devices its owner holds: ${e.message}`);
               }
             }
+            for (const w of warnings) console.error(w);
             if (values.boot) catchSignals(stop);
             const taken = await takeUntilStop(attempt, wait);
             // bootPlanned gives back by itself what a failed boot leased, and only what no other call still uses.
@@ -537,7 +597,8 @@ async function main(argv: string[]): Promise<number> {
           // Only a device dibs booted is shut down.
           teardown: async () => {
             if (leases.length === 0) return;
-            const claimed = tx(db, () => afterGive(db, endRun(db, leases, own, call, deps), values['keep-booted'], deps.now()));
+            // A give too: the command has run, and its exit code must not be lost to one wait for the lock.
+            const claimed = again(() => tx(db, () => afterGive(db, endRun(db, leases, own, call, deps), values['keep-booted'], deps.now())));
             if (claimed.length) shutdownRows(db, claimed, io(), deps.now());
           },
         };
@@ -548,23 +609,14 @@ async function main(argv: string[]): Promise<number> {
         return 0;
       case 'devices':
         {
-          const inv = inventory();
-          const found = discover(new Set<Platform>(['ios', 'android']), realIo(probeDeadline()), true);
-          out({ devices: devices(db, { ...inv, devices: buildCatalog(inv, found.devices) }, deps), warnings: found.warnings });
+          const inv = discovered(inventory(), null);
+          out({ devices: devices(db, inv, deps), warnings });
         }
         return 0;
       case 'doctor': {
         // A discovery probe that fails is a finding, as a failing booted probe is.
-        let inv: Inventory;
-        let discovery: MachineError | null = null;
-        try {
-          inv = withDevices(null);
-        } catch (e) {
-          if (!(e instanceof MachineError) || e.code !== 'probe-failed') throw e;
-          inv = { ...inventory(), devices: [] };
-          discovery = e;
-        }
-        const report = doctor(db, inv, deps, values.fix);
+        const discovery: MachineError[] = [];
+        const report = doctor(db, withDevices(null, discovery), deps, values.fix);
         try {
           const simctl = (args: string[]) => runTool('simctl', 'xcrun', ['simctl', ...args], [0], 10_000, probeDeadline());
           for (const { finding, remove } of simulatorHygiene(simctl)) {
@@ -586,7 +638,7 @@ async function main(argv: string[]): Promise<number> {
           if (!(e instanceof MachineError) || e.code !== 'probe-failed') throw e;
           if ((e.detail as { kind?: string } | undefined)?.kind !== 'missing') report.findings.push({ kind: 'probe-failed', message: e.message, detail: e.detail });
         }
-        if (discovery) report.findings.push({ kind: 'probe-failed', message: discovery.message, detail: discovery.detail });
+        for (const e of discovery) report.findings.push({ kind: 'probe-failed', message: e.message, detail: e.detail });
         report.findings.push(...staleSkills().map((target) => ({
           kind: 'stale-skill' as const, message: `the agent skill in ${target} differs from the one this dibs ships; dibs skill install refreshes it`, detail: { target },
         })));
