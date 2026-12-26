@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { simulatorHygiene } from '../src/hygiene.ts';
 import { openRegistry } from '../src/registry.ts';
-import { doomedWorktree, errorJson, expectExit, json, until } from './helpers.ts';
+import { doomedWorktree, errorJson, expectExit, json } from './helpers.ts';
 import { PRO_MAX, SE, ageIdle, calls, fixture, holders, idleSince, machine, withBudget } from './machine.ts';
 
 test('take --boot boots a shut-down simulator with simctl boot then bootstatus -b, and give shuts it down again', async () => {
