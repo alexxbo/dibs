@@ -380,7 +380,7 @@ export type BootPlan = { limits: Limits; boot: boolean; saved?: { mode: Mode; ha
 const UUID = /^[0-9A-F]{8}-([0-9A-F]{4}-){3}[0-9A-F]{12}$/i;
 
 export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: string[], note: string | null, deps: Deps, plan?: BootPlan): Lease[] {
-  if (wanted.length === 0) throw new MachineError('unknown-resource', 'nothing to take');
+  if (wanted.length === 0) throw new Error('nothing to take');
   const bare = wanted.filter((w) => w === 'port').length;
   const offsets: number[] = [];
   for (const w of wanted) {
@@ -675,7 +675,7 @@ export function give(db: DatabaseSync, owner: Owner | null, resources: string[],
     const del = db.prepare('DELETE FROM leases WHERE resource = ?');
     let targets: Lease[];
     if (resources.length === 0) {
-      if (!owner || force) throw new MachineError('unknown-resource', 'name the resources, or an owner without --force');
+      if (!owner || force) throw new Error('name the resources, or an owner without --force');
       targets = db.prepare('SELECT * FROM leases WHERE owner_type = ? AND owner_id = ?').all(owner.type, owner.id) as Lease[];
     } else {
       const found = resources.map((r) => get.get(r) as Lease | undefined);
