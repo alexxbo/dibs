@@ -1,7 +1,7 @@
 {
   "name": "dibs-guard",
-  "version": "0.1.1",
-  "description": "Denies a bare xcrun simctl boot, simctl create and emulator -avd, and tells the agent to use dibs take.",
+  "version": "0.2.0",
+  "description": "Denies booting, creating, shutting down or erasing a simulator or emulator by hand, and tells the agent to use dibs take.",
   "author": { "name": "alexxbo" },
   "license": "MIT",
   "repository": "https://github.com/alexxbo/dibs"
