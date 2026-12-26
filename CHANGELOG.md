@@ -70,7 +70,8 @@ All notable changes to this project are documented here. The format follows
 - The command of a `dibs run --take` no longer inherits such variables, and also gets those of the devices its owner holds
   on the other platform.
 - Two held ids that differ only in case or punctuation get no `DIBS_DEVICE_` variable, and dibs says so on stderr. Before,
-  they shared one, so a script could use the wrong device.
+  they shared one, so a script could use the wrong device. The message says what to do: pin one under another id or, with a
+  `devices:` list, where a pin does not change the id, give one back and then rename its listed id.
 - With a `devices:` list, `exclude`, `pin` and `tag` now apply to every call, not only to a class or tag selector. A pin of a
   listed device is a second name of it and its lease keeps the listed id, so it can no longer be leased twice, `exclude` also
   stops a take by id, and `env` lists the device. A lease that an earlier version stored under the pin is still found. A class

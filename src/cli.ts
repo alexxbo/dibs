@@ -181,8 +181,11 @@ async function main(argv: string[]): Promise<number> {
   };
 
   const out = (v: unknown) => console.log(JSON.stringify(v, null, 2));
-  const warnShared = (e: OwnerEnv) => {
-    for (const ids of sharedNames(e)) console.error(`dibs: ${ids.join(' and ')} would share one DIBS_DEVICE_ variable, so neither is set: pin one of them under another id in inventory.yaml`);
+  // A pin leaves the id of a listed device as it is, so only a rename helps there. Given back first: a lease held under the old id
+  // names no device after the rename, and another owner could take the device.
+  const warnShared = (e: OwnerEnv, { listed }: Inventory) => {
+    const fix = listed ? 'give one of them back, then rename its id under devices: in inventory.yaml' : 'pin one of them under another id in inventory.yaml';
+    for (const ids of sharedNames(e)) console.error(`dibs: ${ids.join(' and ')} would share one DIBS_DEVICE_ variable, so neither is set: ${fix}`);
   };
   const deps = realDeps(bootedSims, listeningPorts);
   if (values.headless && !values.boot) throw new Error('--headless needs --boot');
@@ -437,8 +440,9 @@ async function main(argv: string[]): Promise<number> {
       }
       case 'env': {
         if (values.format !== 'json' && values.format !== 'sh') throw new Error('--format must be json or sh');
-        const e = ownerEnv(db, withDevices(null), owner(true));
-        warnShared(e);
+        const inv = withDevices(null);
+        const e = ownerEnv(db, inv, owner(true));
+        warnShared(e, inv);
         if (values.format === 'sh') console.log(envSh(e, process.env));
         else out(e);
         return 0;
@@ -490,7 +494,7 @@ async function main(argv: string[]): Promise<number> {
               own = startRun(db, leases, call);
               return ownerEnv(db, known, o); // read with the check, or a give in between leaves the command without its variables
             });
-            warnShared(held);
+            warnShared(held, inv);
             return { ...Object.fromEntries(envVars(held)), [RUNS_ENV]: [...(deps.runs ?? []), call].join(',') };
           },
           spawned: (pid: number) => {

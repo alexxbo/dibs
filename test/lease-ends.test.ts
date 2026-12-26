@@ -240,11 +240,37 @@ test('dibs run has leased nothing while it looks for the other devices its owner
   assert.deepEqual(await resources(home, tools.env), [SE]);
 });
 
-test('two held ids that would share a variable get none, and dibs says so', async () => {
-  const home = cliHome(INVENTORY_YAML + '  - {id: a.b, platform: ios, type: physical, udid: 00008030-0000000000000001}\n  - {id: a_b, platform: ios, type: physical, udid: 00008030-0000000000000002}\n');
+// The warning must name a fix that works: a pin does not change the id of a listed device (found in the review of the inventory rules).
+test('two held listed ids that would share a variable get none, and the rename that dibs asks for gives each its own', async () => {
+  const listing = (second: string) => `${INVENTORY_YAML}  - {id: a.b, platform: ios, type: physical, udid: 00008030-0000000000000001}\n  - {id: ${second}, platform: ios, type: physical, udid: 00008030-0000000000000002}\n`;
+  const home = cliHome(listing('a_b'));
   const { env } = stubTools({});
-  const r = await cli(home, ['run', '--take', 'a.b', '--take', 'a_b', '--take', 'phone', '--run', 'a', '--', 'env'], { env });
-  expectExit(r, 0);
-  assert.deepEqual(holdings(r.stdout), { DIBS_DEVICE_PHONE: '00008030-001A2B3C4D5E802E', DIBS_PORTS: '' });
-  assert.match(r.stderr, /a\.b and a_b would share/);
+  const dibs = (...args: string[]) => cli(home, [...args, '--run', 'a'], { env });
+  expectExit(await dibs('take', 'a.b', 'a_b'), 0);
+  const run = await cli(home, ['run', '--take', 'phone', '--run', 'a', '--', 'env'], { env });
+  expectExit(run, 0);
+  assert.deepEqual(holdings(run.stdout), { DIBS_DEVICE_PHONE: '00008030-001A2B3C4D5E802E', DIBS_PORTS: '' });
+  for (const r of [run, await dibs('env')]) assert.match(r.stderr, /^dibs: a\.b and a_b would share .*: give one of them back, then rename its id under devices: in inventory\.yaml$/m);
+
+  expectExit(await dibs('give', 'a_b'), 0);
+  writeFileSync(join(home, 'inventory.yaml'), listing('second'));
+  expectExit(await dibs('take', 'second'), 0);
+  const after = await dibs('env', '--format', 'sh');
+  assert.equal(after.stderr, '');
+  assert.match(after.stdout, /^export DIBS_DEVICE_A_B='00008030-0000000000000001'\nexport DIBS_DEVICE_SECOND='00008030-0000000000000002'$/m);
+});
+
+test('two held discovered ids that would share a variable get none, and the pin that dibs asks for gives each its own', async () => {
+  const home = scratch();
+  const { env } = stubDiscovery({ simctl: { devices: {} }, capabilities: {}, xctrace: '', avds: ['Pixel_10', 'Pixel.10'] });
+  const dibs = (...args: string[]) => cli(home, [...args, '--run', 'a'], { env });
+  expectExit(await dibs('take', 'Pixel_10', 'Pixel.10'), 0);
+  const before = await dibs('env', '--format', 'sh');
+  assert.doesNotMatch(before.stdout, /DIBS_DEVICE_/);
+  assert.match(before.stderr, /^dibs: Pixel\.10 and Pixel_10 would share .*: pin one of them under another id in inventory\.yaml$/m);
+
+  writeFileSync(join(home, 'inventory.yaml'), 'pin: {ci-droid: Pixel.10}\n');
+  const after = await dibs('env', '--format', 'sh');
+  assert.equal(after.stderr, '');
+  assert.match(after.stdout, /^export DIBS_DEVICE_CI_DROID='Pixel\.10'\nexport DIBS_DEVICE_PIXEL_10='Pixel_10'$/m);
 });
