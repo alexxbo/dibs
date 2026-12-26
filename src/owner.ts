@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { realpathSync, existsSync } from 'node:fs';
+import { realpathSync, existsSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 export type OwnerType = 'process' | 'checkout' | 'run' | 'human';
@@ -14,6 +14,24 @@ export const exists = (pid: number): boolean => {
     return true; // EPERM: it exists, owned by another user
   }
 };
+
+// Whether a checkout is still there. Only a missing path says it is not: any other error, such as a caller that may not look into a
+// parent folder, would delete a live lease if it counted. A detached volume answers like a removed folder, so a path under
+// /Volumes counts as removed only while its volume is mounted.
+export function pathExists(path: string, volumes = '/Volumes'): boolean {
+  const missing = (p: string): boolean => {
+    try {
+      statSync(p);
+      return false;
+    } catch (e) {
+      const { code } = e as NodeJS.ErrnoException;
+      return code === 'ENOENT' || code === 'ENOTDIR';
+    }
+  };
+  if (!missing(path)) return true;
+  const [name] = path.startsWith(`${volumes}/`) ? path.slice(volumes.length + 1).split('/') : [];
+  return !!name && missing(`${volumes}/${name}`);
+}
 
 // ps prints the start time to the second; with the pid it names one process for good, because a reused pid starts later.
 // null means "no such process", and only kill(pid, 0) saying ESRCH proves that: a ps that cannot see a pid (a sandboxed

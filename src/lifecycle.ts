@@ -29,7 +29,10 @@ export const RESTART_DUE = 2;
 // again, and of several calls of one owner the first to reach it starts it.
 export const START_DUE = 3;
 
-export const bootRows = (db: DatabaseSync): BootRow[] => db.prepare('SELECT * FROM booted ORDER BY booted_at').all() as BootRow[];
+// `simctl` reads these two words as many devices at once, so a row of leases.db with one as its key is no record of a device: dibs never
+// acts on it.
+const ROWS = "SELECT * FROM booted WHERE key NOT IN ('all', 'booted')";
+export const bootRows = (db: DatabaseSync): BootRow[] => db.prepare(`${ROWS} ORDER BY booted_at`).all() as BootRow[];
 
 const putRow = (db: DatabaseSync, r: BootRow): void => {
   db.prepare('INSERT OR REPLACE INTO booted (key, resource, platform, serial, port, booted_at, idle_since, due) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(
@@ -94,7 +97,7 @@ export function afterGive(db: DatabaseSync, given: Lease[], keep: boolean, now: 
   return tx(db, () => {
     const out: BootRow[] = [];
     const lease = db.prepare('SELECT 1 FROM leases WHERE resource = ?');
-    const row = db.prepare('SELECT * FROM booted WHERE resource = ?');
+    const row = db.prepare(`${ROWS} AND resource = ?`);
     for (const l of given) {
       const r = row.get(l.resource) as BootRow | undefined;
       if (!r || lease.get(l.resource)) continue;

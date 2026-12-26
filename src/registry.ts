@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { existsSync, mkdirSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Device, Inventory, Limits } from './inventory.ts';
 import { probeDeadline, runningEmulators, simKey, type Platform } from './devices.ts';
@@ -8,7 +8,7 @@ import { isGroupSelector, deviceKeys, resolve } from './catalog.ts';
 import { BOOT_GRACE_MS, stillRuns, RESTART_DUE, START_DUE, markIdle, bootRows, checkCapacity, type BootRow, type Running } from './lifecycle.ts';
 import { CONSOLE_PORTS, freeConsolePort, type BootTarget } from './boot.ts';
 import { RESTORING, noState, startOf, type Mode } from './saved.ts';
-import { parseProcessOwner, processStart, type Owner, type OwnerType } from './owner.ts';
+import { parseProcessOwner, pathExists, processStart, type Owner, type OwnerType } from './owner.ts';
 
 export { MachineError } from './errors.ts';
 export type { Owner, OwnerType } from './owner.ts';
@@ -101,6 +101,15 @@ const SLOT_STARTS = `(
   FOREIGN KEY (pool, pid) REFERENCES pool_slots (pool, pid) ON DELETE CASCADE
 )`;
 
+// The command of each dibs run, by the leases of that run. It has a process group of its own, so it goes on when its dibs is killed.
+// No SCHEMA_VERSION is raised, as for taken_in_runs.
+const RUN_COMMANDS = `(
+  resource TEXT NOT NULL REFERENCES leases (resource) ON DELETE CASCADE,
+  call     TEXT NOT NULL,  -- the dibs process of the run
+  command  TEXT NOT NULL,  -- the leader of the command's process group, as a process owner id
+  PRIMARY KEY (resource, call)
+)`;
+
 // How dibs started each emulator it booted, see noteStart. No SCHEMA_VERSION is raised, as for taken_in_runs.
 const EMULATOR_STARTS = `(
   key       TEXT PRIMARY KEY,
@@ -157,7 +166,7 @@ export function openRegistry(home: string): DatabaseSync {
     const version = userVersion(db);
     if (version > SCHEMA_VERSION) throw new Error(`leases.db schema ${version} is newer than this version of dibs (${SCHEMA_VERSION})`);
     if (version < SCHEMA_VERSION) migrate(db);
-    db.exec(`CREATE TABLE IF NOT EXISTS taken_in_runs ${TAKEN_IN_RUNS}; CREATE TABLE IF NOT EXISTS open_calls ${OPEN_CALLS}; CREATE TABLE IF NOT EXISTS emulator_starts ${EMULATOR_STARTS}; CREATE TABLE IF NOT EXISTS slot_starts ${SLOT_STARTS};`);
+    db.exec(`CREATE TABLE IF NOT EXISTS taken_in_runs ${TAKEN_IN_RUNS}; CREATE TABLE IF NOT EXISTS open_calls ${OPEN_CALLS}; CREATE TABLE IF NOT EXISTS emulator_starts ${EMULATOR_STARTS}; CREATE TABLE IF NOT EXISTS slot_starts ${SLOT_STARTS}; CREATE TABLE IF NOT EXISTS run_commands ${RUN_COMMANDS};`);
     return db;
   } catch (e) {
     db?.close();
@@ -207,7 +216,7 @@ export const realDeps = (booted: Deps['booted'], listening: Deps['listening']): 
   booted,
   listening,
   emulators: runningEmulators,
-  pathExists: existsSync,
+  pathExists,
   processStart,
   now: () => new Date().toISOString(),
   runs: (process.env[RUNS_ENV] ?? '').split(',').filter(Boolean),
@@ -228,18 +237,39 @@ export function processGone(id: string, startOf: Deps['processStart']): boolean 
   }
 }
 
+// Whether the process group that `leader` led still has a member. While it does, no new process gets its pid; once it has none, one can,
+// so a process of that pid that started at another time leads another group.
+function groupRuns(leader: string, startOf: Deps['processStart']): boolean {
+  const o = parseProcessOwner(leader);
+  if (!o) return false;
+  try {
+    process.kill(-o.pid, 0);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ESRCH') return false;
+  }
+  try {
+    const start = startOf(o.pid);
+    return start === null || o.start === '' || start === o.start;
+  } catch {
+    return true;
+  }
+}
+
 // Deletes the leases whose owner is gone, and returns them. Call it inside the write transaction of the caller, so a
 // lease is never judged dead by one process and handed out by another in between.
-// A checkout owner dies with its path. Run and human leases never die by themselves. A resource in `keep` is not judged.
+// A checkout owner dies with its path. A process owner that ended leaves its lease while the command of a dibs run still runs under it.
+// Run and human leases never die by themselves. A resource in `keep` is not judged.
 export function sweep(db: DatabaseSync, deps: Pick<Deps, 'pathExists' | 'processStart'> & Partial<Pick<Deps, 'now'>>, keep = new Set<string>()): Lease[] {
   const starts = new Map<number, string | null>();
   const startOf = (pid: number) => {
     if (!starts.has(pid)) starts.set(pid, deps.processStart(pid));
     return starts.get(pid)!;
   };
+  const commands = db.prepare('SELECT command FROM run_commands WHERE resource = ?');
+  const used = (l: Lease) => (commands.all(l.resource) as { command: string }[]).some((c) => groupRuns(c.command, startOf));
   const gone = (db.prepare("SELECT * FROM leases WHERE owner_type IN ('checkout', 'process')").all() as Lease[]).filter((l) => {
     if (keep.has(l.resource)) return false;
-    return l.owner_type === 'checkout' ? !deps.pathExists(l.owner_id) : processGone(l.owner_id, startOf);
+    return l.owner_type === 'checkout' ? !deps.pathExists(l.owner_id) : processGone(l.owner_id, startOf) && !used(l);
   });
   const del = db.prepare('DELETE FROM leases WHERE resource = ?');
   for (const l of gone) del.run(l.resource);
@@ -279,6 +309,10 @@ const openCalls = (db: DatabaseSync, resource: string) => db.prepare('SELECT * F
 const otherCalls = (db: DatabaseSync, resource: string, call: string | undefined, deps: Pick<Deps, 'processStart'>) =>
   openCalls(db, resource).filter((c) => c.call !== call && !processGone(c.call, deps.processStart));
 const boots = (c: OpenCall) => c.since !== 'run';
+// The dibs run or take --boot that took this lease died before it could answer or give it back, and no take has asked for it since.
+// Its command may still run in its own process group, so this alone does not say that the lease is free.
+export const abandoned = (db: DatabaseSync, resource: string, deps: Pick<Deps, 'processStart'>): boolean =>
+  openCalls(db, resource).some((c) => c.gives) && !otherCalls(db, resource, undefined, deps).length;
 const marks = (db: DatabaseSync, resource: string) => (db.prepare('SELECT run FROM taken_in_runs WHERE resource = ?').all(resource) as { run: string }[]).map((m) => m.run);
 const dropCall = (db: DatabaseSync, resource: string, call: string) => db.prepare('DELETE FROM open_calls WHERE resource = ? AND call = ?').run(resource, call);
 
@@ -291,7 +325,8 @@ function noteCall(db: DatabaseSync, leases: Lease[], plan: BootPlan | undefined,
       continue;
     }
     const others = otherCalls(db, l.resource, plan.call, deps);
-    if (!others.length) db.prepare('DELETE FROM open_calls WHERE resource = ?').run(l.resource); // killed calls: their leases stand
+    // Killed calls: their leases stand. One that was still to give the lease back stays noted, so that doctor shows the lease once this call ends.
+    if (!others.length) db.prepare('DELETE FROM open_calls WHERE resource = ? AND gives = 0').run(l.resource);
     // `port port port+1` answers with one lease twice, as two objects: hence the comparison by name and OR REPLACE.
     const gives = others[0]?.gives ?? (plan.created.some((c) => c.resource === l.resource) ? 1 : 0);
     db.prepare('INSERT OR REPLACE INTO open_calls (resource, call, since, gives) VALUES (?, ?, ?, ?)').run(l.resource, plan.call, others.find(boots)?.since ?? now, gives);
@@ -345,10 +380,16 @@ export const startRun = (db: DatabaseSync, leases: Lease[], call: string): Lease
   return row?.gives;
 }));
 
+export const noteCommand = (db: DatabaseSync, leases: Lease[], call: string, command: string): void => tx(db, () => {
+  const note = db.prepare('INSERT OR REPLACE INTO run_commands (resource, call, command) SELECT resource, ?, ? FROM leases WHERE resource = ?');
+  for (const l of leases) note.run(call, command, l.resource);
+});
+
 // The command of a dibs run has ended. Gives back those of its `leases` that no other call of the owner uses, waits for or was answered with.
 // If only calls that boot are left and they all fail, the last one also ends what this run has booted. `own`: the answer of startRun. Such a
 // lease goes with the run also after the command gave it back and took it again; one that was held before the run does not.
 export const endRun = (db: DatabaseSync, leases: Lease[], own: Lease[], call: string, deps: Pick<Deps, 'processStart'>): Lease[] => tx(db, () => drop(db, leases.flatMap((l) => {
+  db.prepare('DELETE FROM run_commands WHERE resource = ? AND call = ?').run(l.resource, call);
   const now = db.prepare('SELECT * FROM leases WHERE resource = ?').get(l.resource) as Lease | undefined;
   if (!now || !sameOwner(now, l)) return [];
   const row = openCalls(db, l.resource).find((c) => c.call === call);
@@ -680,7 +721,8 @@ export async function takeWaiting(
 // Owner gives back its own leases; no resources means all of them (the `if: always()` step of a run).
 // `force` is the human releasing a lease of an unknown owner when its owner cannot give it back.
 // An id that holds no lease is an error and nothing is released: a typo must not pass for success.
-export function give(db: DatabaseSync, owner: Owner | null, resources: string[], force: boolean): Lease[] {
+// `namesOf`: every name of the devices a word names, since a lease is stored under one of them and take accepts them all.
+export function give(db: DatabaseSync, owner: Owner | null, resources: string[], force: boolean, namesOf: (word: string) => string[] = () => []): Lease[] {
   return tx(db, () => {
     const get = db.prepare('SELECT * FROM leases WHERE resource = ?');
     const del = db.prepare('DELETE FROM leases WHERE resource = ?');
@@ -689,12 +731,19 @@ export function give(db: DatabaseSync, owner: Owner | null, resources: string[],
       if (!owner || force) throw new Error('name the resources, or an owner without --force');
       targets = db.prepare('SELECT * FROM leases WHERE owner_type = ? AND owner_id = ?').all(owner.type, owner.id) as Lease[];
     } else {
-      const found = resources.map((r) => get.get(r) as Lease | undefined);
-      const unknown = resources.filter((_, i) => !found[i]);
+      const mine = (l: Lease) => !!owner && same(l, owner);
+      // The stored name first. One device can be leased under two names (a pin added over a listed device): then the caller's own.
+      const found = resources.map((r) => {
+        const stored = get.get(r) as Lease | undefined;
+        const all = stored ? [stored] : namesOf(r).flatMap((n) => (get.get(n) as Lease | undefined) ?? []);
+        const own = all.filter(mine);
+        return own.length ? own : all;
+      });
+      const unknown = resources.filter((_, i) => !found[i]!.length);
       if (unknown.length) throw new MachineError('unknown-lease', `no lease on: ${unknown.join(', ')}`, { resources: unknown });
-      targets = found as Lease[];
+      targets = [...new Map(found.flat().map((l) => [l.resource, l])).values()];
       if (!force) {
-        const foreign = targets.filter((l) => !owner || !same(l, owner));
+        const foreign = targets.filter((l) => !mine(l));
         if (foreign.length) throw new MachineError('not-owner', `not yours: ${foreign.map(holder).join(', ')}`, foreign);
       }
     }

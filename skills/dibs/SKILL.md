@@ -76,7 +76,8 @@ Rules:
 - Busy (exit 2) means someone holds it. Take another class or device, or retry with `--wait <seconds>`. Do not take
   the device by other means and do not `dibs give --force` a lease that is not yours.
 - Exit 6 means a device runs without a lease and may be in use. Leave it alone.
-- `dibs devices` lists what exists with class, state and holder. `dibs doctor` shows stale leases.
+- `dibs devices` lists what exists with class, state and holder. `dibs doctor` shows stale leases, among them
+  one of a killed `dibs run`.
 
 ## Launch an Expo or React Native app
 

@@ -10,6 +10,10 @@ export type OwnerEnv = {
   ports: { port: number; derived_from: number | null }[];
 };
 
+// Whether the owner holds a device that `e`, built from a catalog of some selectors only, does not show.
+export const missesDevices = (db: DatabaseSync, e: OwnerEnv): boolean =>
+  (db.prepare("SELECT count(*) AS n FROM leases WHERE owner_type = ? AND owner_id = ? AND resource NOT LIKE 'port:%'").get(e.owner.type, e.owner.id) as { n: number }).n > e.devices.length;
+
 // What one owner holds right now, read only: a script turns it into the variables a build or a test run needs.
 export function ownerEnv(db: DatabaseSync, inv: Inventory, owner: Owner): OwnerEnv {
   const leases = db.prepare('SELECT * FROM leases WHERE owner_type = ? AND owner_id = ? ORDER BY resource').all(owner.type, owner.id) as Lease[];
@@ -33,12 +37,22 @@ export function ownerEnv(db: DatabaseSync, inv: Inventory, owner: Owner): OwnerE
 const quote = (v: string) => `'${v.replace(/'/g, `'\\''`)}'`;
 const upper = (s: string) => s.replace(/[^A-Za-z0-9]/g, '_').toUpperCase();
 
+// The groups of held ids that would be one variable name.
+export function sharedNames(e: OwnerEnv): string[][] {
+  const byName = new Map<string, string[]>();
+  for (const { id } of e.devices) byName.set(upper(id), [...(byName.get(upper(id)) ?? []), id]);
+  return [...byName.values()].filter((ids) => ids.length > 1);
+}
+
 // The variables of one owner's holdings. DIBS_DEVICE_<ID> is the id the platform tools take (udid, avd or serial);
 // DIBS_SERIAL_<ID> the adb serial of an emulator dibs booted; DIBS_PORT is the first plain port and DIBS_PORT_PLUS_<N> the port derived from it with +N; DIBS_PORTS lists all.
 export function envVars(e: OwnerEnv): [string, string][] {
   const vars: [string, string][] = [['DIBS_OWNER', `${e.owner.type}:${e.owner.id}`]];
-  for (const d of e.devices) vars.push([`DIBS_DEVICE_${upper(d.id)}`, d.udid ?? d.avd ?? d.serial ?? d.id]);
-  for (const d of e.devices) if (d.booted_serial) vars.push([`DIBS_SERIAL_${upper(d.id)}`, d.booted_serial]);
+  // Ids that differ only in case or punctuation would share a variable, and one device would pass for the other: neither gets one.
+  const shared = sharedNames(e);
+  const own = e.devices.filter((d) => !shared.some((ids) => ids.includes(d.id)));
+  for (const d of own) vars.push([`DIBS_DEVICE_${upper(d.id)}`, d.udid ?? d.avd ?? d.serial ?? d.id]);
+  for (const d of own) if (d.booted_serial) vars.push([`DIBS_SERIAL_${upper(d.id)}`, d.booted_serial]);
   const plain = e.ports.filter((p) => p.derived_from === null);
   if (plain[0]) vars.push(['DIBS_PORT', String(plain[0].port)]);
   for (const p of e.ports) if (p.derived_from !== null) vars.push([`DIBS_PORT_PLUS_${p.port - p.derived_from}`, String(p.port)]);
@@ -46,5 +60,14 @@ export function envVars(e: OwnerEnv): [string, string][] {
   return vars;
 }
 
-// POSIX `export` lines, safe to eval.
-export const envSh = (e: OwnerEnv): string => envVars(e).map(([k, v]) => `export ${k}=${quote(v)}`).join('\n');
+// Whether a variable tells of one holding, so that it is wrong once the holding is gone.
+const HOLDING = /^DIBS_((DEVICE|SERIAL|PORT_PLUS)_[A-Z0-9_]+|PORT)$/;
+export const withoutHoldings = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => Object.fromEntries(Object.entries(env).filter(([k]) => !HOLDING.test(k)));
+
+// POSIX lines, safe to eval: `unset` for what `env`, the caller's environment, still holds from earlier, then the exports.
+export function envSh(e: OwnerEnv, env: NodeJS.ProcessEnv = {}): string {
+  const vars = envVars(e);
+  const names = new Set(vars.map(([k]) => k));
+  const stale = Object.keys(env).filter((k) => HOLDING.test(k) && !names.has(k));
+  return [...(stale.length ? [`unset ${stale.join(' ')}`] : []), ...vars.map(([k, v]) => `export ${k}=${quote(v)}`)].join('\n');
+}

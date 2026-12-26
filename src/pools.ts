@@ -8,6 +8,7 @@ import { processGone, tx, type Deps, type Owner } from './registry.ts';
 import { exists, processOwnerId, processStart } from './owner.ts';
 import { MachineError } from './errors.ts';
 import { SIGNALS } from './interrupt.ts';
+import { withoutHoldings } from './env.ts';
 
 // Pools this process tree already holds. A nested `dibs run` of the same pool runs at once,
 // otherwise a pool of 1 waits for itself forever (idea from mokevnin/heavy).
@@ -120,6 +121,8 @@ export async function killGroup(pgid: number, graceMs: number): Promise<void> {
 export type RunHooks = {
   // Runs once the pool slot is held, before the command; the variables it returns are added to the command's environment.
   setup?: () => Promise<Record<string, string>>;
+  // Gets the process id of the command, which leads its own process group, as soon as it has started.
+  spawned?: (pid: number) => void;
   // Runs after the command and its process group are gone, whatever the command did.
   teardown?: () => Promise<void>;
 };
@@ -180,15 +183,19 @@ export async function runInPool(
       child = spawn(cmd[0]!, cmd.slice(1), {
         stdio: 'inherit',
         detached: true,
-        env: { ...process.env, ...extra, [DEPTH_ENV]: String(depth + 1), ...(pool !== null && { [HELD_ENV]: nested ? held.join(',') : [...held, pool].join(',') }) },
+        // With leases of its own the run says what is held, so nothing inherited may stand beside it.
+        env: { ...(hooks.setup ? withoutHoldings(process.env) : process.env), ...extra, [DEPTH_ENV]: String(depth + 1), ...(pool !== null && { [HELD_ENV]: nested ? held.join(',') : [...held, pool].join(',') }) },
       });
-      if (!nested && child.pid) {
+      if (child.pid) {
         try {
-          tx(db, () => {
-            db.prepare('DELETE FROM slot_starts WHERE pool = ? AND pid = ?').run(pool, holder);
-            db.prepare('UPDATE pool_slots SET pid = ? WHERE pool = ? AND pid = ?').run(child.pid!, pool, holder);
-          });
-          holder = child.pid;
+          if (!nested) {
+            tx(db, () => {
+              db.prepare('DELETE FROM slot_starts WHERE pool = ? AND pid = ?').run(pool, holder);
+              db.prepare('UPDATE pool_slots SET pid = ? WHERE pool = ? AND pid = ?').run(child.pid!, pool, holder);
+            });
+            holder = child.pid;
+          }
+          hooks.spawned?.(child.pid);
         } catch (e) {
           failed = e; // rejecting here would give the leases back while the command still uses them
           forward('SIGTERM');

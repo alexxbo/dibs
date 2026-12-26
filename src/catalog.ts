@@ -7,6 +7,22 @@ const keyOf = (d: Device): string | undefined => d.udid ?? d.avd ?? d.serial;
 // a dropped devices: list) names no device: give such leases back first.
 export const deviceKeys = (d: Device): string[] => [d.id, d.udid, d.avd, d.serial].filter((k): k is string => !!k);
 
+// The names that stand for the same device as `word`, without probing anything: a listed inventory holds its devices, a pin
+// pairs its id with the udid, AVD name or serial, and `booted` are the records of the devices dibs booted.
+export function namesOf(inv: Inventory, booted: { resource: string; key: string; serial: string | null }[], word: string): string[] {
+  const groups = [
+    ...inv.devices.map((d) => deviceKeys(d)),
+    ...Object.entries(inv.pin),
+    ...booted.map((r) => [r.resource, r.key, ...(r.serial ? [r.serial] : [])]),
+  ];
+  const names = new Set([word]);
+  // Twice: a pin over a listed device joins two groups.
+  for (let pass = 0; pass < 2; pass++) {
+    for (const g of groups) if (g.some((n) => names.has(n))) for (const n of g) names.add(n);
+  }
+  return [...names];
+}
+
 const CLASS = /^(ios|android):([a-z]+)(?:@(\d+))?$/;
 const TAG = /^tag:(.+)$/;
 

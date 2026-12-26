@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `dibs doctor` flags the lease of a `dibs run` or `take --boot` that was killed before it could give the lease back
+  (`dead-run-lease`), and a checkout lease older than 24 h (`old-checkout-lease`). `doctor` exits 10 while it flags one.
+  `--fix` drops neither, because the device can still be in use.
+
 ### Fixed
 
 - An unknown command prints one JSON line on stderr, as every other failure does, and no longer creates the registry. Before, it
@@ -42,6 +48,20 @@ All notable changes to this project are documented here. The format follows
 - A release publishes the Homebrew formula only after it installs and passes its test and audit. When Homebrew does not get a
   version, the release notes say so.
 - A release tag that is not `vX.Y.Z` or `vX.Y.Z-suffix`, or whose commit is not on `main`, publishes nothing.
+- A lease of a checkout stays when dibs may not look at its folder (permission denied), and when its volume under `/Volumes`
+  is not mounted. Before, the next `take`, `list` or `doctor` of anyone dropped it, although the checkout was still there.
+- Outside git, when a `dibs run` is killed with SIGKILL after the script that started it has ended, its lease now stays while its
+  command still runs. Before, the next call dropped it and another owner could take the device under the command.
+- A record in `leases.db` of a booted device with the key `all` or `booted` is ignored. Before, dibs could run
+  `xcrun simctl shutdown all` for it.
+- `dibs give` takes every name that `take` accepts: the udid, AVD name or serial of a device with a pinned or listed id, and
+  the serial of a running emulator. Before, it exited 9.
+- `eval "$(dibs env --format sh)"` now unsets the `DIBS_DEVICE_*`, `DIBS_SERIAL_*`, `DIBS_PORT` and `DIBS_PORT_PLUS_*`
+  variables of leases that you gave back.
+- The command of a `dibs run --take` no longer inherits such variables, and also gets those of the devices its owner holds
+  on the other platform.
+- Two held ids that differ only in case or punctuation get no `DIBS_DEVICE_` variable, and dibs says so on stderr. Before,
+  they shared one, so a script could use the wrong device.
 - For contributors: `npm run test:real` no longer boots and shuts down a simulator or emulator that somebody else holds. It now
   uses your own dibs registry, so it leases each device before it boots it, keeps the limits of your `inventory.yaml`, and skips a
   device that dibs refuses.
@@ -70,7 +90,7 @@ All notable changes to this project are documented here. The format follows
 - The Claude Code hook now also refuses `simctl shutdown`, `erase` and `delete`, and `adb emu kill`, also for your own
   device. Run `claude plugin marketplace update dibs` and `claude plugin update dibs-guard@dibs` to get the new hook.
 - The README says to nest different pools in one fixed order: two runs that nest them in opposite order wait for each other until
-  a `--timeout` passes. It also says that a `dibs run` ended by SIGKILL leaves its leases until you give them back.
+  a `--timeout` passes. It also says that a `dibs run` ended by SIGKILL leaves its command running and its leases held.
 - The message of the Claude Code hook also asks for `--run <id>` in a shared worktree.
 - The README starts with what dibs is, the problem it solves, who it is for, an example and the install steps, before the reference.
   The package and the Homebrew formula describe dibs in the same plain words.
