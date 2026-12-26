@@ -96,6 +96,10 @@ All notable changes to this project are documented here. The format follows
   holds for something else: it exits 7 (`no-free-port`), names the port and leases nothing.
 - `dibs give port:19000` also gives back the ports taken with `port+N` above it, and so do the end of a `dibs run` and
   `doctor --fix`. They stayed leased, the next take of the pair added a second one, and `env` named `DIBS_PORT_PLUS_N` twice.
+- `take port port+N` answers with the pair you already hold, also after you took a lower port that became free later. Before, it added
+  a second pair above the lower port, and `env` named the lower port `DIBS_PORT` and printed `DIBS_PORT_PLUS_N` twice, so a script paired
+  two ports that do not belong together. `DIBS_PORT` is now the port that has the `port+N` above it, and the lowest port when none has.
+  If you still hold two such pairs from an earlier version, `env` prints `DIBS_PORT_PLUS_N` only for the port in `DIBS_PORT`.
 - `dibs take ios:iphone ios:iphone@27` with one iOS 27 and one iOS 26 simulator free leases both, as the other order did. The first
   selector took the iOS 27 simulator and the call was busy, also with `--wait`. The same holds for any classes, tags and `a|b`
   that overlap.

@@ -220,6 +220,9 @@ If a tool that the take needs is missing or does not answer, the take fails with
 same owner. The range is 19000 to 19999 unless you change it. `port+4000` adds the port 4000 above it (Maestro next to Metro).
 What frees a port (`give`, the end of a `dibs run`, `doctor --fix`) also frees the ports taken above it this way.
 
+If you hold several ports, `port+N` counts from the one that already has a port taken above it this way, else from the lowest. `env`
+names that same port `DIBS_PORT`, so `DIBS_PORT_PLUS_4000` is always `DIBS_PORT` plus 4000. `DIBS_PORTS` lists every port you hold.
+
 One port never serves two purposes: `take port port port+1` answers with three ports. If you already hold a port and the one N
 above it is yours for something else, or would be past 65535, the take exits 7 and leases nothing.
 

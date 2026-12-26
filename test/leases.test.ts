@@ -6,6 +6,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseListening } from '../src/devices.ts';
+import { envVars, ownerEnv } from '../src/env.ts';
 import type { Device } from '../src/inventory.ts';
 import { MachineError, adopt, answerCall, devices, endCall, endRun, give, list, openRegistry, startRun, take, tx, type BootPlan, type Deps, type Owner } from '../src/registry.ts';
 import { alive, cli, cliHome, code, errorJson, inv, json, scratch, setup, stubTools } from './helpers.ts';
@@ -201,6 +202,33 @@ test('a base port given back takes its derived ports along, but not one of anoth
   db.prepare("INSERT INTO leases (resource, owner_type, owner_id, note, taken_at) VALUES ('port:19000', 'run', '101', NULL, 'x')").run();
   assert.deepEqual(give(db, run1, ['port:19000'], false).map((l) => l.resource), ['port:19000']);
   assert.deepEqual(list(db, alive).map((l) => l.resource), ['port:23000']);
+});
+
+const portVars = (db: DatabaseSync) => envVars(ownerEnv(db, wide, run1)).filter(([k]) => k.startsWith('DIBS_PORT'));
+
+// Source: the defect found beside leases-10: a lower port that the owner took later became the base of a second pair, and DIBS_PORT.
+test('a pair stays the pair of its owner, in take and in env, after the owner took a lower port', () => {
+  const { db, deps } = setup();
+  const ports = (...wanted: string[]) => take(db, wide, run1, wanted, null, deps).map((l) => l.resource);
+  take(db, wide, run2, ['port'], null, deps); // 19000
+  assert.deepEqual(ports('port', 'port+4000'), ['port:19001', 'port:23001']);
+  give(db, run2, [], false);
+  assert.deepEqual(ports('port', 'port'), ['port:19001', 'port:19000']);
+  assert.deepEqual(ports('port', 'port+4000'), ['port:19001', 'port:23001']);
+  assert.deepEqual(portVars(db), [['DIBS_PORT', '19001'], ['DIBS_PORT_PLUS_4000', '23001'], ['DIBS_PORTS', '19000 19001 23001']]);
+
+  assert.deepEqual(ports('port', 'port+2'), ['port:19001', 'port:19003'], 'another offset counts from the same port');
+  assert.deepEqual(portVars(db).slice(0, 3), [['DIBS_PORT', '19001'], ['DIBS_PORT_PLUS_2', '19003'], ['DIBS_PORT_PLUS_4000', '23001']]);
+});
+
+// Source: the same defect, in a registry that an earlier version left with ports above two bases.
+test('of two bases with ports above them, take answers the one that has the port asked for, and env names the ports of one only', () => {
+  const { db, deps } = setup();
+  const insert = db.prepare("INSERT INTO leases (resource, owner_type, owner_id, note, taken_at, base_port) VALUES (?, 'run', '101', NULL, 'x', ?)");
+  for (const [port, base] of [[19000, null], [24000, 19000], [19001, null], [23001, 19001]] as const) insert.run(`port:${port}`, base);
+  assert.deepEqual(take(db, wide, run1, ['port', 'port+4000'], null, deps).map((l) => l.resource), ['port:19001', 'port:23001']);
+  assert.deepEqual(take(db, wide, run1, ['port', 'port+5000'], null, deps).map((l) => l.resource), ['port:19000', 'port:24000']);
+  assert.deepEqual(portVars(db), [['DIBS_PORT', '19000'], ['DIBS_PORT_PLUS_5000', '24000'], ['DIBS_PORTS', '19000 19001 23001 24000']]);
 });
 
 const bootWithPorts = (db: DatabaseSync, deps: Deps, call: string) => {
