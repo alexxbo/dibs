@@ -99,7 +99,8 @@ All notable changes to this project are documented here. The format follows
   repository inside the checkout stays an owner of its own. A lease an earlier version took in a submodule goes back with
   `dibs give --checkout <path of the submodule>`.
 - `--checkout` with a path in another letter case names the same owner, under the name the folder has on disk. `take` with one
-  spelling and `give` with the other exited 4.
+  spelling and `give` with the other exited 4. A lease an earlier version stored under another spelling is no longer yours:
+  `dibs give <resource> --force` frees it.
 - For contributors: `npm run test:real` no longer boots and shuts down a simulator or emulator that somebody else holds. It now
   uses your own dibs registry, so it leases each device before it boots it, keeps the limits of your `inventory.yaml`, and skips a
   device that dibs refuses.
