@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { cli, cliHome, expectExit, isRunning, scratch, stubLifecycle, until } from './helpers.ts';
+import { cli, cliHome, expectExit, isRunning, json, scratch, stubLifecycle, until } from './helpers.ts';
 
 const TWO_STAND_INS = fileURLToPath(new URL('./fixtures/two-stand-ins.ts', import.meta.url));
 
@@ -62,4 +62,18 @@ test('a dibs call of a test finds stand-in tools and not those on the PATH of th
   } finally {
     process.env.PATH = before;
   }
+});
+
+// Source: as the command of `dibs run --take phone`, the suite failed, because dibs in a test saw the variables of that run. CI runs it in no run.
+test('a test file that runs inside dibs run --take passes no variable of that run on', async () => {
+  const helpers = new URL('./helpers.ts', import.meta.url).href;
+  const script = `const seen = () => Object.keys(process.env).filter((k) => k.startsWith('DIBS_'));
+    const given = seen();
+    await import(${JSON.stringify(helpers)});
+    console.log(JSON.stringify({ given, left: seen() }));`;
+  const r = await cli(cliHome(), ['run', '--take', 'phone', '--run', 'a', '--', process.execPath, '--input-type=module', '-e', script]);
+  expectExit(r, 0);
+  const { given, left } = json(r);
+  assert.ok(given.includes('DIBS_DEVICE_PHONE'), `the run gave its command only ${given}`);
+  assert.deepEqual(left, ['DIBS_HOME']); // from this test, not from the run
 });
