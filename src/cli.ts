@@ -238,7 +238,9 @@ async function main(argv: string[]): Promise<number> {
   // start, and a class needs discovery. Both before the write lock, which a slow tool must not hold. Only a class asks discovery: a held
   // device that it misses, such as an unplugged phone, would drop out of the matches unseen.
   const giveNames = (words: string[]): ((word: string) => string[]) => {
-    const inv = inventory();
+    // Read once, at its first use: a broken inventory.yaml must not stop a give of all leases, of a port or of a leased name.
+    let read: Inventory | undefined;
+    const inv = () => (read ??= inventory());
     const partsOf = (word: string) => word.split('|').flatMap((part) => taggedAs(inv, part) ?? [part]);
     const parts = words.flatMap(partsOf);
     let running = new Map<string, string>();
@@ -252,9 +254,9 @@ async function main(argv: string[]): Promise<number> {
     const classes = parts.filter(isClassSelector);
     const found = classes.length ? withDevices(classes).devices : [];
     return (word) => partsOf(word).flatMap((part) => {
-      if (isClassSelector(part)) return resolve(found, part).flatMap((d) => [d.id, ...namesOf(inv, bootRows(db), keyOf(d) ?? d.id)]);
+      if (isClassSelector(part)) return resolve(found, part).flatMap((d) => [d.id, ...namesOf(inv(), bootRows(db), keyOf(d) ?? d.id)]);
       const avd = [...running].find(([, serial]) => serial === part)?.[0];
-      return namesOf(inv, avd ? [] : bootRows(db), avd ?? part);
+      return namesOf(inv(), avd ? [] : bootRows(db), avd ?? part);
     });
   };
   // Boots what a take planned. A call that fails, or gets a signal before the end, shuts down what it started and gives back what it

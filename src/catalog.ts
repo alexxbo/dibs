@@ -30,9 +30,9 @@ const TAG = /^tag:(.+)$/;
 export const isGroupSelector = (s: string): boolean => s.includes('|') || CLASS.test(s) || TAG.test(s);
 
 // The devices that `word` selects by their tag, under the names inventory.yaml has for them; null when it is no tag.
-export const taggedAs = (inv: Inventory, word: string): string[] | null => {
+export const taggedAs = (inv: () => Inventory, word: string): string[] | null => {
   const tag = TAG.exec(word)?.[1];
-  return tag === undefined ? null : Object.keys(inv.tag).filter((name) => inv.tag[name]!.includes(tag));
+  return tag === undefined ? null : Object.entries(inv().tag).flatMap(([name, tags]) => (tags.includes(tag) ? [name] : []));
 };
 
 const PORT = /^port(\+\d+)?$/;

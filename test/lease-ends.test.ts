@@ -237,6 +237,15 @@ test('give refuses a word that more leases of the caller match than it names, an
   assert.deepEqual(held(), []);
 });
 
+test('a broken inventory.yaml does not stop a give of a leased name, of a port or of all leases', async () => {
+  const home = cliHome();
+  const { env } = stubTools({});
+  expectExit(await cli(home, ['take', 'phone', 'sim', 'port', 'port', 'port', '--run', 'a'], { env }), 0);
+  writeFileSync(join(home, 'inventory.yaml'), 'devices: [');
+  for (const words of [['port:19000'], ['phone'], ['port', 'port'], []]) expectExit(await cli(home, ['give', ...words, '--run', 'a'], { env }), 0);
+  assert.deepEqual(await resources(home, env), []);
+});
+
 // The name a pin adds to a listed device: the lease keeps the listed id.
 test('give takes the pinned name of a listed device', async () => {
   const home = cliHome(INVENTORY_YAML + 'pin: {team-sim: 5C1F0A7E-9B2D-4E61-8A34-2D7B90C1E4F5}\n');
