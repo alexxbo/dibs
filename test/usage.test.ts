@@ -41,15 +41,15 @@ test('CLI: the usage line of a command lists the flags it takes, and the command
 test('CLI: a call with a flag that would not do what it says leases nothing', async () => {
   const home = cliHome();
   const port = (...flags: string[]) => cli(home, ['take', 'port', '--run', 'a', ...flags], { env });
-  const [foreign, twice, empty, hex, unusedWait] = await Promise.all([
+  const [foreign, twice, empty, hex, runWait] = await Promise.all([
     port('--timeout', '30'), port('--run', 'b'), port('--wait', ''), port('--wait', '0x10'),
-    cli(home, ['run', '--pool', 'none', '--wait', 'abc', '--', 'true'], { env }),
+    cli(home, ['run', '--take', 'port', '--wait', 'abc', '--', 'true'], { env }),
   ]);
   usageError(foreign, /--timeout/);
   usageError(twice, /--run/);
   usageError(empty, /--wait/);
   usageError(hex, /--wait/);
-  usageError(unusedWait, /--wait/);
+  usageError(runWait, /^--wait must be seconds/);
   assert.deepEqual(json(await cli(home, ['list'], { env })).leases, []);
 });
 

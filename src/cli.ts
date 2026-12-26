@@ -64,7 +64,8 @@ got or still waits for.
 SIGTERM to run ends the group early: what still runs 10 s later gets SIGKILL. A signal while take --boot or run --boot boots a
 device shuts down what the call started and gives its leases back, except what another call of the same owner uses (exit 128
 plus the signal number).
-A command refuses a flag or a word that its line above does not list, and a flag other than --take given twice with a value (exit 1).
+A command refuses a flag that its line above does not list, and a flag other than --take given twice with a value (exit 1).
+env, reap, list, devices, doctor, prune and disk also refuse a word after their name (exit 1).
 run also refuses --timeout without --pool, and --wait, --note, --boot or --keep-booted without --take: they would do nothing.
 Output is JSON on stdout. A resource a|b takes the first free of a and b; busy when none is. port+N is the port N above
 the port taken in the same call. Leases never wait unless you pass --wait; pools wait up to --timeout (default 1800 s).
