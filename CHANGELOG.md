@@ -38,6 +38,10 @@ All notable changes to this project are documented here. The format follows
   Before, these fields were absent.
 - The README says that `adb` must be on `PATH`, and the `devices:` block of `inventory.example.yaml` no longer lists the
   excluded simulator.
+- A pre-release tag, or a tag of an older version, no longer replaces the version that `brew install` and `brew upgrade` give.
+- A release publishes the Homebrew formula only after it installs and passes its test and audit. When Homebrew does not get a
+  version, the release notes say so.
+- A release tag that is not `vX.Y.Z` or `vX.Y.Z-suffix`, or whose commit is not on `main`, publishes nothing.
 - For contributors: `npm run test:real` no longer boots and shuts down a simulator or emulator that somebody else holds. It now
   uses your own dibs registry, so it leases each device before it boots it, keeps the limits of your `inventory.yaml`, and skips a
   device that dibs refuses.

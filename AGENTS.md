@@ -19,11 +19,14 @@ dibs is a macOS CLI (Node.js 24+, TypeScript compiled to `dist/cli.js`, npm pack
 - `src/boot.ts` — boot and shutdown of a device, console ports. `src/lifecycle.ts` — the table of devices dibs booted,
   the cap and memory budget, idle `reap`. `src/hygiene.ts` — `doctor`'s read of unavailable simulators and unusable
   runtime images.
-- `test/` — `node:test` files run directly from the sources; `scripts/` — release notes and the Homebrew formula bump;
-  `packaging/dibs.rb` — the formula seed the release workflow copies into the tap on every release.
-- `.github/workflows` — `ci.yml` (tests, typecheck, build, packed install), `release.yml` (a `v*` tag publishes a
-  release with the npm tarball, then bumps the formula in `alexxbo/homebrew-tap` over the `TAP_DEPLOY_KEY` secret) and
-  `rerun.yml` (reruns a CI or release run whose failed jobs got no machine from GitHub).
+- `test/` — `node:test` files run directly from the sources; `scripts/` — release notes, the Homebrew formula bump and
+  its install check (GitHub runners only);
+  `packaging/dibs.rb` — the formula seed the release workflow copies into the tap on every stable release.
+- `.github/workflows` — `ci.yml` (tests, typecheck, build, packed install), `formula.yml` (installs the formula on a
+  pull request that changes the packaging), `release.yml` (a `v*` tag on `main` publishes a release with the npm
+  tarball; for a stable version it then installs the formula and pushes it to `alexxbo/homebrew-tap` over the
+  `TAP_DEPLOY_KEY` secret) and `rerun.yml` (reruns a CI, formula or release run whose failed jobs got no machine from
+  GitHub).
 
 Gate: `npm test`, `npm run typecheck`, `npm run build`.
 

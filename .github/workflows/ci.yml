@@ -8,11 +8,17 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request replaces its run. Every push to main keeps its own group, so none is cancelled.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   build:
     # In December 2026, 18 of 25 jobs on macos-15 (arm64) got no machine, against 4 of 22 on macos-15-intel. dibs has no
     # native code, and the gate a contributor runs before a pull request covers arm64.
     runs-on: macos-15-intel
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
