@@ -28,15 +28,13 @@ export const noState = (resource: string, mode: Mode, emulator = resource) =>
     { resource, state: stateName(mode) },
   );
 
-// Whether the last start in an emulator's log loaded the state.
+// Whether the start that wrote this log loaded the state.
 export function loadedState(logPath: string, mode: Mode): boolean {
-  let log: string;
   try {
-    log = readFileSync(logPath, 'utf8');
+    return readFileSync(logPath, 'utf8').includes(`Successfully loaded snapshot '${stateName(mode)}'`);
   } catch {
     return false;
   }
-  return log.slice(log.lastIndexOf('Android emulator version') + 1).includes(`Successfully loaded snapshot '${stateName(mode)}'`);
 }
 
 // How dibs started the emulator of a boot record. `booted_at` ties it to that start: a later one, also by a version of

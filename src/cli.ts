@@ -528,12 +528,20 @@ async function main(argv: string[]): Promise<number> {
         const report = doctor(db, inv, deps, values.fix);
         try {
           const simctl = (args: string[]) => runTool('simctl', 'xcrun', ['simctl', ...args], [0], 10_000, probeDeadline());
-          const hygiene = simulatorHygiene(simctl);
-          const wanted = (k: string) => (k === 'unavailable-simulator' ? values['delete-unavailable'] : values['delete-stale-runtimes']);
-          report.findings.push(...hygiene.findings.filter((f) => !wanted(f.kind)));
-          const deleted = hygiene.remove.filter((r) => wanted(r.kind));
-          for (const r of deleted) simctl(r.args);
-          if (deleted.length) report.deleted = deleted.map(({ kind, id }) => ({ kind, id }));
+          for (const { finding, remove } of simulatorHygiene(simctl)) {
+            if (!values[finding.kind === 'unavailable-simulator' ? 'delete-unavailable' : 'delete-stale-runtimes']) {
+              report.findings.push(finding);
+              continue;
+            }
+            report.deleted ??= [];
+            try {
+              simctl(remove);
+              report.deleted.push({ kind: finding.kind, id: finding.resource });
+            } catch (e) {
+              if (!(e instanceof MachineError)) throw e;
+              report.findings.push({ ...finding, message: `${finding.message}, but this time the delete failed: ${e.message}` });
+            }
+          }
         } catch (e) {
           // A Mac without Xcode has no simulators to check; any other failed probe is a finding like the others.
           if (!(e instanceof MachineError) || e.code !== 'probe-failed') throw e;

@@ -4,7 +4,7 @@
 // The tools are stateful stand-ins (stubLifecycle): no test boots a real emulator.
 import assert from 'node:assert/strict';
 import type { ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -204,11 +204,28 @@ test('a saved state that does not load fails the take and leaves no lease and no
 
 test('an emulator that boots without having loaded the state is never handed over', async () => {
   const m = await saved([], ', boot_timeout_sec: 10');
+  // The start before this one did load it: its log says nothing about the next start.
+  expectExit(await m.dibs('take', 'Pixel_10', '--boot', '--headless', '--saved', '--run', 'a'), 0);
+  expectExit(await m.dibs('give', '--run', 'a'), 0);
   m.tools.set('silent-load.txt');
   const r = await m.dibs('take', 'Pixel_10', '--boot', '--headless', '--saved', '--run', 'b');
   expectExit(r, 13);
   assert.match(errorJson(r).message, /did not confirm that its saved state loaded/);
   assert.deepEqual([await m.leases(), m.tools.emus()], [[], {}]);
+});
+
+// Source: audit of 2026-12-26, "the emulator log in the dibs home only grows".
+test('each start of an emulator gets a new log, and only the log of the start before it is kept', async () => {
+  const m = await saved();
+  for (const flags of [['--saved'], []]) {
+    expectExit(await m.dibs('take', 'Pixel_10', '--boot', '--headless', ...flags, '--run', 'b'), 0);
+    expectExit(await m.dibs('give', '--run', 'b'), 0);
+  }
+  const logs = readdirSync(m.home).filter((f) => f.startsWith('emulator-')).sort();
+  assert.deepEqual(logs, ['emulator-Pixel_10.log', 'emulator-Pixel_10.log.1']);
+  const read = logs.map((f) => readFileSync(join(m.home, f), 'utf8'));
+  assert.deepEqual(read.map((l) => l.split('Android emulator version').length - 1), [1, 1]);
+  assert.deepEqual(read.map((l) => l.includes('Successfully loaded snapshot')), [false, true]); // the second of the three starts is the restored one
 });
 
 test('an emulator dibs did not boot is neither restarted from a state nor saved', async () => {
