@@ -1,0 +1,45 @@
+name: Formula
+
+# Installs the Homebrew formula with the package built from this change, so a formula that cannot install is found
+# before a tag. The release installs it again from the published file.
+on:
+  pull_request:
+    paths:
+      - packaging/**
+      - scripts/check-formula.sh
+      - src/cli.ts
+      - package.json
+      - package-lock.json
+      - tsconfig.build.json
+      - .github/workflows/formula.yml
+      - .github/workflows/release.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: formula-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  install:
+    # release.yml has the reason for Apple silicon.
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Fill the formula with this package
+        run: |
+          set -euo pipefail
+          npm pack --pack-destination "$RUNNER_TEMP"
+          tgz=$(echo "$RUNNER_TEMP"/dibs-cli-*.tgz)
+          sha=$(shasum -a 256 "$tgz" | cut -d' ' -f1)
+          sed -e "s#^  url \".*\"#  url \"file://$tgz\"#" -e "s/^  sha256 \".*\"/  sha256 \"$sha\"/" \
+            packaging/dibs.rb > "$RUNNER_TEMP/dibs.rb"
+      - name: Install and test the formula
+        run: scripts/check-formula.sh "$RUNNER_TEMP/dibs.rb"

@@ -50,15 +50,20 @@ a scratch home folder. Never point a test outside `test/real/` at your real `~/.
 ## When GitHub has no free macOS machine
 
 GitHub cancels a job that gets no machine for 15 minutes, before any step runs. The workflow *Rerun unacquired jobs* then
-reruns it, up to attempt 10, for CI and for releases. Wait for that: a merge needs a green `build`, and a release needs no
+reruns it, up to attempt 10, for CI, the formula check and releases. Wait for that: a merge needs a green `build`, and a release needs no
 new tag. After attempt 10, a maintainer selects *Re-run failed jobs* on the run. A job that started and failed is not
 rerun: read its log.
 
 ## Releases
 
 A maintainer moves *Unreleased* under the new version in `CHANGELOG.md`, then pushes a tag `vX.Y.Z` (a tag with a `-`
-is a pre-release). The tag is the only source of the version. The workflow attaches the npm tarball to a GitHub
-release and updates the Homebrew formula.
+is a pre-release). The tag is the only source of the version. The workflow refuses a tag of another form or on a commit
+that is not on `main`, attaches the npm tarball to a GitHub release and updates the Homebrew formula.
+
+The formula is updated for a stable version only, and only when that version is not lower than the one in the tap. Before
+the push, the workflow runs `brew install`, `brew test` and `brew audit` on the filled-in formula. The workflow *Formula*
+does the same on a pull request that changes the packaging. If the formula job fails, the release notes say that
+Homebrew does not have the version. Repair the cause and select *Re-run failed jobs*: success removes that line.
 
 ## Licence
 

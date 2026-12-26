@@ -11,14 +11,36 @@ jobs:
   release:
     # The same image as CI; ci.yml has the reason.
     runs-on: macos-15-intel
+    timeout-minutes: 30
+    outputs:
+      homebrew: ${{ steps.version.outputs.homebrew }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The version step needs main's history.
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: npm
       - name: Version from tag
-        run: echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+        id: version
+        run: |
+          VERSION=${GITHUB_REF_NAME#v}
+          # The pattern of scripts/update-formula.sh, checked here before anything is public.
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::$GITHUB_REF_NAME is not vX.Y.Z or vX.Y.Z-suffix."
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::$GITHUB_REF_NAME is not on main."
+            exit 1
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          # A pre-release must not become what brew installs. Forks have no tap to write to.
+          homebrew=false
+          if [[ "$VERSION" != *-* && "$GITHUB_REPOSITORY" == alexxbo/dibs ]]; then homebrew=true; fi
+          echo "homebrew=$homebrew" >> "$GITHUB_OUTPUT"
       - run: npm ci
       - name: Tests and typecheck
         run: |
@@ -45,21 +67,35 @@ jobs:
   # A separate job so "Re-run failed jobs" repeats only the formula bump: the release above already exists.
   formula:
     needs: release
-    runs-on: ubuntu-latest
+    if: needs.release.outputs.homebrew == 'true'
+    # Apple silicon: Homebrew has no Intel macOS bottle of node@24, so the install would build Node from source there.
+    runs-on: macos-15
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@v4
-      - name: Update Homebrew formula
-        # Forks have no deploy key: skip there instead of failing a release that already published.
+      - name: Fill the formula
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The checksum of the published asset, so a retry always matches what people download.
+          gh release download "$GITHUB_REF_NAME" --pattern '*.sha256' --dir "$RUNNER_TEMP"
+          sha=$(cut -d' ' -f1 "$RUNNER_TEMP"/dibs-cli-*.sha256)
+          cp packaging/dibs.rb "$RUNNER_TEMP/dibs.rb"
+          scripts/update-formula.sh "$RUNNER_TEMP/dibs.rb" "${GITHUB_REF_NAME#v}" "$sha"
+      # Before the deploy key is on the disk: the install runs what npm fetches.
+      - name: Install and test the formula
+        run: scripts/check-formula.sh "$RUNNER_TEMP/dibs.rb"
+      - name: Push the formula to the tap
         env:
           GH_TOKEN: ${{ github.token }}
           TAP_DEPLOY_KEY: ${{ secrets.TAP_DEPLOY_KEY }}
         run: |
           VERSION=${GITHUB_REF_NAME#v}
           if [[ -z "$TAP_DEPLOY_KEY" ]]; then
-            echo "::notice::TAP_DEPLOY_KEY is not set; the Homebrew formula was not updated."
-            exit 0
+            echo "::error::TAP_DEPLOY_KEY is not set; the Homebrew formula was not updated."
+            exit 1
           fi
           mkdir -p ~/.ssh
           printf '%s\n' "$TAP_DEPLOY_KEY" > ~/.ssh/tap_key
@@ -68,19 +104,60 @@ jobs:
           gh api meta --jq '.ssh_keys[] | "github.com " + .' > ~/.ssh/known_hosts
           export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/tap_key -o IdentitiesOnly=yes"
           git clone --depth 1 git@github.com:alexxbo/homebrew-tap.git "$RUNNER_TEMP/tap"
-          mkdir -p "$RUNNER_TEMP/tap/Formula"
-          # packaging/dibs.rb is the source of the tap's formula: an edit made only in the tap is overwritten by the next release.
-          cp packaging/dibs.rb "$RUNNER_TEMP/tap/Formula/dibs.rb"
-          # The checksum of the published asset, so a retry always matches what people download.
-          gh release download "$GITHUB_REF_NAME" --pattern '*.sha256' --dir "$RUNNER_TEMP"
-          sha=$(cut -d' ' -f1 "$RUNNER_TEMP"/dibs-cli-*.sha256)
-          scripts/update-formula.sh "$RUNNER_TEMP/tap/Formula/dibs.rb" "$VERSION" "$sha"
           cd "$RUNNER_TEMP/tap"
-          git add Formula/dibs.rb
-          if git diff --cached --quiet; then
-            echo "Formula already at $VERSION."
-            exit 0
-          fi
-          git -c user.name=github-actions -c user.email=41898282+github-actions[bot]@users.noreply.github.com \
-            commit -m "Update dibs to $VERSION"
-          git push origin HEAD:main
+          # Another product's release pushes to the same branch: a rejected push starts again from what is there now.
+          for attempt in 1 2 3 4 5; do
+            # Homebrew never downgrades an installed copy, and a new install would get the old version.
+            if [[ -f Formula/dibs.rb ]]; then
+              current=$(sed -nE 's#^  url ".*/dibs-cli-([0-9]+\.[0-9]+\.[0-9]+)[^"]*\.tgz"$#\1#p' Formula/dibs.rb)
+              if [[ -z "$current" ]]; then
+                echo "::error::No version in the url of the tap's formula."
+                exit 1
+              fi
+              highest=$(printf '%s\n' "$current" "$VERSION" | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)
+              if [[ "$highest" != "$VERSION" ]]; then
+                echo "::error::The tap has $current, higher than $VERSION; the formula stays."
+                exit 1
+              fi
+            fi
+            # packaging/dibs.rb is the source of the tap's formula: an edit made only in the tap is overwritten by the next release.
+            mkdir -p Formula
+            cp "$RUNNER_TEMP/dibs.rb" Formula/dibs.rb
+            git add Formula/dibs.rb
+            if git diff --cached --quiet; then
+              echo "Formula already at $VERSION."
+              exit 0
+            fi
+            git -c user.name=github-actions -c user.email=41898282+github-actions[bot]@users.noreply.github.com \
+              commit -m "Update dibs to $VERSION"
+            if git push origin HEAD:main; then exit 0; fi
+            git fetch --depth 1 origin main
+            git reset --hard FETCH_HEAD
+          done
+          echo "::error::The tap rejected the push $attempt times."
+          exit 1
+
+  # Says on the public release that Homebrew does not have it; a later successful re-run takes the line out.
+  homebrew-note:
+    needs: [release, formula]
+    if: always() && needs.release.outputs.homebrew == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Say whether Homebrew has this version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          FORMULA: ${{ needs.formula.result }}
+        run: |
+          marker='> **Homebrew does not have this version yet.**'
+          gh release view "$GITHUB_REF_NAME" --json body --jq .body > "$RUNNER_TEMP/body.md"
+          {
+            if [[ "$FORMULA" != success ]]; then
+              echo "$marker Install the tarball below, or wait until the release is repaired."
+            fi
+            awk -v marker="$marker" 'index($0, marker) != 1' "$RUNNER_TEMP/body.md"
+          } > "$RUNNER_TEMP/notes.md"
+          gh release edit "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md"

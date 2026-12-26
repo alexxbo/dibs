@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,6 +9,16 @@ import { parse } from 'yaml';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const SHA = 'a'.repeat(64);
+
+const workflow = (name: string) => parse(readFileSync(join(root, `.github/workflows/${name}.yml`), 'utf8'));
+type Step = { name?: string; id?: string; run?: string };
+const step = (job: string, name: string): string =>
+  workflow('release').jobs[job].steps.find((s: Step) => s.name === name)!.run!;
+// Node gives bash a socket as stdin; bash then takes itself for a remote shell and reads ~/.bashrc, which on GitHub's
+// macOS image puts the real gh ahead of the stand-in. --norc stops that.
+const bash = (script: string, opts: { env: NodeJS.ProcessEnv; cwd?: string }) =>
+  spawnSync('bash', ['--norc', '-e', '-c', script], { encoding: 'utf8', ...opts });
+const stub = (dir: string, name: string, body: string) => writeFileSync(join(dir, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
 
 // Release-notes gate: a tag without a CHANGELOG section must not publish.
 function notesRepo(changelog: string) {
@@ -102,11 +112,7 @@ esac
 `,
     { mode: 0o755 },
   );
-  const workflow = parse(readFileSync(join(root, '.github/workflows/rerun.yml'), 'utf8'));
-  // Node gives bash a socket as stdin; bash then takes itself for a remote shell and reads ~/.bashrc, which on GitHub's
-  // macOS image puts the real gh ahead of the stand-in. --norc stops that.
-  const r = spawnSync('bash', ['--norc', '-e', '-c', workflow.jobs.rerun.steps[0].run], {
-    encoding: 'utf8',
+  const r = bash(workflow('rerun').jobs.rerun.steps[0].run, {
     env: { PATH: `${dir}:${process.env.PATH}`, LOG: log, JOBS: join(dir, 'jobs.json'), GH_REPO: 'o/r', RUN: '7', ATTEMPT: '1' },
   });
   return { status: r.status, reruns: readFileSync(log, 'utf8').trim(), stderr: r.stderr };
@@ -131,4 +137,235 @@ test('rerun: a refused request is an error only when nobody else reran the run',
   assert.equal(rerunStep([unacquired], { rerunExit: 1, status: 'queued' }).status, 0);
   assert.equal(rerunStep([unacquired], { rerunExit: 1, status: 'completed' }).status, 1);
   assert.equal(rerunStep([unacquired], { rerunExit: 1, viewExit: 1 }).status, 1);
+});
+
+// The tag guards of the release (audit findings release-1 and release-7). The version step runs in a scratch repository
+// whose origin/main is one commit behind a side branch.
+function versionStep(tag: string, { repository = 'alexxbo/dibs', offMain = false } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'dibs version '));
+  const env = { PATH: process.env.PATH, HOME: dir, GIT_CONFIG_NOSYSTEM: '1' };
+  const git = (...args: string[]) =>
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: dir, env });
+  git('init', '-q');
+  git('commit', '-q', '--allow-empty', '-m', 'on main');
+  git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+  if (offMain) git('commit', '-q', '--allow-empty', '-m', 'not on main');
+  writeFileSync(join(dir, 'env'), '');
+  writeFileSync(join(dir, 'output'), '');
+  const r = bash(step('release', 'Version from tag'), {
+    cwd: dir,
+    env: { ...env, GITHUB_REF_NAME: tag, GITHUB_REPOSITORY: repository, GITHUB_ENV: join(dir, 'env'), GITHUB_OUTPUT: join(dir, 'output') },
+  });
+  const read = (f: string) => readFileSync(join(dir, f), 'utf8').trim();
+  return { status: r.status, env: read('env'), output: read('output') };
+}
+
+// What the version step must write for the formula job to run, read from that job's own condition.
+function formulaGate() {
+  const { jobs } = workflow('release');
+  const [, name] = /needs\.release\.outputs\.(\w+) == 'true'/.exec(jobs.formula.if ?? '') ?? [];
+  assert.ok(name, 'the formula job has no condition on the release job');
+  const [, id, key] = /steps\.(\w+)\.outputs\.(\w+)/.exec(jobs.release.outputs[name])!;
+  assert.equal(jobs.release.steps.find((s: Step) => s.name === 'Version from tag').id, id);
+  return (run: { output: string }) => run.output === `${key}=true`;
+}
+
+test('release: only a stable version of the main repository reaches Homebrew', () => {
+  const opens = formulaGate();
+  const stable = versionStep('v0.4.0');
+  assert.deepEqual([stable.status, stable.env, opens(stable)], [0, 'VERSION=0.4.0', true]);
+  for (const run of [versionStep('v0.4.0-alpha.1'), versionStep('v0.4.0', { repository: 'someone/dibs' })])
+    assert.deepEqual([run.status, opens(run)], [0, false]);
+});
+
+test('release: a malformed tag or a commit that is not on main publishes nothing', () => {
+  for (const tag of ['v1.2', 'vbanana', 'v1.2.3.4']) assert.equal(versionStep(tag).status, 1, tag);
+  assert.equal(versionStep('v0.4.0', { offMain: true }).status, 1);
+});
+
+// The formula steps against a local bare repository that stands in for the tap: git rewrites the tap's address to it,
+// and ssh is a stand-in that fails, so nothing here can reach the real tap.
+function tap(version: string) {
+  const dir = mkdtempSync(join(tmpdir(), 'dibs tap '));
+  const bin = join(dir, 'bin');
+  const home = join(dir, 'home');
+  const remote = join(dir, 'tap.git');
+  mkdirSync(bin);
+  mkdirSync(home);
+  stub(bin, 'ssh', 'exit 1');
+  stub(
+    bin,
+    'gh',
+    `case "$1 $2" in
+  "api meta") echo "github.com ssh-ed25519 AAAA" ;;
+  "release download") while [ "$1" != --dir ]; do shift; done; echo "${SHA}  x.tgz" > "$2/dibs-cli-$VERSION.tgz.sha256" ;;
+  *) exit 64 ;;
+esac`,
+  );
+  writeFileSync(
+    join(dir, 'gitconfig'),
+    `[url "${remote}"]\n\tinsteadOf = git@github.com:alexxbo/homebrew-tap.git\n[user]\n\tname = t\n\temail = t@example.com\n`,
+  );
+  const env = { PATH: `${bin}:${process.env.PATH}`, HOME: home, GIT_CONFIG_GLOBAL: join(dir, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1' };
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, env, encoding: 'utf8' });
+  git(dir, 'init', '-q', '--bare', '-b', 'main', remote);
+  const clone = (name: string) => {
+    git(dir, 'clone', '-q', remote, name);
+    return join(dir, name);
+  };
+  const seed = clone('seed');
+  mkdirSync(join(seed, 'Formula'));
+  const f = join(seed, 'Formula/dibs.rb');
+  copyFileSync(join(root, 'packaging/dibs.rb'), f);
+  assert.equal(bump(f, version, SHA).status, 0);
+  git(seed, 'add', '.');
+  git(seed, 'commit', '-qm', `Update dibs to ${version}`);
+  git(seed, 'push', '-q', 'origin', 'HEAD:main');
+
+  const release = (next: string, key = 'key') => {
+    const temp = mkdtempSync(join(dir, 'run '));
+    const stepEnv = { ...env, VERSION: next, GITHUB_REF_NAME: `v${next}`, RUNNER_TEMP: temp };
+    const fill = bash(step('formula', 'Fill the formula'), { cwd: root, env: stepEnv });
+    assert.equal(fill.status, 0, fill.stderr);
+    return bash(step('formula', 'Push the formula to the tap'), { cwd: root, env: { ...stepEnv, TAP_DEPLOY_KEY: key } });
+  };
+  // Another writer's commit that lands just before the step's first push, which the tap then rejects.
+  const race = (change: (checkout: string) => void) => {
+    const other = clone('other');
+    change(other);
+    git(other, 'add', '.');
+    git(other, 'commit', '-qm', 'another writer');
+    // git reads the tap's main before this hook runs, so the push that follows it is rejected.
+    mkdirSync(join(dir, 'hooks'));
+    writeFileSync(join(dir, 'race'), '');
+    stub(
+      join(dir, 'hooks'),
+      'pre-push',
+      `[ -f "${dir}/race" ] || exit 0
+rm "${dir}/race"
+unset GIT_DIR
+git -C "${other}" push -q origin HEAD:main`,
+    );
+    git(dir, 'config', '--global', 'core.hooksPath', join(dir, 'hooks'));
+  };
+  const show = (path: string) => git(remote, 'show', `main:${path}`);
+  const served = () => /dibs-cli-(.+)\.tgz"/.exec(show('Formula/dibs.rb'))![1];
+  const commits = () => Number(git(remote, 'rev-list', '--count', 'main'));
+  return { release, race, served, show, commits };
+}
+
+test('release: the tap takes a higher version, keeps the same one and refuses a lower one', () => {
+  const t = tap('0.9.0');
+  assert.equal(t.release('0.10.0').status, 0);
+  assert.equal(t.served(), '0.10.0');
+  assert.equal(t.release('0.10.0').status, 0);
+  assert.equal(t.commits(), 2);
+  for (const older of ['0.9.1', '0.2.3']) assert.equal(t.release(older).status, 1, older);
+  assert.deepEqual([t.served(), t.commits()], ['0.10.0', 2]);
+});
+
+test('release: a stable version replaces a pre-release of the same number', () => {
+  const t = tap('0.4.0-alpha.1');
+  assert.equal(t.release('0.4.0').status, 0);
+  assert.equal(t.served(), '0.4.0');
+});
+
+test('release: a push that another writer beat is made again on top of theirs', () => {
+  const t = tap('0.3.0');
+  t.race((c) => writeFileSync(join(c, 'Formula/other.rb'), 'other\n'));
+  const r = t.release('0.4.0');
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual([t.served(), t.show('Formula/other.rb'), t.commits()], ['0.4.0', 'other\n', 3]);
+});
+
+test('release: a push beaten by a higher dibs version leaves that version', () => {
+  const t = tap('0.3.0');
+  t.race((c) => assert.equal(bump(join(c, 'Formula/dibs.rb'), '0.5.0', SHA).status, 0));
+  assert.equal(t.release('0.4.0').status, 1);
+  assert.equal(t.served(), '0.5.0');
+});
+
+test('release: a missing deploy key fails the formula job', () => {
+  const t = tap('0.3.0');
+  assert.equal(t.release('0.4.0', '').status, 1);
+  assert.equal(t.served(), '0.3.0');
+});
+
+// Audit finding release-8: the public release says that Homebrew lacks the version until the formula job succeeds.
+function note(body: string, result: string) {
+  const dir = mkdtempSync(join(tmpdir(), 'dibs note '));
+  writeFileSync(join(dir, 'body'), body);
+  stub(
+    dir,
+    'gh',
+    `case "$1 $2" in
+  "release view") cat "${dir}/body" ;;
+  "release edit") while [ "$1" != --notes-file ]; do shift; done; cp "$2" "${dir}/body" ;;
+  *) exit 64 ;;
+esac`,
+  );
+  const r = bash(step('homebrew-note', 'Say whether Homebrew has this version'), {
+    env: { PATH: `${dir}:${process.env.PATH}`, GITHUB_REF_NAME: 'v0.4.0', RUNNER_TEMP: dir, FORMULA: result },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  return readFileSync(join(dir, 'body'), 'utf8');
+}
+
+test('release: the notes say once that Homebrew lacks the version, and stop saying it after a successful retry', () => {
+  const notes = '### Fixed\n\n- A thing.\n';
+  const failed = note(notes, 'failure');
+  assert.match(failed.split('\n')[0], /Homebrew does not have this version/);
+  assert.ok(failed.endsWith(notes));
+  assert.equal(note(failed, 'cancelled'), failed);
+  assert.equal(note(failed, 'success'), notes);
+});
+
+// Audit finding release-3: Homebrew's inreplace stops the install when the text it replaces is not in the file.
+test('formula: the first line it rewrites is the first line of the CLI', () => {
+  const [, expected] = /"(#![^"]*)",/.exec(readFileSync(join(root, 'packaging/dibs.rb'), 'utf8'))!;
+  const line = readFileSync(join(root, 'src/cli.ts'), 'utf8').split('\n')[0];
+  assert.ok(line.startsWith(expected), `packaging/dibs.rb replaces "${expected}", src/cli.ts starts with "${line}"`);
+});
+
+function checkFormula(failing: string, env: NodeJS.ProcessEnv = { GITHUB_ACTIONS: 'true' }) {
+  const dir = mkdtempSync(join(tmpdir(), 'dibs brew '));
+  mkdirSync(join(dir, 'Formula'));
+  writeFileSync(join(dir, 'log'), '');
+  stub(
+    dir,
+    'brew',
+    `echo "$1" >> "${dir}/log"
+[ "$1" = "${failing}" ] && exit 1
+case "$1" in --repository) echo "${dir}" ;; commands) echo trust ;; esac`,
+  );
+  copyFileSync(join(root, 'packaging/dibs.rb'), join(dir, 'dibs.rb'));
+  const r = bash(step('formula', 'Install and test the formula'), {
+    cwd: root,
+    env: { PATH: `${dir}:${process.env.PATH}`, RUNNER_TEMP: dir, ...env },
+  });
+  return { status: r.status, calls: readFileSync(join(dir, 'log'), 'utf8').split('\n') };
+}
+
+test('release: an install, test or audit that fails stops the formula before the push', () => {
+  assert.equal(checkFormula('none').status, 0);
+  for (const failing of ['install', 'test', 'audit']) assert.notEqual(checkFormula(failing).status, 0, failing);
+  const names = workflow('release').jobs.formula.steps.map((s: Step) => s.name);
+  const check = names.indexOf('Install and test the formula');
+  assert.ok(check >= 0 && check < names.indexOf('Push the formula to the tap'));
+});
+
+test('formula check: does not touch the Homebrew of a machine that is not a GitHub runner', () => {
+  const r = checkFormula('none', {});
+  assert.equal(r.status, 2);
+  assert.deepEqual(r.calls, ['']);
+});
+
+// Audit finding release-10: without a limit a hung job holds a runner for six hours.
+test('workflows: every job has a time limit, and a newer push to a pull request cancels the older run', () => {
+  for (const name of readdirSync(join(root, '.github/workflows'))) {
+    const { jobs } = workflow(name.replace(/\.yml$/, ''));
+    for (const [id, job] of Object.entries<{ 'timeout-minutes'?: number }>(jobs))
+      assert.ok(job['timeout-minutes'], `${name}: ${id} has no timeout-minutes`);
+  }
+  assert.ok(workflow('ci').concurrency?.['cancel-in-progress']);
 });
