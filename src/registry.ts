@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { existsSync, mkdirSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Device, Inventory, Limits } from './inventory.ts';
 import { probeDeadline, runningEmulators, simKey, type Platform } from './devices.ts';
@@ -8,7 +8,7 @@ import { isGroupSelector, deviceKeys, resolve } from './catalog.ts';
 import { BOOT_GRACE_MS, stillRuns, RESTART_DUE, START_DUE, markIdle, bootRows, checkCapacity, type BootRow, type Running } from './lifecycle.ts';
 import { CONSOLE_PORTS, freeConsolePort, type BootTarget } from './boot.ts';
 import { RESTORING, noState, startOf, type Mode } from './saved.ts';
-import { parseProcessOwner, processStart, type Owner, type OwnerType } from './owner.ts';
+import { parseProcessOwner, pathExists, processStart, type Owner, type OwnerType } from './owner.ts';
 
 export { MachineError } from './errors.ts';
 export type { Owner, OwnerType } from './owner.ts';
@@ -207,7 +207,7 @@ export const realDeps = (booted: Deps['booted'], listening: Deps['listening']): 
   booted,
   listening,
   emulators: runningEmulators,
-  pathExists: existsSync,
+  pathExists,
   processStart,
   now: () => new Date().toISOString(),
   runs: (process.env[RUNS_ENV] ?? '').split(',').filter(Boolean),
@@ -279,6 +279,10 @@ const openCalls = (db: DatabaseSync, resource: string) => db.prepare('SELECT * F
 const otherCalls = (db: DatabaseSync, resource: string, call: string | undefined, deps: Pick<Deps, 'processStart'>) =>
   openCalls(db, resource).filter((c) => c.call !== call && !processGone(c.call, deps.processStart));
 const boots = (c: OpenCall) => c.since !== 'run';
+// The dibs run or take --boot that took this lease died before it could answer or give it back, and no take has asked for it since.
+// Its command may still run in its own process group, so this alone does not say that the lease is free.
+export const abandoned = (db: DatabaseSync, resource: string, deps: Pick<Deps, 'processStart'>): boolean =>
+  openCalls(db, resource).some((c) => c.gives) && !otherCalls(db, resource, undefined, deps).length;
 const marks = (db: DatabaseSync, resource: string) => (db.prepare('SELECT run FROM taken_in_runs WHERE resource = ?').all(resource) as { run: string }[]).map((m) => m.run);
 const dropCall = (db: DatabaseSync, resource: string, call: string) => db.prepare('DELETE FROM open_calls WHERE resource = ? AND call = ?').run(resource, call);
 
@@ -680,7 +684,8 @@ export async function takeWaiting(
 // Owner gives back its own leases; no resources means all of them (the `if: always()` step of a run).
 // `force` is the human releasing a lease of an unknown owner when its owner cannot give it back.
 // An id that holds no lease is an error and nothing is released: a typo must not pass for success.
-export function give(db: DatabaseSync, owner: Owner | null, resources: string[], force: boolean): Lease[] {
+// `namesOf`: every name of the devices a word names, since a lease is stored under one of them and take accepts them all.
+export function give(db: DatabaseSync, owner: Owner | null, resources: string[], force: boolean, namesOf: (word: string) => string[] = () => []): Lease[] {
   return tx(db, () => {
     const get = db.prepare('SELECT * FROM leases WHERE resource = ?');
     const del = db.prepare('DELETE FROM leases WHERE resource = ?');
@@ -689,12 +694,19 @@ export function give(db: DatabaseSync, owner: Owner | null, resources: string[],
       if (!owner || force) throw new Error('name the resources, or an owner without --force');
       targets = db.prepare('SELECT * FROM leases WHERE owner_type = ? AND owner_id = ?').all(owner.type, owner.id) as Lease[];
     } else {
-      const found = resources.map((r) => get.get(r) as Lease | undefined);
-      const unknown = resources.filter((_, i) => !found[i]);
+      const mine = (l: Lease) => !!owner && same(l, owner);
+      // The stored name first. One device can be leased under two names (a pin added over a listed device): then the caller's own.
+      const found = resources.map((r) => {
+        const stored = get.get(r) as Lease | undefined;
+        const all = stored ? [stored] : namesOf(r).flatMap((n) => (get.get(n) as Lease | undefined) ?? []);
+        const own = all.filter(mine);
+        return own.length ? own : all;
+      });
+      const unknown = resources.filter((_, i) => !found[i]!.length);
       if (unknown.length) throw new MachineError('unknown-lease', `no lease on: ${unknown.join(', ')}`, { resources: unknown });
-      targets = found as Lease[];
+      targets = [...new Map(found.flat().map((l) => [l.resource, l])).values()];
       if (!force) {
-        const foreign = targets.filter((l) => !owner || !same(l, owner));
+        const foreign = targets.filter((l) => !mine(l));
         if (foreign.length) throw new MachineError('not-owner', `not yours: ${foreign.map(holder).join(', ')}`, foreign);
       }
     }

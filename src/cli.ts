@@ -4,10 +4,10 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { existsSync } from 'node:fs';
 import { loadInventory, type Inventory } from './inventory.ts';
-import { buildCatalog, deviceSelectors, isClassSelector, isGroupSelector, platformsOf, resolve } from './catalog.ts';
+import { buildCatalog, deviceSelectors, isClassSelector, isGroupSelector, namesOf, platformsOf, resolve } from './catalog.ts';
 import { discover, realIo } from './discover.ts';
 import { probeDeadline, type Platform } from './devices.ts';
-import { bootedSims, listeningPorts } from './devices.ts';
+import { bootedSims, listeningPorts, runningEmulators } from './devices.ts';
 import { EXIT, MachineError } from './errors.ts';
 import { Interrupted, catchSignals, pause, signalsSeen } from './interrupt.ts';
 import { RUNS_ENV, adopt, answerCall, devices, endCall, endRun, give, holds, leasedSince, list, openCall, openRegistry, prune, realDeps, startRun, take, takeWaiting, tx, type BootPlan, type Lease } from './registry.ts';
@@ -17,7 +17,7 @@ import { simulatorHygiene } from './hygiene.ts';
 import { run as runTool } from './devices.ts';
 import { resolveOwner } from './owner.ts';
 import { doctor } from './doctor.ts';
-import { envSh, envVars, ownerEnv } from './env.ts';
+import { envSh, envVars, missesDevices, ownerEnv, sharedNames, type OwnerEnv } from './env.ts';
 import { disk, runInPool, slots } from './pools.ts';
 import { skill } from './skill.ts';
 import { hasState, noteRestored, restoresAs, save, startMode } from './saved.ts';
@@ -34,14 +34,15 @@ const USAGE = `dibs — leases and pools of this machine
   dibs list
   dibs devices                 discovered devices, each with class, boot state, serial and its lease or null
   dibs doctor [--fix] [--delete-unavailable] [--delete-stale-runtimes]
-                               sweep dead owners; flag old run and human leases, old pool slots,
-                               devices booted without a lease, unavailable simulators and unusable runtime images (deleted only with their flag)
+                               sweep dead owners; flag old leases and pool slots, leases of a killed run, devices booted
+                               without a lease, unavailable simulators and unusable runtime images (deleted only with their flag)
   dibs prune
   dibs disk [--path <dir>]
   dibs skill install|remove [--dry-run]   write or delete the agent skill in ~/.agents/skills/dibs and ~/.claude/skills/dibs
 
 owner is --run <id>, --checkout <path> or --human. With none, the owner is the root of the git worktree you are in,
 and outside git the process that called dibs (pid plus start time). A human needs --human.
+give also takes each of those names; a port is given back as port:<number>.
 A device is named by id, udid, avd name or serial; a class is ios:iphone, ios:iphone@27 (runtime major), ios:ipad,
 android:phone or android:tablet; tag:<name> uses a tag of inventory.yaml. A class takes the first free device: your own
 lease, then one dibs booted, then a shut-down one, newest runtime first. dibs never creates, clones or erases a device
@@ -67,7 +68,8 @@ leases back, except what another call of the same owner uses (exit 128 plus the 
 A command refuses a flag that its line above does not list, and a flag other than --take given twice with a value (exit 1).
 Output is JSON on stdout. A resource a|b takes the first free of a and b; busy when none is. port+N is the port N above
 the port taken in the same call. Leases never wait unless you pass --wait; pools wait up to --timeout (default 1800 s).
-A lease of a dead process or a removed worktree is dropped on the next take, list or doctor.
+A lease of a dead process or a removed worktree is dropped on the next take, list or doctor. doctor flags the lease of a
+killed dibs run and a checkout lease older than 24 h, and --fix drops neither.
 Exit: 0 ok, 1 usage or error, 2 busy, 3 not a known device or a class with no match, 4 not owner, 5 pool timeout, 6 booted without a lease,
 7 no free port, 8 probe failed (simctl, adb or lsof missing, slow or broken), 9 give or save of an id that holds no lease,
 10 doctor has findings, 11 registry stayed locked, 12 adopt or save of a device that is not booted, 13 boot failed, 14 over the cap or the memory budget,
@@ -168,6 +170,9 @@ async function main(argv: string[]): Promise<number> {
   };
 
   const out = (v: unknown) => console.log(JSON.stringify(v, null, 2));
+  const warnShared = (e: OwnerEnv) => {
+    for (const ids of sharedNames(e)) console.error(`dibs: ${ids.join(' and ')} would share one DIBS_DEVICE_ variable, so neither is set: pin one of them under another id in inventory.yaml`);
+  };
   const deps = realDeps(bootedSims, listeningPorts);
   if (values.headless && !values.boot) throw new Error('--headless needs --boot');
   if (values.saved && !values.boot) throw new Error('--saved needs --boot');
@@ -212,6 +217,22 @@ async function main(argv: string[]): Promise<number> {
   // Before each attempt of a take: a device whose dibs was killed while shutting it down stays busy until a reap has ended it.
   const reapDue = () => {
     if (bootRows(db).some((r) => r.due === 1)) reapIdle(false);
+  };
+  // The names each word given to give stands for. An emulator serial is asked of adb first, since it moves to another AVD with the next
+  // start; before the write lock, which a slow adb must not hold.
+  const giveNames = (words: string[]): ((word: string) => string[]) => {
+    let running = new Map<string, string>();
+    if (words.some((w) => /^emulator-\d+$/.test(w))) {
+      try {
+        running = runningEmulators(probeDeadline());
+      } catch (e) {
+        if (!(e instanceof MachineError)) throw e; // no adb: the records of what dibs booted still answer
+      }
+    }
+    return (word) => {
+      const avd = [...running].find(([, serial]) => serial === word)?.[0];
+      return namesOf(inventory(), avd ? [] : bootRows(db), avd ?? word);
+    };
   };
   // Boots what a take planned. A call that fails, or gets a signal before the end, shuts down what it started and gives back what it
   // leased, so a refused take leaves nothing behind. Two things stay: a device whose lease it had lost by then, and whatever another call
@@ -377,9 +398,10 @@ async function main(argv: string[]): Promise<number> {
       case 'give': {
         const explicit = values.run || values.checkout || values.human;
         const by = values.force && !explicit ? null : owner();
+        const namesOfWord = giveNames(rest); // before the lock: it may ask adb
         // One transaction: a dibs that stops between the two would leave a device with neither a lease nor an idle time.
         const { given, claimed } = tx(db, () => {
-          const given = give(db, by, rest, values.force);
+          const given = give(db, by, rest, values.force, namesOfWord);
           return { given, claimed: afterGive(db, given, values['keep-booted'], deps.now()) };
         });
         const shut = claimed.length ? shutdownRows(db, claimed, io(), deps.now()) : [];
@@ -402,7 +424,8 @@ async function main(argv: string[]): Promise<number> {
       case 'env': {
         if (values.format !== 'json' && values.format !== 'sh') throw new Error('--format must be json or sh');
         const e = ownerEnv(db, withDevices(null), owner());
-        if (values.format === 'sh') console.log(envSh(e));
+        warnShared(e);
+        if (values.format === 'sh') console.log(envSh(e, process.env));
         else out(e);
         return 0;
       }
@@ -429,11 +452,23 @@ async function main(argv: string[]): Promise<number> {
             const taken = await takeUntilStop(attempt, wait);
             // bootPlanned gives back by itself what a failed boot leased, and only what no other call still uses.
             leases = taken; // for the teardown, also if the registry stays locked at the check after the boots
-            const env = await bootPlanned(p, taken, () => {
+            // The owner can hold devices these selectors did not discover. Discovered here, since the check holds the write lock;
+            // the run goes on without them if that probe fails.
+            let known = inv;
+            if (missesDevices(db, ownerEnv(db, inv, o))) {
+              try {
+                known = withDevices(null);
+              } catch (e) {
+                if (!(e instanceof MachineError)) throw e;
+                console.error(`dibs: the command gets no variable for some devices its owner holds: ${e.message}`);
+              }
+            }
+            const held = await bootPlanned(p, taken, () => {
               own = startRun(db, leases, call);
-              return ownerEnv(db, inv, o); // read with the check, or a give in between leaves the command without its variables
+              return ownerEnv(db, known, o); // read with the check, or a give in between leaves the command without its variables
             });
-            return { ...Object.fromEntries(envVars(env)), [RUNS_ENV]: [...(deps.runs ?? []), call].join(',') };
+            warnShared(held);
+            return { ...Object.fromEntries(envVars(held)), [RUNS_ENV]: [...(deps.runs ?? []), call].join(',') };
           },
           // Only a device dibs booted is shut down.
           teardown: async () => {

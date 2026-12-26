@@ -171,7 +171,7 @@ dibs take 'pixel|pixel-2'                 # the first free of the two
 dibs take ios-sim --human --note "manual test"   # you, by hand
 dibs give --force ios-sim                 # you, after a lease of an unknown owner got stuck
 dibs adopt ios-sim                        # lease a simulator that someone booted without a lease
-eval "$(dibs env --format sh)"            # DIBS_DEVICE_<ID>, DIBS_PORT, DIBS_PORT_PLUS_4000 ...
+eval "$(dibs env --format sh)"            # DIBS_DEVICE_<ID>, DIBS_PORT, DIBS_PORT_PLUS_4000 ...; unsets old ones
 dibs env                                  # the same as JSON
 dibs take ios:iphone --boot               # lease a simulator and boot it; give shuts it down again
 dibs take android:phone --boot --headless # an emulator without a window
@@ -220,7 +220,7 @@ same owner. The range is 19000 to 19999 unless you change it. `port+4000` adds t
 
 | Owner | How it is chosen | The lease ends |
 | ----- | ---------------- | -------------- |
-| checkout | inside git, the real path of the worktree root (or `--checkout <path>`) | when the path is gone |
+| checkout | inside git, the real path of the worktree root (or `--checkout <path>`) | when the path is gone; `doctor` flags one older than 24 h |
 | process | outside git, the process that called `dibs`, named by pid and start time | when that process exits; a reused pid does not count |
 | run | `--run <id>` | at `dibs give --run <id>`; `doctor` flags one older than 24 h |
 | human | only with `--human` | at `dibs give`; `doctor` flags one older than 24 h |
@@ -236,7 +236,18 @@ another `--run` id than the take, it acts for that other owner: your leases stay
 empty list, `{ "leases": [] }`, and exits 0. Check the list.
 
 Every `take`, `list` and `doctor` first drops the leases of dead owners, inside the same write transaction. There is
-no timeout and no queue. `doctor --fix` frees old run leases; it never frees a human lease.
+no timeout and no queue. `doctor --fix` frees old run leases; it never frees a human lease or an old checkout lease.
+
+A path is gone only when the system says that nothing is there. A folder that dibs may not look into keeps its lease, and so
+does a checkout under `/Volumes` while its volume is not mounted. A volume mounted in another place looks removed when you
+detach it: give its leases back first.
+
+When a `dibs run` or a `take --boot` dies without an answer (SIGKILL, a crash, a restart of the Mac), its lease stays.
+The command of the run can still be in progress, so dibs does not free the lease. `doctor` flags it (`dead-run-lease`): check
+that nothing uses the device, then `dibs give --force <resource>`.
+
+`give` takes a resource by the name `dibs list` shows and, for a device, by every name `take` accepts: its id, pinned id,
+udid, AVD name or serial.
 
 A process owner is the parent of `dibs`, which is usually a shell. A tool that runs each command in a fresh shell
 should use `--run <id>` or work inside a git worktree. Registry and inventory live in `$DIBS_HOME`, else
@@ -260,6 +271,9 @@ dibs 0.3.0 and older did not record when that process started, so such a slot ca
 then kills the command's whole process group, so a build tool's leftover children cannot keep a device or port busy.
 When a device of `--take` is busy, the call fails at once with exit 2; `--wait <sec>` retries it, as for `dibs take`.
 `--note <text>` is stored with the leases. `--timeout` is only the wait for the pool slot.
+
+With `--take`, the command gets the `DIBS_` variables of everything its owner holds, and none that it would inherit for a
+device or port.
 
 When the command ends, `dibs run` gives back what `--take` leased, and shuts down the devices among it that dibs booted,
 unless you pass `--keep-booted`. That includes a device that the command itself gave back and took again for the same
@@ -442,7 +456,7 @@ Success prints JSON on stdout:
 - `devices` prints `{ "devices": [ { "id", "platform", "type", "class", "name", "runtime"?, "state", "udid"?, "avd"?, "serial"?, "tags"?, "lease": <lease or null> } ], "warnings": [...] }`. `class` is null when the device fits no class; `state` is `booted`, `shutdown` or `transitional`, and `unknown` for a device of a `devices:` list that discovery does not find, whose `class` is `null` and `name` is its `id`; a platform whose tool is not installed is left out with a warning.
 - `adopt` prints `{ "leases": [<lease>] }`.
 - `save` prints `{ "resource", "state", "serial" }`; `state` is `dibs_headless` or `dibs_window`.
-- `env` prints `{ "owner", "devices": [ { "id", "platform", "type", "udid"?, "avd"?, "serial"?, "booted_serial"? } ], "ports": [ { "port", "derived_from" } ] }`; with `--format sh` it prints `export` lines.
+- `env` prints `{ "owner", "devices": [ { "id", "platform", "type", "udid"?, "avd"?, "serial"?, "booted_serial"? } ], "ports": [ { "port", "derived_from" } ] }`; with `--format sh` it prints `export` lines, after one `unset` line for the `DIBS_DEVICE_*`, `DIBS_SERIAL_*`, `DIBS_PORT` and `DIBS_PORT_PLUS_*` variables of the caller that the owner no longer holds. Two held ids that differ only in case or punctuation would share a variable: neither is set, and `dibs` says so on stderr.
 - `reap` prints `{ "shutdown": [ { "resource", "ok", "error"? } ] }`.
 - `doctor` prints `{ "swept": [...], "fixed": [...], "freed_slots"?: [<pool slot, as in list>], "deleted"?: [ { "kind", "id" } ], "findings": [ { "kind", "resource"?, "message", "detail"? } ] }` and exits 10 while there are findings.
 - `prune` prints `{ "leases": [...] }` with the leases of dead owners it dropped.

@@ -5,16 +5,17 @@ import { probeDeadline, simKey, type Platform } from './devices.ts';
 import { deviceKeys } from './catalog.ts';
 import { bootRows, markIdle } from './lifecycle.ts';
 import { slots, type Slot } from './pools.ts';
-import { sweep, tx, type Deps, type Lease } from './registry.ts';
+import { abandoned, sweep, tx, type Deps, type Lease } from './registry.ts';
 
-// A run lease should end with its run's `give --run`; a human lease with the human's give. Neither has a timeout,
-// so doctor only points at the old ones.
+// A run lease should end with its run's `give --run`; a human lease with the human's give; a checkout lease with the give of
+// whoever works there. None has a timeout, so doctor only points at the old ones.
 export const RUN_MAX_HOURS = 24;
 export const HUMAN_MAX_HOURS = 24;
 // A slot ends with its command. An older one is a command that hangs, or stands on a pid that another program has now.
 export const SLOT_MAX_HOURS = 24;
+export const CHECKOUT_MAX_HOURS = 24;
 
-export type Finding = { kind: 'old-run-lease' | 'old-human-lease' | 'old-pool-slot' | 'booted-without-lease' | 'probe-failed' | 'unavailable-simulator' | 'stale-runtime-volume'; resource?: string; message: string; detail?: unknown };
+export type Finding = { kind: 'old-run-lease' | 'old-human-lease' | 'old-checkout-lease' | 'dead-run-lease' | 'old-pool-slot' | 'booted-without-lease' | 'probe-failed' | 'unavailable-simulator' | 'stale-runtime-volume'; resource?: string; message: string; detail?: unknown };
 export type Report = { swept: Lease[]; fixed: Lease[]; findings: Finding[]; freed_slots?: Slot[]; deleted?: { kind: string; id: string }[] };
 
 export function doctor(db: DatabaseSync, inv: Inventory, deps: Deps, fix: boolean): Report {
@@ -34,6 +35,12 @@ export function doctor(db: DatabaseSync, inv: Inventory, deps: Deps, fix: boolea
           fixed.push(l);
           markIdle(db, [l.resource], deps.now());
         } else findings.push({ kind: 'old-run-lease', resource: l.resource, message: `${l.resource} is held by run ${l.owner_id} for ${h} h; its give --run never came`, detail: l });
+      } else if (abandoned(db, l.resource, deps)) {
+        // Never removed by --fix: the command of the dead run may still use the device.
+        findings.push({ kind: 'dead-run-lease', resource: l.resource, message: `the dibs run or take --boot that took ${l.resource} for ${l.owner_type} ${l.owner_id} is gone; its command may still run: check that nothing uses it, then dibs give --force ${l.resource}`, detail: l });
+      } else if (l.owner_type === 'checkout' && h >= CHECKOUT_MAX_HOURS) {
+        // Never removed by --fix: an agent may work in one checkout for days.
+        findings.push({ kind: 'old-checkout-lease', resource: l.resource, message: `${l.resource} is held by checkout ${l.owner_id} for ${h} h; if nothing uses it, dibs give --force ${l.resource}`, detail: l });
       } else if (l.owner_type === 'human' && h >= HUMAN_MAX_HOURS) {
         // Never removed by --fix: a person's lease may be a long manual session.
         findings.push({ kind: 'old-human-lease', resource: l.resource, message: `${l.resource} is held by a human for ${h} h; give it back with dibs give`, detail: l });

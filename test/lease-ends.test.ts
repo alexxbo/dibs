@@ -1,0 +1,157 @@
+// Intent: what ends a lease is right (the audit's findings on the sweep, on killed runs, on the names give takes and on the variables
+// of given-back leases): a live checkout keeps its lease, a lease nobody may still want is shown and never dropped on a guess, give
+// takes every name that take takes, and no variable tells of a device or port its owner does not hold.
+import assert from 'node:assert/strict';
+import { execFileSync, type ChildProcess } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { doctor } from '../src/doctor.ts';
+import { pathExists } from '../src/owner.ts';
+import { take } from '../src/registry.ts';
+import { cli, cliHome, expectExit, INVENTORY_YAML, inv, json, scratch, setup, stubDiscovery, stubTools, until } from './helpers.ts';
+
+const fixture = (name: string) => readFileSync(fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url)), 'utf8');
+const SE = '7DFC7024-088F-46B6-80D2-15216D206FA6';
+
+const resources = async (home: string, env: Record<string, string>) => json(await cli(home, ['list'], { env })).leases.map((l: { resource: string }) => l.resource);
+
+test('a checkout that the caller may not look at keeps its lease; a removed one does not', async () => {
+  const home = cliHome();
+  const { env } = stubTools({});
+  const parent = scratch('dibs parent ');
+  const checkout = join(parent, 'wt');
+  mkdirSync(checkout);
+  expectExit(await cli(home, ['take', 'phone', '--checkout', checkout], { env }), 0);
+  chmodSync(parent, 0o000);
+  try {
+    assert.deepEqual(await resources(home, env), ['phone']);
+  } finally {
+    chmodSync(parent, 0o755);
+  }
+  rmSync(checkout, { recursive: true });
+  assert.deepEqual(await resources(home, env), []);
+});
+
+test('a checkout on a volume that is not mounted is not removed; one deleted from a mounted volume is', () => {
+  const volumes = scratch('dibs volumes ');
+  assert.equal(pathExists(`${volumes}/Disk/wt`, volumes), true);
+  assert.equal(pathExists(`${volumes}/Disk`, volumes), true); // the checkout is the volume itself
+  mkdirSync(`${volumes}/Disk`);
+  assert.equal(pathExists(`${volumes}/Disk/wt`, volumes), false);
+  assert.equal(pathExists(`${volumes}-other/wt`, volumes), false); // not under the volumes folder
+});
+
+test('doctor shows the lease of a dibs run that was killed, and --fix does not drop it', async () => {
+  const home = cliHome();
+  const { env } = stubTools({});
+  const pidFile = join(scratch(), 'pid');
+  let dibs: ChildProcess | undefined;
+  const run = cli(home, ['run', '--take', 'phone', '--run', '1', '--', 'sh', '-c', `echo $$ > "${pidFile}"; exec sleep 60`], { env, spawned: (p) => (dibs = p) });
+  await until('the command started', () => existsSync(pidFile) && readFileSync(pidFile, 'utf8').endsWith('\n'));
+  try {
+    expectExit(await cli(home, ['doctor'], { env }), 0); // a run that lives is nothing to report
+    dibs!.kill('SIGKILL');
+    await run;
+    for (const args of [['doctor'], ['doctor', '--fix']]) {
+      const r = await cli(home, args, { env });
+      expectExit(r, 10);
+      assert.deepEqual(json(r).findings.map((f: { kind: string; resource: string }) => [f.kind, f.resource]), [['dead-run-lease', 'phone']]);
+      assert.deepEqual(json(r).fixed, []);
+    }
+    assert.deepEqual(await resources(home, env), ['phone']);
+    // The owner asks for the lease again: somebody uses it, so it is no leftover any more.
+    expectExit(await cli(home, ['take', 'phone', '--run', '1'], { env }), 0);
+    expectExit(await cli(home, ['doctor'], { env }), 0);
+  } finally {
+    process.kill(-Number(readFileSync(pidFile, 'utf8')), 'SIGKILL'); // the command outlived its dibs, in a group of its own
+  }
+});
+
+test('doctor shows a checkout lease older than 24 h, and --fix does not drop it', () => {
+  let now = '2026-11-16T00:00:00Z';
+  const { db, deps } = setup({ now: () => now });
+  take(db, inv, { type: 'checkout', id: '/wt' }, ['iphone-real'], null, deps);
+  now = '2026-11-16T23:00:00Z';
+  assert.deepEqual(doctor(db, inv, deps, false).findings, []);
+  now = '2026-11-17T01:00:00Z';
+  const report = doctor(db, inv, deps, true);
+  assert.deepEqual(report.findings.map((f) => [f.kind, f.resource]), [['old-checkout-lease', 'iphone-real']]);
+  assert.deepEqual(report.fixed, []);
+});
+
+// Discovery on recorded output, with a pin over a simulator and over an AVD.
+function pinned() {
+  const home = scratch();
+  writeFileSync(join(home, 'inventory.yaml'), `pin: {ci-phone: ${SE}, ci-droid: Pixel_10}\n`);
+  mkdirSync(join(home, 'avd', 'Pixel_10.avd'), { recursive: true });
+  writeFileSync(join(home, 'avd', 'Pixel_10.avd', 'config.ini'), fixture('avd/Pixel_10.config.ini'));
+  const tools = stubDiscovery({
+    simctl: JSON.parse(fixture('simctl-list.json')),
+    capabilities: JSON.parse(fixture('capabilities.json')),
+    xctrace: fixture('xctrace-devices.txt'),
+    avds: ['Pixel_10'],
+  });
+  const env = { ...tools.env, ANDROID_AVD_HOME: join(home, 'avd') };
+  return { home, env, dibs: (args: string[], more: Record<string, string> = {}) => cli(home, args, { env: { ...env, ...more } }) };
+}
+
+test('give takes the udid and the AVD name that take took, under a pin', async () => {
+  const { home, env, dibs } = pinned();
+  expectExit(await dibs(['take', SE, 'Pixel_10', '--run', 'a']), 0);
+  expectExit(await dibs(['give', SE, '--run', 'b']), 4);
+  expectExit(await dibs(['give', 'no-such-device', '--run', 'a']), 9);
+  const given = await dibs(['give', SE, 'Pixel_10', '--run', 'a']);
+  expectExit(given, 0);
+  assert.deepEqual(json(given).leases.map((l: { resource: string }) => l.resource), ['ci-phone', 'ci-droid']);
+  assert.deepEqual(await resources(home, env), []);
+});
+
+test('give takes the serial of an adopted emulator', async () => {
+  const home = cliHome();
+  const { env } = stubTools({ androidBooted: { 'emulator-5554': 'avd_one' } });
+  expectExit(await cli(home, ['adopt', 'emu', '--run', 'a'], { env }), 0);
+  expectExit(await cli(home, ['give', 'emulator-5554', '--run', 'a'], { env }), 0);
+  assert.deepEqual(await resources(home, env), []);
+});
+
+test('eval of env --format sh unsets the variables of leases given back and leaves other variables', async () => {
+  const home = cliHome();
+  const { env } = stubTools({});
+  const evalEnv = async (vars: Record<string, string>) => {
+    const sh = await cli(home, ['env', '--run', 'a', '--format', 'sh'], { env: { ...env, ...vars } });
+    expectExit(sh, 0);
+    const out = execFileSync('/bin/sh', ['-c', 'eval "$1"; env', 'sh', sh.stdout], { env: vars, encoding: 'utf8' });
+    return Object.fromEntries(out.split('\n').filter((l) => l.startsWith('DIBS_')).map((l) => l.split('=')));
+  };
+  expectExit(await cli(home, ['take', 'phone', 'port', 'port+4000', '--run', 'a'], { env }), 0);
+  const held = await evalEnv({ DIBS_HOME: home, DIBS_RUNS: '1:x' });
+  assert.deepEqual([held.DIBS_DEVICE_PHONE, held.DIBS_PORT, held.DIBS_PORT_PLUS_4000], ['PHONE-UDID', '19000', '23000']);
+  expectExit(await cli(home, ['give', '--run', 'a'], { env }), 0);
+  const after = await evalEnv({ ...held, DIBS_SERIAL_EMU: 'emulator-5554' });
+  assert.deepEqual(after, { DIBS_HOME: home, DIBS_RUNS: '1:x', DIBS_OWNER: 'run:a', DIBS_PORTS: '' });
+});
+
+const holdings = (stdout: string) => Object.fromEntries(stdout.split('\n').filter((l) => /^DIBS_(DEVICE|SERIAL|PORT)/.test(l)).map((l) => l.split('=')));
+
+test('the command of dibs run sees what its owner holds now, on both platforms, and nothing inherited', async () => {
+  const { dibs } = pinned();
+  expectExit(await dibs(['take', 'ci-droid', '--run', 'a']), 0);
+  const stale = { DIBS_PORT: '1111', DIBS_DEVICE_OLD: 'stale', DIBS_SERIAL_OLD: 'emulator-1', DIBS_PORT_PLUS_4000: '5111' };
+  const r = await dibs(['run', '--take', 'ios:iphone', '--run', 'a', '--', 'env'], stale);
+  expectExit(r, 0);
+  const vars = holdings(r.stdout);
+  assert.deepEqual([vars.DIBS_DEVICE_CI_DROID, vars.DIBS_PORTS], ['Pixel_10', '']);
+  assert.equal(Object.keys(vars).filter((k) => k.startsWith('DIBS_DEVICE_')).length, 2);
+  assert.deepEqual(Object.keys(stale).filter((k) => k in vars), []);
+});
+
+test('two held ids that would share a variable get none, and dibs says so', async () => {
+  const home = cliHome(INVENTORY_YAML + '  - {id: a.b, platform: ios, type: physical, udid: ONE}\n  - {id: a_b, platform: ios, type: physical, udid: TWO}\n');
+  const { env } = stubTools({});
+  const r = await cli(home, ['run', '--take', 'a.b', '--take', 'a_b', '--take', 'phone', '--run', 'a', '--', 'env'], { env });
+  expectExit(r, 0);
+  assert.deepEqual(holdings(r.stdout), { DIBS_DEVICE_PHONE: 'PHONE-UDID', DIBS_PORTS: '' });
+  assert.match(r.stderr, /a\.b and a_b would share/);
+});
