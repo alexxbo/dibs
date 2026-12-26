@@ -40,8 +40,8 @@ const USAGE = `dibs — leases and pools of this machine
   dibs disk [--path <dir>]
   dibs skill install|remove [--dry-run]   write or delete the agent skill in ~/.agents/skills/dibs and ~/.claude/skills/dibs
 
-owner is --run <id>, --checkout <path> or --human. With none, the owner is the root of the git worktree you are in,
-and outside git the process that called dibs (pid plus start time). A human needs --human.
+owner is --run <id>, --checkout <path> or --human. With none, the owner is the root of the git worktree you are in
+(in a submodule, of the checkout around it), and outside git the process that called dibs (pid plus start time). A human needs --human.
 An empty --run or --checkout is an error. --checkout must exist, except for give and env.
 A device is named by id, udid, avd name or serial, and give takes each of these; a port is given back as port:<number>.
 A class is ios:iphone, ios:iphone@27 (runtime major), ios:ipad, android:phone or android:tablet; tag:<name> uses a tag of

@@ -227,7 +227,7 @@ above it is yours for something else, or would be past 65535, the take exits 7 a
 
 | Owner | How it is chosen | The lease ends |
 | ----- | ---------------- | -------------- |
-| checkout | inside git, the real path of the worktree root (or `--checkout <path>`) | when the path is gone; `doctor` flags one older than 24 h |
+| checkout | inside git, the real path of the worktree root; in a submodule, that of the checkout around it (or `--checkout <path>`) | when the path is gone; `doctor` flags one older than 24 h |
 | process | outside git, the process that called `dibs`, named by pid and start time | when that process exits, but not while the command of a `dibs run` under the lease still runs; a reused pid does not count |
 | run | `--run <id>` | at `dibs give --run <id>`; `doctor` flags one older than 24 h |
 | human | only with `--human` | at `dibs give`; `doctor` flags one older than 24 h |
@@ -238,7 +238,11 @@ first one got, and a bare `dibs give` from either is for the whole worktree: it 
 dibs booted. An agent that may share its worktree passes its own literal `--run <id>` to every `take`, `env` and `give`,
 and also to `save`, `adopt` and `run`.
 
-`dibs give` prints the leases that it gave back. From another folder (a nested repository, a folder outside git) or with
+A submodule, at any depth, belongs to the checkout around it, so agents in two submodules of one checkout are one owner too. A
+separate repository inside the checkout, or a linked worktree there, is an owner of its own. `--checkout <path>` names exactly
+that folder, in any letter case when the disk ignores case.
+
+`dibs give` prints the leases that it gave back. From another folder (a separate repository inside the checkout, a folder outside git) or with
 another `--run` id than the take, it acts for that other owner: your leases stay. If that owner holds nothing, it prints an
 empty list, `{ "leases": [] }`, and exits 0. Check the list.
 

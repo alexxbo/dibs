@@ -12,9 +12,9 @@ what. Take what you need, use only what it returned, give it back.
 
 ### Can another agent share your worktree?
 
-Inside git the owner of a lease is the worktree, not you. All agents in one worktree are one owner: an agent and its
-subagent, or two sessions in one folder. Your `take` then gets the device and port that the other agent holds, with exit
-0. **A bare `dibs give` is for the whole worktree:** it gives back every lease and shuts down what dibs booted, also
+Inside git the owner of a lease is the worktree, not you; a submodule is part of the worktree around it. All agents in one
+worktree are one owner: an agent and its subagent, or two sessions in one folder. Your `take` then gets the device and port
+that the other agent holds, with exit 0. **A bare `dibs give` is for the whole worktree:** it gives back every lease and shuts down what dibs booted, also
 under the other agent.
 
 If another agent may share your worktree, or you are not sure, pass your own `--run <id>` to every `take`, `env` and
@@ -61,9 +61,9 @@ never be given back. A `--run` lease lasts until you give it back.
    dibs give --run <id>               # instead, if you took with --run
    ```
 
-   Check the list that `give` prints: it names the leases given back. From another folder (a nested repository, a folder
-   outside git) or with another `--run` id than the take, `give` acts for that other owner and yours stay. When that owner
-   holds nothing, the list is empty, still with exit 0. Run `give` the way you ran the take.
+   Check the list that `give` prints: it names the leases given back. From another folder (a separate repository inside
+   the worktree, a folder outside git) or with another `--run` id than the take, `give` acts for that other owner and yours
+   stay. When that owner holds nothing, the list is empty, still with exit 0. Run `give` the way you ran the take.
 
 Rules:
 
