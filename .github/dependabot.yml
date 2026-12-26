@@ -1,0 +1,13 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    # The release tarball carries the production packages, so a fix in one reaches users only through a new release of
+    # dibs. The filter also applies to security updates; alerts still cover the development packages.
+    allow:
+      - dependency-type: production
+    commit-message:
+      prefix: chore
+      include: scope
