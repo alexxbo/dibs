@@ -88,10 +88,12 @@ All notable changes to this project are documented here. The format follows
   - `take`, `adopt`, `save` or `run` with a `--checkout` path that does not exist. The next call of anyone dropped the lease.
     `give` and `env` still accept a removed worktree.
   - Outside git, a call whose parent process has already ended, such as one a script started in the background. The lease
-    was owned by launchd, never ended and was shared by every such call. A launchd job that runs `dibs` directly now needs `--run`.
+    was owned by launchd, never ended and was shared by every such call. A launchd job that runs `dibs` directly outside git now needs `--run`.
   - A call in a folder where git fails for another reason than not finding a repository: git refuses it (`safe.directory`),
-    is not on `PATH`, does not answer in 5 s, or runs inside `.git`. dibs silently used the calling process as owner.
+    is not on `PATH`, does not answer in 5 s, or the folder is inside `.git` or a bare repository (also a project folder
+    whose `.git` points at one). dibs silently used the calling process as owner.
     The error names the cause; `--run` and `--checkout` work without git.
+  - A `dibs run --pool` without `--take` holds no lease and is not stopped by the last two.
 - The project script in the README takes, reads and gives back under one `--run` id, so it also gets its simulator id
   outside git. The README and the agent skill say that there a `dibs` call inside `$(...)` needs `--run`.
 - The agent skill and the README say that agents in one git worktree are one owner: they get the same device and port, and a

@@ -15,7 +15,7 @@ import { bootDevice, endEmulator, endableBySerial, realBootIo, type BootIo, type
 import { RESTART_DUE, START_DUE, afterGive, bootRows, claimBoot, claimForShutdown, emulatorLog, endLeftRunning, reap, rowOf, shutdownRows, thisProcess, type BootRow } from './lifecycle.ts';
 import { simulatorHygiene } from './hygiene.ts';
 import { run as runTool } from './devices.ts';
-import { processOwnerId, processStart, resolveOwner } from './owner.ts';
+import { processOwnerId, processStart, resolveOwner, type Owner } from './owner.ts';
 import { doctor } from './doctor.ts';
 import { envSh, envVars, missesDevices, ownerEnv, sharedNames, type OwnerEnv } from './env.ts';
 import { disk, runInPool, slots } from './pools.ts';
@@ -448,10 +448,19 @@ async function main(argv: string[]): Promise<number> {
       case 'run': {
         const takes = values.take ?? [];
         if (!values.pool && takes.length === 0) throw new Error('run needs --pool <name> or --take <selector>');
-        const o = owner();
+        const call = thisProcess();
+        // Without --take there is no lease, and the owner only labels the pool slot, which lives by its pid. Such a run does
+        // not stop for want of a default owner; a bad --run or --checkout still does.
+        const labelOnly = takes.length === 0 && values.run === undefined && values.checkout === undefined && !values.human;
+        let o: Owner;
+        try {
+          o = owner();
+        } catch (e) {
+          if (!labelOnly) throw e;
+          o = { type: 'process', id: call };
+        }
         let leases: Lease[] = [];
         let own: Lease[] = [];
-        const call = thisProcess();
         const hooks = takes.length === 0 ? {} : {
           setup: async () => {
             const inv = withDevices(takes);

@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { realpathSync, existsSync, statSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 
 export type OwnerType = 'process' | 'checkout' | 'run' | 'human';
 export type Owner = { type: OwnerType; id: string };
@@ -80,11 +80,16 @@ export function gitRoot(dir: string): string | null {
     const err = e as NodeJS.ErrnoException & { stderr?: string };
     const said = err.stderr?.trim();
     // "not a git repository: <path>" without "(or any" is a worktree whose git folder is gone: a failure, not a plain folder.
-    if (said?.startsWith('fatal: not a git repository (or any ')) return null;
+    // On any line: git may print traces and warnings before it.
+    if (said && /^fatal: not a git repository \(or any /m.test(said)) return null;
     const cause = err.code === 'ETIMEDOUT' ? 'git did not answer in 5 s' : err.code === 'ENOENT' ? 'git is not on PATH' : said || err.message;
     throw new Error(`cannot tell whether ${dir} is in a git worktree: ${cause}. Pass --run <id> or --checkout <path>.`);
   }
 }
+
+// realpath of a folder that may be gone: what is left of it is resolved, so that a removed worktree reached through a symlink
+// (/tmp and /var on macOS) still names the owner its lease was stored under.
+const realPath = (path: string): string => (existsSync(path) ? realpathSync(path) : join(realPath(dirname(path)), basename(path)));
 
 export type OwnerFlags = { run?: string; checkout?: string; human?: boolean };
 
@@ -99,9 +104,8 @@ export function resolveOwner(flags: OwnerFlags, cwd: string, ppid: number = proc
   if (given > 1) throw new Error('use one of --run, --checkout or --human');
   if (flags.run) return { type: 'run', id: flags.run };
   if (flags.checkout) {
-    if (existsSync(flags.checkout)) return { type: 'checkout', id: realpathSync(flags.checkout) };
-    if (!mayBeGone) throw new Error(`--checkout ${flags.checkout} does not exist or cannot be read`);
-    return { type: 'checkout', id: resolve(flags.checkout) };
+    if (!mayBeGone && !existsSync(flags.checkout)) throw new Error(`--checkout ${flags.checkout} does not exist or cannot be read`);
+    return { type: 'checkout', id: realPath(resolve(flags.checkout)) };
   }
   if (flags.human) return { type: 'human', id: 'human' };
   const root = gitRoot(cwd);

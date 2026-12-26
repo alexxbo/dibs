@@ -255,10 +255,12 @@ should use `--run <id>` or work inside a git worktree. Outside git, a `dibs` cal
 belong to a short-lived subshell: it sees none of the script's leases, and a lease it takes ends with it. There, pass the
 same `--run <id>` to every `take`, `env` and `give`.
 
-dibs exits 1 rather than act for an owner you did not mean: when `--run` or `--checkout` is empty, when `--checkout` names
-a path that does not exist (`give` and `env` accept a removed worktree), when the process that called it has already ended,
-and when git cannot say whether the folder is in a worktree (it refuses the repository, is not on `PATH`, or does not
-answer in 5 s). Registry and inventory live in `$DIBS_HOME`, else
+dibs exits 1 rather than act for an owner you did not mean: when `--run` or `--checkout` is empty, and when `--checkout`
+names a path that does not exist (`give` and `env` accept a removed worktree). Without an owner flag it also exits 1 when
+git cannot say whether the folder is in a worktree (it refuses the repository, is not on `PATH`, does not answer in 5 s, or
+the folder is inside `.git` or a bare repository), and, outside git, when the process that called it has already ended. A
+launchd job that runs `dibs` directly outside git therefore needs `--run`. A `dibs run --pool` without `--take` holds no
+lease, so the default owner never stops it. Registry and inventory live in `$DIBS_HOME`, else
 `$MACHINE_HOME`, else `~/.machine`. A registry written by an earlier version is upgraded in place on first use and
 keeps its leases.
 

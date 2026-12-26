@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, w
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gitRoot, resolveOwner } from '../src/owner.ts';
-import { cli, cliHome, cliPath, errorJson, expectExit, json, scratch, stubLifecycle } from './helpers.ts';
+import { INVENTORY_YAML, cli, cliHome, cliPath, errorJson, expectExit, json, scratch, stubLifecycle } from './helpers.ts';
 
 const repo = () => {
   const dir = scratch('dibs repo ');
@@ -37,7 +37,8 @@ test('CLI: an empty --run or --checkout is refused and releases nothing', async 
 // Source: audit findings cli-4 and docs-4: a lease for a missing path was dropped by the next call.
 test('CLI: a --checkout that does not exist takes nothing, and a removed worktree can still be given back', async () => {
   const home = cliHome();
-  const gone = join(scratch('dibs gone '), 'wt');
+  const parent = join(scratch('dibs gone '), 'parent');
+  const gone = join(parent, 'wt');
   for (const args of [['take', 'phone'], ['adopt', 'phone'], ['save', 'phone'], ['run', '--take', 'phone', '--', 'true']]) {
     const [cmd, ...rest] = args;
     const r = await cli(home, [cmd!, '--checkout', gone, ...rest]);
@@ -46,12 +47,13 @@ test('CLI: a --checkout that does not exist takes nothing, and a removed worktre
   }
   assert.deepEqual(await held(home), []);
 
-  mkdirSync(gone);
-  expectExit(await cli(home, ['take', 'phone', '--checkout', realpathSync(gone)]), 0);
-  const path = realpathSync(gone);
-  rmSync(gone, { recursive: true });
-  expectExit(await cli(home, ['env', '--checkout', path]), 0);
-  const given = await cli(home, ['give', '--checkout', path]);
+  // The scratch folder is reached through /var, a symlink on macOS: the path is given back as it was typed.
+  mkdirSync(gone, { recursive: true });
+  assert.notEqual(realpathSync(gone), gone);
+  expectExit(await cli(home, ['take', 'phone', '--checkout', gone]), 0);
+  rmSync(parent, { recursive: true });
+  assert.equal(json(await cli(home, ['env', '--checkout', gone])).devices[0].id, 'phone');
+  const given = await cli(home, ['give', '--checkout', gone]);
   expectExit(given, 0);
   assert.equal(json(given).leases[0].resource, 'phone');
 });
@@ -67,6 +69,29 @@ test('CLI: when git refuses the repository, take and give stop with its reason a
     assert.match(errorJson(r).message, /dubious ownership/);
   }
   assert.deepEqual(await held(home), ['phone']);
+});
+
+// Source: review of this change: a line git printed before its answer made a plain folder a failure.
+test('git\'s "no repository" is understood after other lines on stderr', () => {
+  const before = process.env.GIT_TRACE;
+  try {
+    process.env.GIT_TRACE = '1';
+    assert.equal(gitRoot(scratch('dibs plain ')), null);
+  } finally {
+    if (before === undefined) delete process.env.GIT_TRACE;
+    else process.env.GIT_TRACE = before;
+  }
+});
+
+// Source: review of this change: a pool slot is no lease, so a run of a pool alone goes on where a default owner is refused.
+test('CLI: run --pool without --take starts its command when git refuses the repository, and still refuses an empty --run', async () => {
+  const home = cliHome(`${INVENTORY_YAML}pools: {build: 1}\n`);
+  const env = { GIT_TEST_ASSUME_DIFFERENT_OWNER: '1' };
+  const root = repo();
+  const r = await cli(home, ['run', '--pool', 'build', '--', 'echo', 'built'], { cwd: root, env });
+  expectExit(r, 0);
+  assert.equal(r.stdout, 'built\n');
+  expectExit(await cli(home, ['run', '--pool', 'build', '--run', '', '--', 'true'], { cwd: root, env }), 1);
 });
 
 test('a git that is slow, missing or points at a removed git folder is an error that names the cause', () => {
