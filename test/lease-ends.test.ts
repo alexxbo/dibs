@@ -9,8 +9,8 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { doctor } from '../src/doctor.ts';
 import { pathExists } from '../src/owner.ts';
-import { take } from '../src/registry.ts';
-import { cli, cliHome, cliPath, expectExit, INVENTORY_YAML, inv, json, scratch, setup, stubDiscovery, stubTools, until } from './helpers.ts';
+import { openRegistry, take } from '../src/registry.ts';
+import { cli, cliHome, cliPath, expectExit, INVENTORY_YAML, inv, json, scratch, setup, stubDiscovery, stubLifecycle, stubTools, until } from './helpers.ts';
 
 const fixture = (name: string) => readFileSync(fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url)), 'utf8');
 const SE = '7DFC7024-088F-46B6-80D2-15216D206FA6';
@@ -80,6 +80,9 @@ test('outside git, a killed run whose script has ended keeps its lease while its
   const dibs = [process.execPath, '--disable-warning=ExperimentalWarning', cliPath, 'run', '--take', 'phone', '--', 'sh', '-c', `echo $$ > "${dir}/command"; exec sleep 60`];
   execFileSync('/bin/sh', ['-c', script, 'sh', ...dibs], { cwd: dir, env: { ...process.env, ...env, DIBS_HOME: home, MACHINE_HOME: home } });
   await until('the command started', () => written('command'));
+  const db = openRegistry(home);
+  await until('dibs noted the command', () => db.prepare('SELECT 1 FROM run_commands').get() !== undefined);
+  db.close();
   const group = -Number(read('command'));
   try {
     process.kill(Number(read('dibs')), 'SIGKILL');
@@ -136,6 +139,30 @@ test('give takes the udid and the AVD name that take took, under a pin', async (
   expectExit(given, 0);
   assert.deepEqual(json(given).leases.map((l: { resource: string }) => l.resource), ['ci-phone', 'ci-droid']);
   assert.deepEqual(await resources(home, env), []);
+});
+
+// The name a pin adds to a listed device: the lease keeps the listed id.
+test('give takes the pinned name of a listed device', async () => {
+  const home = cliHome(INVENTORY_YAML + 'pin: {team-sim: SIM-UDID}\n');
+  const { env } = stubTools({});
+  expectExit(await cli(home, ['take', 'sim', '--run', 'a'], { env }), 0);
+  expectExit(await cli(home, ['give', 'team-sim', '--run', 'a'], { env }), 0);
+  assert.deepEqual(await resources(home, env), []);
+});
+
+test('a booted record that names all or booted never reaches simctl', async () => {
+  const home = cliHome();
+  const tools = stubLifecycle({ simctl: JSON.parse(fixture('simctl-list.json')), capabilities: {}, xctrace: '', avds: [] });
+  const dibs = (args: string[]) => cli(home, args, { env: tools.env });
+  expectExit(await dibs(['take', 'phone', '--run', 'a']), 0); // creates the registry
+  const db = openRegistry(home);
+  const row = db.prepare("INSERT INTO booted (key, resource, platform, booted_at, idle_since, due) VALUES (?, ?, 'ios', '2026-01-01T00:00:00Z', ?, ?)");
+  row.run('all', 'gone', '2026-01-01T00:00:00Z', 1); // due: the next call would end it
+  row.run('booted', 'phone', null, 0); // the give of phone would end it
+  db.close();
+  expectExit(await dibs(['reap']), 0);
+  expectExit(await dibs(['give', 'phone', '--run', 'a']), 0);
+  assert.doesNotMatch(tools.callLog(), /simctl shutdown/);
 });
 
 test('give takes the serial of an adopted emulator', async () => {

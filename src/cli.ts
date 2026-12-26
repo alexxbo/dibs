@@ -471,13 +471,16 @@ async function main(argv: string[]): Promise<number> {
             return { ...Object.fromEntries(envVars(held)), [RUNS_ENV]: [...(deps.runs ?? []), call].join(',') };
           },
           spawned: (pid: number) => {
+            // Noted before ps is asked: a dibs killed while ps runs must leave the group on record. A sandbox that blocks ps leaves it
+            // known by its id alone.
+            noteCommand(db, leases, call, processOwnerId(pid, ''));
             let start: string | null = null;
             try {
               start = processStart(pid);
             } catch {
-              // a sandbox that blocks ps: the group is then known by its id alone
+              return;
             }
-            noteCommand(db, leases, call, processOwnerId(pid, start ?? ''));
+            if (start) noteCommand(db, leases, call, processOwnerId(pid, start));
           },
           // Only a device dibs booted is shut down.
           teardown: async () => {

@@ -52,6 +52,8 @@ All notable changes to this project are documented here. The format follows
   is not mounted. Before, the next `take`, `list` or `doctor` of anyone dropped it, although the checkout was still there.
 - Outside git, when a `dibs run` is killed with SIGKILL after the script that started it has ended, its lease now stays while its
   command still runs. Before, the next call dropped it and another owner could take the device under the command.
+- A record in `leases.db` of a booted device with the key `all` or `booted` is ignored. Before, dibs could run
+  `xcrun simctl shutdown all` for it.
 - `dibs give` takes every name that `take` accepts: the udid, AVD name or serial of a device with a pinned or listed id, and
   the serial of a running emulator. Before, it exited 9.
 - `eval "$(dibs env --format sh)"` now unsets the `DIBS_DEVICE_*`, `DIBS_SERIAL_*`, `DIBS_PORT` and `DIBS_PORT_PLUS_*`
