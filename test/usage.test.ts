@@ -1,0 +1,82 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { cli, cliHome, cliPath, errorJson, expectExit, json, scratch, stubTools, type Run } from './helpers.ts';
+
+const { env } = stubTools({});
+
+// A caller parses stderr as one JSON object, and reads exit 3 as "no such device".
+const usageError = (r: Run, message: RegExp) => {
+  expectExit(r, 1);
+  assert.equal(r.stdout, '');
+  const { error, message: said } = JSON.parse(r.stderr);
+  assert.equal(error, 'error');
+  assert.match(said, message);
+};
+
+// A flag that a command ignores must not pass for one that works, and a user learns the flags of a command from its usage line. Each
+// command gets every flag there is: it has to refuse all but those of its line.
+test('CLI: the usage line of a command lists the flags it takes, and the command refuses every other flag by name', async () => {
+  const owner = ['--run', '--checkout', '--human'];
+  const usage = (await cli(scratch(), ['--help'])).stdout;
+  const lines = usage.split('\n').filter((l) => /^  dibs [a-z]/.test(l)).map((l) => l.trim().split(/ {2,}/)[0]!);
+  const listed = new Map(lines.map((l) => [l.split(' ')[1]!, [...(l.match(/--[a-z-]+/g) ?? []), ...(l.includes('[owner]') ? owner : [])]]));
+  const valued = new Set(['--run', '--checkout', ...lines.flatMap((l) => [...l.matchAll(/(--[a-z-]+) [^[\]]/g)].map((m) => m[1]!))]);
+  const all = [...new Set([...listed.values()].flat())].sort();
+  assert.ok(listed.size > 10 && all.length > 15, `read ${listed.size} commands and ${all.length} flags from the usage text`);
+
+  const home = cliHome();
+  const every = all.flatMap((f) => (valued.has(f) ? [f, 'x'] : [f]));
+  const refused = await Promise.all([...listed.keys()].map(async (cmd) => {
+    const r = await cli(home, [cmd, ...every], { env });
+    usageError(r, new RegExp(`^${cmd} does not use --`));
+    return [cmd, errorJson(r).message.match(/--[a-z-]+/g).sort()];
+  }));
+  assert.deepEqual(Object.fromEntries(refused), Object.fromEntries([...listed].map(([cmd, own]) => [cmd, all.filter((f) => !own.includes(f))])));
+});
+
+// `take --timeout 30` looks like a wait and is none, one of two --run ids would be dropped, and an empty or hexadecimal --wait would
+// count as a number the caller did not write.
+test('CLI: a call with a flag that would not do what it says leases nothing', async () => {
+  const home = cliHome();
+  const port = (...flags: string[]) => cli(home, ['take', 'port', '--run', 'a', ...flags], { env });
+  const [foreign, twice, empty, hex, unusedWait] = await Promise.all([
+    port('--timeout', '30'), port('--run', 'b'), port('--wait', ''), port('--wait', '0x10'),
+    cli(home, ['run', '--pool', 'none', '--wait', 'abc', '--', 'true'], { env }),
+  ]);
+  usageError(foreign, /--timeout/);
+  usageError(twice, /--run/);
+  usageError(empty, /--wait/);
+  usageError(hex, /--wait/);
+  usageError(unusedWait, /--wait/);
+  assert.deepEqual(json(await cli(home, ['list'], { env })).leases, []);
+});
+
+// The README promises one JSON line on stderr for a failure, and a mistyped command must leave nothing behind. `constructor` is a name
+// every JavaScript object has.
+test('CLI: an unknown command answers with one JSON error line and creates no registry', async () => {
+  const home = join(scratch(), 'home');
+  for (const cmd of ['frobnicate', 'constructor']) usageError(await cli(home, [cmd]), new RegExp(`"${cmd}"`));
+  assert.equal(existsSync(home), false);
+});
+
+// Exit 3 says that a device is not known, so a call that names none, or a known one twice, must not answer with it.
+test('CLI: a take of nothing or of one device twice, and a forced give of nothing, are usage errors, not an unknown device', async () => {
+  const home = cliHome();
+  usageError(await cli(home, ['take', '--run', 'a'], { env }), /nothing to take/);
+  usageError(await cli(home, ['take', 'phone', 'PHONE-UDID', '--run', 'a'], { env }), /listed twice/);
+  usageError(await cli(home, ['give', '--force'], { env }), /name the resources/);
+});
+
+// The usage line of `run` offers --wait and --note for the devices of --take, as that of `take` does.
+test('CLI: run --take retries a busy device for --wait seconds and records --note', async () => {
+  const home = cliHome();
+  expectExit(await cli(home, ['take', 'phone', '--run', 'other'], { env }), 0);
+  const start = Date.now();
+  expectExit(await cli(home, ['run', '--take', 'phone', '--wait', '2', '--run', 'a', '--', 'true'], { env }), 2);
+  assert.ok(Date.now() - start >= 2000, 'gave up before the time was up');
+  expectExit(await cli(home, ['give', '--run', 'other'], { env }), 0);
+  const list = await cli(home, ['run', '--take', 'phone', '--wait', '2', '--note', 'nightly', '--run', 'a', '--', process.execPath, cliPath, 'list'], { env });
+  assert.equal(json(list).leases[0].note, 'nightly');
+});

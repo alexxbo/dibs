@@ -29,7 +29,7 @@ const USAGE = `dibs — leases and pools of this machine
   dibs give [<resource>...] [owner] [--force] [--keep-booted]
   dibs adopt <device> [owner]  lease a simulator or emulator that is booted without a lease
   dibs env [owner] [--format json|sh]   the devices and ports one owner holds
-  dibs run [--take <selector>]... [--pool <name>] [--boot [--headless] [--saved]] [--keep-booted] [--timeout <sec>] [owner] -- <command>...
+  dibs run [--take <selector>]... [--pool <name>] [--note <text>] [--wait <sec>] [--timeout <sec>] [--boot [--headless] [--saved]] [--keep-booted] [owner] -- <command>...
   dibs reap                    shut down what dibs booted and nobody has held for limits.idle_minutes
   dibs list
   dibs devices                 discovered devices, each with class, boot state, serial and its lease or null
@@ -64,6 +64,7 @@ got or still waits for.
 SIGTERM to run ends the group early: what still runs 10 s later gets SIGKILL. A signal while take --boot or run --boot boots a
 device shuts down what the call started and gives its leases back, except what another call of the same owner uses (exit 128
 plus the signal number).
+A command refuses a flag that its line above does not list, and a flag other than --take given twice with a value (exit 1).
 Output is JSON on stdout. A resource a|b takes the first free of a and b; busy when none is. port+N is the port N above
 the port taken in the same call. Leases never wait unless you pass --wait; pools wait up to --timeout (default 1800 s).
 A lease of a dead process or a removed worktree is dropped on the next take, list or doctor.
@@ -75,15 +76,39 @@ Exit: 0 ok, 1 usage or error, 2 busy, 3 not a known device or a class with no ma
 A skill folder that differs from the shipped one is moved to $DIBS_HOME/skill-backups first.
 Home: $DIBS_HOME, else $MACHINE_HOME, else ~/.machine (leases.db, inventory.yaml, optional).`;
 
-const num = (v: string, flag: string): number => {
-  const n = Number(v);
-  if (!Number.isFinite(n) || n < 0) throw new Error(`${flag} must be seconds >= 0`);
+const OWNER = ['run', 'checkout', 'human'];
+
+// The flags each command reads. The parser knows one set of flags for all commands: without this table, a flag that the command
+// ignores (take --timeout, list --run) passes for one that works.
+const FLAGS = {
+  take: [...OWNER, 'note', 'wait', 'boot', 'headless', 'saved'],
+  save: OWNER,
+  give: [...OWNER, 'force', 'keep-booted'],
+  adopt: OWNER,
+  env: [...OWNER, 'format'],
+  run: [...OWNER, 'take', 'pool', 'note', 'wait', 'timeout', 'boot', 'headless', 'saved', 'keep-booted'],
+  reap: [],
+  list: [],
+  devices: [],
+  doctor: ['fix', 'delete-unavailable', 'delete-stale-runtimes'],
+  prune: [],
+  disk: ['path'],
+  skill: ['dry-run'],
+} satisfies Record<string, string[]>;
+
+const isCommand = (cmd: string): cmd is keyof typeof FLAGS => Object.hasOwn(FLAGS, cmd);
+
+// Number() alone reads '' as 0 and 0x10 as 16.
+const seconds = (v: string, flag: string): number => {
+  const n = /^\d+(\.\d+)?$/.test(v) ? Number(v) : NaN;
+  if (!Number.isFinite(n)) throw new Error(`${flag} must be seconds >= 0, such as 30 or 0.5`);
   return n;
 };
 
 async function main(argv: string[]): Promise<number> {
-  const { values, positionals } = parseArgs({
+  const { values, positionals, tokens } = parseArgs({
     args: argv,
+    tokens: true,
     allowPositionals: true,
     options: {
       run: { type: 'string' },
@@ -113,6 +138,14 @@ async function main(argv: string[]): Promise<number> {
     console.log(USAGE);
     return values.help ? 0 : 1;
   }
+  if (!isCommand(cmd)) throw new Error(`unknown command "${cmd}": dibs --help lists the commands`);
+  const given = tokens.flatMap((t) => (t.kind === 'option' ? [t.name] : []));
+  const read: string[] = FLAGS[cmd];
+  const unread = [...new Set(given)].filter((f) => !read.includes(f));
+  if (unread.length) throw new Error(`${cmd} does not use ${unread.map((f) => `--${f}`).join(', ')}`);
+  // A flag that may repeat has a list as its value, one without a value has true.
+  const twice = given.find((f, i) => given.indexOf(f) < i && typeof values[f as keyof typeof values] === 'string');
+  if (twice) throw new Error(`--${twice} takes one value and is given twice`);
   // Resolved on demand: reading commands must not fail for lack of an owner.
   const owner = () => resolveOwner(values, process.cwd());
 
@@ -138,6 +171,8 @@ async function main(argv: string[]): Promise<number> {
   const deps = realDeps(bootedSims, listeningPorts);
   if (values.headless && !values.boot) throw new Error('--headless needs --boot');
   if (values.saved && !values.boot) throw new Error('--saved needs --boot');
+  const wait = values.wait === undefined ? 0 : seconds(values.wait, '--wait');
+  const timeout = seconds(values.timeout, '--timeout');
   const stop = new AbortController();
   let bootIo: BootIo | null = null;
   const io = () => (bootIo ??= realBootIo(realIo().emulatorBin, stop.signal));
@@ -331,7 +366,6 @@ async function main(argv: string[]): Promise<number> {
           reapDue();
           return take(db, inv, o, rest, values.note ?? null, deps, plan);
         };
-        const wait = values.wait === undefined ? 0 : num(values.wait, '--wait');
         if (values.boot) catchSignals(stop);
         const leases = await takeUntilStop(attempt, wait);
         await bootPlanned(plan, leases, () => {
@@ -386,7 +420,6 @@ async function main(argv: string[]): Promise<number> {
           setup: async () => {
             const inv = withDevices(takes);
             const p = newPlan(call);
-            const wait = values.wait === undefined ? 0 : num(values.wait, '--wait');
             const attempt = () => {
               p.targets.length = p.created.length = 0;
               reapDue();
@@ -409,7 +442,7 @@ async function main(argv: string[]): Promise<number> {
             if (claimed.length) shutdownRows(db, claimed, io(), deps.now());
           },
         };
-        return await runInPool(db, inventory(), values.pool ?? null, o, rest, num(values.timeout, '--timeout'), hooks);
+        return await runInPool(db, inventory(), values.pool ?? null, o, rest, timeout, hooks);
       }
       case 'list':
         out({ leases: list(db, deps), pools: slots(db) });
@@ -453,9 +486,6 @@ async function main(argv: string[]): Promise<number> {
       case 'prune':
         out({ leases: prune(db, deps) });
         return 0;
-      default:
-        console.error(USAGE);
-        return 1;
     }
   } catch (e) {
     // A device may be missing only because its platform's tool is not installed: say so instead of "not found".

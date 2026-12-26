@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- An unknown command prints one JSON line on stderr, as every other failure does, and no longer creates the registry. Before, it
+  printed the whole usage text.
+- `dibs --help` and the README say that `dibs run` takes `--wait` and `--note`, and the README describes the line
+  `{ "pool", "waited_ms" }` that a `dibs run --pool` prints on stderr after a wait and that is not an error.
 - A `take --boot` or `run --boot` whose lease ends while the device boots, by a `give` or because its owner is gone, now exits 13. Before,
   it exited 0 and printed a lease that you did not hold, and `run` started its command without its device variables. A plain `give`
   during a boot no longer leaves the device running with nothing to shut it down.
@@ -35,6 +39,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **A command now refuses a flag that it does not use, with exit 1.** Before, it ignored the flag: `dibs take --timeout 30` did not
+  wait (the wait of a take is `--wait`), and `dibs list --run x` listed the leases of everybody. A flag other than `--take` given
+  twice with a value is refused too; before, the last value won. `--wait` and `--timeout` take only a plain number such as `30` or
+  `0.5`; before, an empty `--wait` was 0. If a script of yours now exits 1, the message names the flag to remove.
+- `dibs take` with nothing to take or with one device named twice, and `dibs give --force` without a resource, exit 1, as other usage
+  errors do. Before, they exited 3, the code for an unknown device.
 - The agent skill and the README say that agents in one git worktree are one owner: they get the same device and port, and a
   bare `dibs give` is for the whole worktree. An agent that may share its worktree now passes its own `--run <id>`, and checks
   the list that `give` prints: from another folder or with another id it acts for that other owner, and the list is empty, with
