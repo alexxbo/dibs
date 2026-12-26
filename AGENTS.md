@@ -39,6 +39,11 @@ Gate: `npm test`, `npm run typecheck`, `npm run build`.
 - `test/real/` is the only place a test may boot a real simulator or emulator, and only under `npm run test:real`. It
   boots devices dibs itself leases and shuts down only those. `test/*.test.ts` use `stubLifecycle` for boot and shutdown.
 - Tests and manual runs use a scratch home (`DIBS_HOME` or `MACHINE_HOME` under a temp folder), never `~/.machine`.
+  The one exception is `test/real/`: it runs dibs against the registry of the person who runs it (`DIBS_HOME`,
+  `MACHINE_HOME`, else `~/.machine`), because real devices are shared and only that registry knows who holds them. It
+  leases a device there under a run id of its own before it boots it, skips when dibs refuses, and gives it back. As any
+  take there, it also shuts down devices dibs booted that are past `limits.idle_minutes`. The
+  source tree's dibs opens that registry, so a change of `SCHEMA_VERSION` upgrades it.
 - Behaviour is a contract that other projects call: exit codes, JSON shapes, `MACHINE_HOME` and `MACHINE_POOLS_HELD`
   stay as they are unless a change says otherwise in `CHANGELOG.md`.
 - A checkout path can contain spaces: build paths with `fileURLToPath`, never `URL.pathname`.

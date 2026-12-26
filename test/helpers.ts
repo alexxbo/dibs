@@ -190,6 +190,7 @@ if (cmd === 'simctl list -j') { const j = patched('simctl.json'); console.log(JS
 else if (cmd === 'simctl list devices -j') console.log(JSON.stringify(patched('simctl.json')));
 else if (cmd === 'simctl runtime list -j') console.log(fs.readFileSync(data + '/runtimes.json', 'utf8'));
 else if (cmd === 'xctrace list devices') console.log(fs.readFileSync(data + '/xctrace.txt', 'utf8'));
+else if (cmd === 'simctl help') { /* the real-device suite asks whether there is a simctl */ }
 else if (args[1] === 'boot') { if (has('fail-boot.txt')) { console.error('Unable to boot device'); process.exit(1); } saveBooted([...booted(), args[2]]); }
 else if (args[1] === 'bootstatus') { if (has('hang-bootstatus.txt')) setTimeout(() => {}, 60000); else process.exit(0); }
 else if (args[1] === 'shutdown') { heldShutdown(); saveBooted(booted().filter((u) => u !== args[2])); }
@@ -201,7 +202,8 @@ log('adb ' + args.join(' '));
 const e = emus();
 const ended = (s) => { const pid = read('pid-' + s + '.txt'); return !pid || has('ended-' + pid + '.txt'); };
 for (const s of Object.keys(e)) if (Date.now() > Number(read('ending-' + s + '.txt', 'Infinity')) && ended(s)) delete e[s];
-if (args[0] === 'devices') { console.log('List of devices attached'); for (const s of Object.keys(e)) console.log(s + '\\tdevice'); }
+if (args[0] === 'version') console.log('Android Debug Bridge');
+else if (args[0] === 'devices') { console.log('List of devices attached'); for (const s of Object.keys(e)) console.log(s + '\\tdevice'); }
 else if (args[0] === '-s') {
   const serial = args[1];
   const name = read('name-of-' + serial + '.txt').trim() || e[serial];
