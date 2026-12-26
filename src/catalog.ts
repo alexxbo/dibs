@@ -1,4 +1,4 @@
-import type { Device, Inventory } from './inventory.ts';
+import { asPrinted, type Device, type Inventory } from './inventory.ts';
 import type { Platform } from './devices.ts';
 
 const keyOf = (d: Device): string | undefined => d.udid ?? d.avd ?? d.serial;
@@ -15,10 +15,11 @@ export function namesOf(inv: Inventory, booted: { resource: string; key: string;
     ...Object.entries(inv.pin),
     ...booted.map((r) => [r.resource, r.key, ...(r.serial ? [r.serial] : [])]),
   ];
-  const names = new Set([word]);
+  // Both spellings: a lease is stored under a listed id or a pin as the file writes it.
+  const names = new Set([word, asPrinted(word)]);
   // Twice: a pin over a listed device joins two groups.
   for (let pass = 0; pass < 2; pass++) {
-    for (const g of groups) if (g.some((n) => names.has(n))) for (const n of g) names.add(n);
+    for (const g of groups) if (g.some((n) => names.has(asPrinted(n)))) for (const n of g) names.add(n).add(asPrinted(n));
   }
   return [...names];
 }
@@ -52,7 +53,7 @@ export function platformsOf(selectors: string[]): Set<Platform> {
 // inventory is an allow-list: its ids stay the lease names, so leases and callers of that file keep working, and a pin
 // is a second name of a listed device.
 export function buildCatalog(inv: Inventory, found: Device[]): Device[] {
-  const excluded = new Set(inv.exclude);
+  const excluded = new Set(inv.exclude.map(asPrinted));
   const byKey = new Map(found.flatMap((d) => deviceKeys(d).map((k) => [k, d] as const)));
   let base: Device[] = found;
   if (inv.listed) {
@@ -61,20 +62,20 @@ export function buildCatalog(inv: Inventory, found: Device[]): Device[] {
   }
   const pins = Object.entries(inv.pin);
   const out = base.flatMap((d) => {
-    const own = deviceKeys(d);
+    const own = deviceKeys(d).map(asPrinted);
     // A pin of another pin of this device counts too: that name would reach nothing.
-    const [alias, second] = pins.filter(([, key]) => own.includes(key) || (Object.hasOwn(inv.pin, key) && own.includes(inv.pin[key]!))).map(([a]) => a);
+    const [alias, second] = pins.filter(([, key]) => own.includes(asPrinted(key)) || (Object.hasOwn(inv.pin, key) && own.includes(asPrinted(inv.pin[key]!)))).map(([a]) => a);
     // Only one of the two names would reach the device.
     if (second) throw new Error(`pins "${alias}" and "${second}" name one device: keep one in inventory.yaml`);
-    const keys = alias ? [...deviceKeys(d), alias] : deviceKeys(d);
+    const keys = alias ? [...own, asPrinted(alias)] : own;
     if (keys.some((k) => excluded.has(k))) return [];
-    const tags = [...new Set(keys.flatMap((k) => (Object.hasOwn(inv.tag, k) ? inv.tag[k]! : [])))];
+    const tags = [...new Set(Object.entries(inv.tag).flatMap(([k, t]) => (keys.includes(asPrinted(k)) ? t : [])))];
     return [{ ...d, ...(alias && (inv.listed ? { alias } : { id: alias })), ...(tags.length && { tags }) }];
   });
   const seen = new Set<string>();
   for (const d of out) {
     // One name on two devices would let a lease of one count as a lease of the other.
-    for (const k of new Set(deviceKeys(d))) {
+    for (const k of new Set(deviceKeys(d).map(asPrinted))) {
       if (seen.has(k)) throw new Error(`two devices have the id "${k}": check devices and pin in inventory.yaml`);
       seen.add(k);
     }
@@ -87,7 +88,7 @@ export function buildCatalog(inv: Inventory, found: Device[]): Device[] {
 export function resolve(devices: Device[], selector: string): Device[] {
   const exact = devices.filter((d) => d.id === selector);
   if (exact.length) return exact;
-  const byKey = devices.filter((d) => deviceKeys(d).includes(selector));
+  const byKey = devices.filter((d) => deviceKeys(d).map(asPrinted).includes(asPrinted(selector)));
   if (byKey.length) return byKey;
   const tag = TAG.exec(selector);
   if (tag) return devices.filter((d) => d.tags?.includes(tag[1]!));

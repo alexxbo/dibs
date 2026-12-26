@@ -75,6 +75,11 @@ All notable changes to this project are documented here. The format follows
   listed device is a second name of it and its lease keeps the listed id, so it can no longer be leased twice, `exclude` also
   stops a take by id, and `env` lists the device. A lease that an earlier version stored under the pin is still found. A class
   take of such a device now answers with the listed id. With or without a list, `exclude` and `tag` also take a pinned id.
+- A simulator udid in lower case in `exclude`, `pin`, `tag` or `devices` of `inventory.yaml` now names the simulator that `simctl`
+  reports in upper case, and so does one given to `take`, `give` or `adopt`. The same applies to a cabled iPhone or iPad whose udid has a
+  dash. Before, a lower-case `exclude` excluded nothing, and a simulator listed in lower case was handed out while someone else ran it:
+  that take now exits 6. `dibs devices` and `dibs env` print the udid of a listed device as `simctl` does. Two pins of one udid
+  in different case are refused, and so is a pin named as the udid of another device in different case.
 - `dibs devices` prints a new field, `alias`, for a listed device with a pin, and its `id` is now the listed id, not the pin.
 - `run --pool constructor` no longer passes for a pool that `inventory.yaml` does not name, and `dibs devices` no longer
   prints `"tags": [null]` for a device named like a built-in property, such as an emulator called `constructor`.
