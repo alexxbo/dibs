@@ -100,14 +100,14 @@ test('a signal while dibs boots a device', { concurrency: true }, async (t) => {
     t.test('a second Ctrl-C while the simulator shuts down does not leave it running', async () => {
       const m = machine();
       m.tools.set('hang-bootstatus.txt');
-      const xcrun = join(m.tools.bin, 'xcrun');
-      writeFileSync(join(m.tools.bin, 'xcrun.real'), readFileSync(xcrun), { mode: 0o755 });
-      writeFileSync(xcrun, '#!/bin/sh\ncase "$*" in *"simctl shutdown"*) echo > "$(dirname "$0")/state/ending.txt"; sleep 1 ;; esac\nexec "$(dirname "$0")/xcrun.real" "$@"\n', { mode: 0o755 });
+      m.tools.set('hold-shutdown.txt');
       const take = m.start('take', 'sim', '--boot', '--run', 'a');
       await until('simctl waits', () => m.tools.callLog().includes('bootstatus'));
       const first = take.signal('SIGINT', 'group');
-      await until('the shutdown began', () => existsSync(join(m.tools.state, 'ending.txt')));
-      await take.signal('SIGINT', 'group');
+      await until('the shutdown began', () => m.tools.callLog().includes('simctl shutdown'));
+      const second = take.signal('SIGINT', 'group');
+      rmSync(join(m.tools.state, 'hold-shutdown.txt')); // only now, so that the second Ctrl-C always comes during the shutdown
+      await second;
       interrupted(await first, 130);
       assert.deepEqual(m.tools.booted(), []);
       assert.deepEqual(await m.leases(), []);
