@@ -99,13 +99,15 @@ test('CLI: run --pool without --take starts its command when git refuses the rep
   expectExit(await cli(home, ['run', '--pool', 'build', '--run', '', '--', 'true'], { cwd: root, env }), 1);
 });
 
+// Source: audit finding leases-4 again: a git that is hung, missing or broken was read as "not in git" too.
 test('a git that is hung, missing or points at a removed git folder is an error that names the cause, a slow one is not', () => {
   const plain = scratch('dibs plain ');
   assert.equal(gitRoot(plain), null);
 
   const broken = scratch('dibs broken ');
   writeFileSync(join(broken, '.git'), `gitdir: ${join(broken, 'removed')}\n`);
-  assert.throws(() => gitRoot(broken), /fatal: not a git repository: /);
+  // git's wording before 2.56.0, then the one since.
+  assert.throws(() => gitRoot(broken), /fatal: (not a git repository|gitfile does not point to a valid repository): /);
 
   const bin = scratch('dibs git ');
   const before = process.env.PATH;
