@@ -61,6 +61,12 @@ is a pre-release). The tag is the only source of the version; `package.json` say
 cannot pass for a release. The workflow refuses a tag of another form or on a commit
 that is not on `main`, attaches the npm tarball to a GitHub release and updates the Homebrew formula.
 
+GitHub refuses to move or delete a `v*` tag, so check it before you push it: a wrong tag stays and costs the next version
+number.
+
+The tarball carries `yaml`, so a fix in `yaml` reaches users only through a new release. Dependabot opens the pull request
+for it; add the line under *Unreleased* yourself.
+
 The formula is updated for a stable version only, and only when that version is not lower than the one in the tap. Before
 the push, the workflow runs `brew install`, `brew test` and `brew audit` on the filled-in formula. The workflow *Formula*
 does the same on a pull request that changes the packaging. If the formula job fails, the release notes say that
