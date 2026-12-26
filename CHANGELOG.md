@@ -40,7 +40,9 @@ All notable changes to this project are documented here. The format follows
   know when its process started, as for a slot of 0.3.0 or older, and lists it under `freed_slots`.
 - When `adb` or `simctl` does not answer, the idle devices of the other platform are still shut down.
 - `list`, `devices`, `prune`, `adopt` and `doctor` no longer drop the lease of a dibs that was killed while it shut a device down. Before, the
-  device looked free, and `adopt` leased one that was still going down. The next `take`, `give`, `doctor` or `reap` ends the device and the lease.
+  device looked free, and `adopt` leased one that was still going down. `adopt` now exits 2 (busy) there, not 0 or 12, until the next
+  `take`, `give`, `doctor` or `reap` has ended the device and the lease. These four now also wait for an emulator that `adb` no longer
+  lists while its console port is still in use. Before, they freed it, and `take --boot` could answer with an emulator that was ending.
 - Two cabled Android devices that report one serial no longer fail every call that reads both platforms. `dibs devices` lists
   the serial once and warns.
 - A Mac whose name ends in a number in brackets is no longer listed as a cabled iOS device.

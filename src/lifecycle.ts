@@ -215,10 +215,11 @@ export function reap(
       const age = Date.parse(now) - Date.parse(r.booted_at);
       const idle = r.idle_since !== null && ((l.idle_minutes > 0 && Date.parse(now) - Date.parse(r.idle_since) >= l.idle_minutes * 60_000) || r.due === 1);
       if (lease.get(r.resource)) continue;
-      if (!running.has(r.key) && age > BOOT_GRACE_MS) {
-        // One that runs although adb does not list it cannot be killed by its serial now: a later pass gets it.
-        if (!mayRun(r)) db.prepare('DELETE FROM booted WHERE key = ?').run(r.key);
-      } else if (idle) {
+      const unlisted = !running.has(r.key) && age > BOOT_GRACE_MS;
+      if (unlisted && !mayRun(r)) db.prepare('DELETE FROM booted WHERE key = ?').run(r.key);
+      // One that runs although adb does not list it cannot be killed by its serial now: a later pass gets it. But one whose shutdown has
+      // begun is ending: it is claimed again and waited for, or it would be free before its port is.
+      else if (idle && (!unlisted || r.due === 1)) {
         claimForShutdown(db, r, now);
         out.push(r);
       }

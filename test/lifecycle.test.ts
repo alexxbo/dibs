@@ -253,6 +253,27 @@ for (const [what, ask, answer] of [
   });
 }
 
+// Source: review of that lease. Ten minutes after its boot, a reap freed an emulator that adb had stopped listing before its port was free.
+test('reap keeps an emulator leased until its port is free when its dibs was killed while shutting it down and adb does not list it', () => {
+  const { db, deps } = setup();
+  const a = { type: 'run', id: 'a' } as const;
+  takeAndStart(db, a, ['pixel-emu'], deps);
+  afterGive(db, give(db, a, [], false), false, deps.now()); // and no shutdown follows
+  const leased: unknown[] = []; // at each look at the ports
+  const ending: BootIo = {
+    ...io([]),
+    tool: (t) => {
+      if (t !== 'lsof') return '';
+      leased.push(db.prepare('SELECT resource FROM leases').get()?.resource);
+      return leased.length < 3 ? 'p812\nn127.0.0.1:5555\n' : '';
+    },
+  };
+  const shut = reap(db, DEFAULT_LIMITS, new Set(), new Set(['android']), ending, '2026-11-16T00:11:00Z', { ...alive, processStart: () => null, listening: () => new Set([5555]) });
+  assert.deepEqual(shut, [{ resource: 'pixel-emu', ok: true }]);
+  assert.deepEqual(leased, ['pixel-emu', 'pixel-emu', 'pixel-emu']);
+  assert.deepEqual([db.prepare('SELECT * FROM leases').all(), bootRows(db)], [[], []]);
+});
+
 // Source: review of a give killed while its kill was on the way. The emulator was still listed for the reap but no longer told its name;
 // the next take waited boot_timeout_sec for a boot nobody had started.
 test('an emulator that ended after its shutdown counted as failed is no boot in progress: it leaves the cap alone and a take starts it again', () => {

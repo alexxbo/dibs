@@ -70,8 +70,9 @@ env, reap, list, devices, doctor, prune and disk also refuse a word after their 
 run also refuses --timeout without --pool, and --wait, --note, --boot or --keep-booted without --take: they would do nothing.
 Output is JSON on stdout. A resource a|b takes the first free of a and b; busy when none is. port+N is the port N above
 the port taken in the same call. Leases never wait unless you pass --wait; pools wait up to --timeout (default 1800 s).
-A lease of a dead process or a removed worktree is dropped on the next take, list or doctor. doctor flags the lease of a
-killed dibs run and a checkout lease older than 24 h, and --fix drops neither.
+A lease of a dead process or a removed worktree is dropped on the next take, list or doctor. That of a dibs killed while it shut a
+device down stays until a take, give, doctor or reap has ended the device. doctor flags the lease of a killed dibs run and a
+checkout lease older than 24 h, and --fix drops neither.
 Exit: 0 ok, 1 usage or error, 2 busy, 3 not a known device or a class with no match, 4 not owner, 5 pool timeout, 6 booted without a lease,
 7 no free port, 8 probe failed (simctl, adb or lsof missing, slow or broken), 9 give or save of an id that holds no lease,
 10 doctor has findings, 11 registry stayed locked, 12 adopt or save of a device that is not booted, 13 boot failed, 14 over the cap or the memory budget,
