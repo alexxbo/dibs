@@ -76,6 +76,10 @@ Rules:
 - Busy (exit 2) means someone holds it. Take another class or device, or retry with `--wait <seconds>`. Do not take
   the device by other means and do not `dibs give --force` a lease that is not yours.
 - Exit 6 means a device runs without a lease and may be in use. Leave it alone.
+- Outside git, a `dibs` call inside `$(...)` or in the background can belong to a subshell that ends at once: without
+  `--run` it sees none of your leases, and a lease it takes is dropped.
+- An empty `--run` or `--checkout` value and a `--checkout` path that does not exist are errors (exit 1). So is a git
+  that cannot say whether the folder is in a worktree: the message names the cause.
 - `dibs devices` lists what exists with class, state and holder. `dibs doctor` shows stale leases, among them
   one of a killed `dibs run`.
 

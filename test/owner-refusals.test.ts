@@ -1,0 +1,113 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { gitRoot, resolveOwner } from '../src/owner.ts';
+import { cli, cliHome, cliPath, errorJson, expectExit, json, scratch, stubLifecycle } from './helpers.ts';
+
+const repo = () => {
+  const dir = scratch('dibs repo ');
+  execFileSync('git', ['init', '-q'], { cwd: dir, stdio: 'ignore' });
+  return realpathSync(dir);
+};
+const held = async (home: string) => json(await cli(home, ['list'])).leases.map((l: { resource: string }) => l.resource);
+
+// Source: audit finding leases-3: a dibs whose parent had ended was leased to launchd, for ever and shared.
+test('outside git a parent of pid 1 is refused, inside git it does not matter', () => {
+  assert.throws(() => resolveOwner({}, scratch('dibs plain '), 1), /has ended.*--run/);
+  const root = repo();
+  assert.deepEqual(resolveOwner({}, root, 1), { type: 'checkout', id: root });
+});
+
+// Source: audit findings leases-5, cli-5 and security-6: an empty value acted for the default owner.
+test('CLI: an empty --run or --checkout is refused and releases nothing', async () => {
+  const home = cliHome();
+  const root = repo();
+  expectExit(await cli(home, ['take', 'phone'], { cwd: root }), 0);
+  for (const args of [['give', '--run', ''], ['give', '--checkout', ''], ['give', 'phone', '--force', '--run', ''], ['take', 'port', '--run', '']]) {
+    const r = await cli(home, args, { cwd: root });
+    expectExit(r, 1);
+    assert.match(errorJson(r).message, /--(run|checkout) is empty/);
+  }
+  assert.deepEqual(await held(home), ['phone']);
+});
+
+// Source: audit findings cli-4 and docs-4: a lease for a missing path was dropped by the next call.
+test('CLI: a --checkout that does not exist takes nothing, and a removed worktree can still be given back', async () => {
+  const home = cliHome();
+  const gone = join(scratch('dibs gone '), 'wt');
+  for (const args of [['take', 'phone'], ['adopt', 'phone'], ['save', 'phone'], ['run', '--take', 'phone', '--', 'true']]) {
+    const [cmd, ...rest] = args;
+    const r = await cli(home, [cmd!, '--checkout', gone, ...rest]);
+    expectExit(r, 1);
+    assert.match(errorJson(r).message, /does not exist/);
+  }
+  assert.deepEqual(await held(home), []);
+
+  mkdirSync(gone);
+  expectExit(await cli(home, ['take', 'phone', '--checkout', realpathSync(gone)]), 0);
+  const path = realpathSync(gone);
+  rmSync(gone, { recursive: true });
+  expectExit(await cli(home, ['env', '--checkout', path]), 0);
+  const given = await cli(home, ['give', '--checkout', path]);
+  expectExit(given, 0);
+  assert.equal(json(given).leases[0].resource, 'phone');
+});
+
+// Source: audit finding leases-4: a git that failed was read as "not in git", so give answered 0 and gave nothing back.
+test('CLI: when git refuses the repository, take and give stop with its reason and the checkout keeps its lease', async () => {
+  const home = cliHome();
+  const root = repo();
+  expectExit(await cli(home, ['take', 'phone'], { cwd: root }), 0);
+  for (const args of [['give'], ['take', 'port']]) {
+    const r = await cli(home, args, { cwd: root, env: { GIT_TEST_ASSUME_DIFFERENT_OWNER: '1' } });
+    expectExit(r, 1);
+    assert.match(errorJson(r).message, /dubious ownership/);
+  }
+  assert.deepEqual(await held(home), ['phone']);
+});
+
+test('a git that is slow, missing or points at a removed git folder is an error that names the cause', () => {
+  const plain = scratch('dibs plain ');
+  assert.equal(gitRoot(plain), null);
+
+  const broken = scratch('dibs broken ');
+  writeFileSync(join(broken, '.git'), `gitdir: ${join(broken, 'removed')}\n`);
+  assert.throws(() => gitRoot(broken), /not a git repository: .*removed/);
+
+  const bin = scratch('dibs git ');
+  const before = process.env.PATH;
+  try {
+    process.env.PATH = bin;
+    assert.throws(() => gitRoot(plain), /git is not on PATH/);
+    writeFileSync(join(bin, 'git'), '#!/bin/sh\nexec /bin/sleep 8\n');
+    chmodSync(join(bin, 'git'), 0o755);
+    assert.throws(() => gitRoot(plain), /did not answer in 5 s/);
+  } finally {
+    process.env.PATH = before;
+  }
+});
+
+// Source: audit findings leases-2 and docs-2: outside git the README's project script read an empty simulator id.
+const fixture = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8');
+for (const shell of ['/bin/sh', '/bin/bash', '/bin/zsh']) {
+  test(`the README project script, outside git under ${shell}, reads the leased simulator and gives it back`, async () => {
+    const readme = readFileSync(fileURLToPath(new URL('../README.md', import.meta.url)), 'utf8');
+    const script = readme.split('```sh\n').find((b) => b.startsWith('if command -v dibs'))!.split('\n```')[0]!;
+    assert.ok(existsSync(shell));
+    const tools = stubLifecycle({
+      simctl: JSON.parse(fixture('simctl-list.json')),
+      capabilities: JSON.parse(fixture('capabilities.json')),
+      xctrace: fixture('xctrace-devices.txt'),
+      avds: [],
+    });
+    writeFileSync(join(tools.bin, 'dibs'), `#!/bin/sh\nexec "${process.execPath}" --disable-warning=ExperimentalWarning "${cliPath}" "$@"\n`, { mode: 0o755 });
+    const home = scratch();
+    const env = { ...process.env, ...tools.env, DIBS_HOME: home, MACHINE_HOME: home, ANDROID_AVD_HOME: join(home, 'avd') };
+    const out = execFileSync(shell, ['-c', `${script}\necho "SIM=[$SIM]"`], { cwd: scratch('dibs plain '), env, encoding: 'utf8' });
+    assert.match(out, /SIM=\[[0-9A-F-]{36}\]/);
+    assert.deepEqual(await held(home), []);
+  });
+}

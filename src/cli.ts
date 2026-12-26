@@ -42,6 +42,7 @@ const USAGE = `dibs — leases and pools of this machine
 
 owner is --run <id>, --checkout <path> or --human. With none, the owner is the root of the git worktree you are in,
 and outside git the process that called dibs (pid plus start time). A human needs --human.
+An empty --run or --checkout is an error. --checkout must exist, except for give and env.
 A device is named by id, udid, avd name or serial, and give takes each of these; a port is given back as port:<number>.
 A class is ios:iphone, ios:iphone@27 (runtime major), ios:ipad, android:phone or android:tablet; tag:<name> uses a tag of
 inventory.yaml. A class takes the first free device: your own
@@ -158,7 +159,7 @@ async function main(argv: string[]): Promise<number> {
   const twice = given.find((f, i) => given.indexOf(f) < i && typeof values[f as keyof typeof values] === 'string');
   if (twice) throw new Error(`--${twice} takes one value and is given twice`);
   // Resolved on demand: reading commands must not fail for lack of an owner.
-  const owner = () => resolveOwner(values, process.cwd());
+  const owner = (mayBeGone = false) => resolveOwner(values, process.cwd(), process.ppid, mayBeGone);
 
   const home = process.env.DIBS_HOME ?? process.env.MACHINE_HOME ?? join(homedir(), '.machine');
   const inventory = () => loadInventory(join(home, 'inventory.yaml'));
@@ -408,8 +409,8 @@ async function main(argv: string[]): Promise<number> {
         return 0;
       }
       case 'give': {
-        const explicit = values.run || values.checkout || values.human;
-        const by = values.force && !explicit ? null : owner();
+        const explicit = values.run !== undefined || values.checkout !== undefined || values.human;
+        const by = values.force && !explicit ? null : owner(true);
         const namesOfWord = giveNames(rest); // before the lock: it may ask adb
         // One transaction: a dibs that stops between the two would leave a device with neither a lease nor an idle time.
         const { given, claimed } = tx(db, () => {
@@ -435,7 +436,7 @@ async function main(argv: string[]): Promise<number> {
       }
       case 'env': {
         if (values.format !== 'json' && values.format !== 'sh') throw new Error('--format must be json or sh');
-        const e = ownerEnv(db, withDevices(null), owner());
+        const e = ownerEnv(db, withDevices(null), owner(true));
         warnShared(e);
         if (values.format === 'sh') console.log(envSh(e, process.env));
         else out(e);

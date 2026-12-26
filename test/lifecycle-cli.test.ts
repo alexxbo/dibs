@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { openRegistry } from '../src/registry.ts';
-import { cli, errorJson, expectExit, json, scratch, stubLifecycle, until } from './helpers.ts';
+import { cli, doomedWorktree, errorJson, expectExit, json, scratch, stubLifecycle, until } from './helpers.ts';
 
 const fixture = (name: string) => readFileSync(fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url)), 'utf8');
 const SE = '7DFC7024-088F-46B6-80D2-15216D206FA6';
@@ -212,7 +212,9 @@ test('reap shuts down a device dibs booted once it has been idle for limits.idle
 test('a device whose owner died keeps running until its idle time is over, then the next take or doctor reaps it', async () => {
   const m = machine('limits: {idle_minutes: 10}\n');
   const home = m.home;
-  expectExit(await m.dibs(['take', SE, '--boot', '--checkout', join(home, 'gone worktree')]), 0); // a path that does not exist: dead owner
+  const owner = doomedWorktree(home);
+  expectExit(await m.dibs(['take', SE, '--boot', '--checkout', owner.path]), 0);
+  owner.remove();
   const l = json(await m.dibs(['list']));
   assert.deepEqual(l.leases, []); // swept
   assert.deepEqual(m.tools.booted(), [SE]);
@@ -451,7 +453,9 @@ test('a failed boot ends the emulator process dibs started, not only a serial ad
 
 test('reap starts the idle time of a device whose worktree is gone, then shuts it down once the time is over', async () => {
   const m = machine('limits: {idle_minutes: 10}\n');
-  expectExit(await m.dibs(['take', SE, '--boot', '--checkout', join(m.home, 'gone worktree')]), 0);
+  const owner = doomedWorktree(m.home);
+  expectExit(await m.dibs(['take', SE, '--boot', '--checkout', owner.path]), 0);
+  owner.remove();
   assert.equal(idleSince(m.home), null); // the owner is dead but nothing has swept yet
   expectExit(await m.dibs(['reap']), 0);
   assert.notEqual(idleSince(m.home), null);
@@ -755,8 +759,10 @@ test('a left-running emulator that cannot be ended fails the next take --boot wi
 test('a take --boot whose owner is gone and whose emulator the next holder restarted does not end the new holder\'s emulator when it fails', async () => {
   const m = machine();
   m.tools.set('still-booting.txt');
-  const a = m.dibs(['take', 'Pixel_10', '--boot', '--checkout', join(m.home, 'gone worktree')]); // a path that does not exist: dead owner
+  const owner = doomedWorktree(m.home);
+  const a = m.dibs(['take', 'Pixel_10', '--boot', '--checkout', owner.path]);
   await until('the first emulator is listed', () => 'emulator-5554' in m.tools.emus());
+  owner.remove();
   const b = m.dibs(['take', 'Pixel_10', '--boot', '--run', 'b']);
   await until('the restart', () => emulatorSteps(m).length === 3);
   expectExit(await a, 13);
@@ -771,7 +777,11 @@ const portWaiters = (m: ReturnType<typeof machine>) => new Set(readFileSync(join
 // How a take --boot loses its leases to a later call while it still runs. Source of the second way: a caller that cancelled a slow take and
 // tried again under the same owner; the first call's failure deleted the lease the second had just printed.
 const LOST = [
-  { how: 'whose owner is gone', first: (m: ReturnType<typeof machine>) => ['--checkout', join(m.home, 'gone worktree')], between: async () => {} },
+  {
+    how: 'whose owner is gone',
+    first: (m: ReturnType<typeof machine>) => ['--checkout', doomedWorktree(m.home).path],
+    between: async (m: ReturnType<typeof machine>) => rmSync(join(m.home, 'gone worktree'), { recursive: true }),
+  },
   {
     how: 'whose owner gave the devices back and took them again',
     first: () => ['--run', 'b'],
@@ -843,8 +853,10 @@ const nextTake = async (m: ReturnType<typeof machine>, device: string) => {
 test('a take --boot whose owner is gone and that stops before the next holder has leased its simulator leaves it running for that holder', async () => {
   const m = machine();
   m.tools.set('still-booting.txt');
-  const a = m.dibs(['take', SE, 'Pixel_10', 'Medium_Tablet', '--boot', '--checkout', join(m.home, 'gone worktree')]);
+  const owner = doomedWorktree(m.home);
+  const a = m.dibs(['take', SE, 'Pixel_10', 'Medium_Tablet', '--boot', '--checkout', owner.path]);
   await until('the first call boots the phone', () => 'emulator-5554' in m.tools.emus());
+  owner.remove();
   const b = await nextTake(m, SE);
   rmSync(join(m.tools.state, 'still-booting.txt'));
   expectExit(await a, 13);
@@ -859,8 +871,10 @@ test('a take --boot whose owner is gone and that stops before the next holder ha
   await leftRunning(m);
   m.tools.set('listening.txt', '5554\n'); // the ended emulator keeps its port
   const before = portWaiters(m);
-  const a = m.dibs(['take', 'Pixel_10', '--boot', '--checkout', join(m.home, 'gone worktree')]);
+  const owner = doomedWorktree(m.home);
+  const a = m.dibs(['take', 'Pixel_10', '--boot', '--checkout', owner.path]);
   await until('the first call waits for the port', () => portWaiters(m) === before + 1);
+  owner.remove();
   const b = await nextTake(m, 'Pixel_10');
   expectExit(await a, 13);
   b.release();
@@ -874,8 +888,10 @@ test('a take --boot whose owner is gone and that stops before the next holder ha
 test('a take --boot whose owner is gone and whose emulator fails to boot before the next holder has leased it leaves no boot to wait for', async () => {
   const m = machine('limits: {boot_timeout_sec: 10}\n');
   m.tools.set('still-booting.txt');
-  const a = m.dibs(['take', 'Pixel_10', '--boot', '--checkout', join(m.home, 'gone worktree')]);
+  const owner = doomedWorktree(m.home);
+  const a = m.dibs(['take', 'Pixel_10', '--boot', '--checkout', owner.path]);
   await until('the first call boots the phone', () => 'emulator-5554' in m.tools.emus());
+  owner.remove();
   const b = await nextTake(m, 'Pixel_10');
   process.kill(Number(readFileSync(join(m.tools.state, 'pid-emulator-5554.txt'), 'utf8')));
   m.tools.set('emus.json', '{}');

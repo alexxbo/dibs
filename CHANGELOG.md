@@ -83,6 +83,17 @@ All notable changes to this project are documented here. The format follows
   `--timeout` for the wait of a pool.
 - `dibs take` with nothing to take or with one device named twice, and `dibs give --force` without a resource, exit 1, as other usage
   errors do. Before, they exited 3, the code for an unknown device.
+- **Calls that dibs accepted before now exit 1**, because they could succeed under an owner the caller did not mean:
+  - `--run` or `--checkout` with an empty value. It counted as no flag, so `give --run ""` gave back the leases of the whole worktree.
+  - `take`, `adopt`, `save` or `run` with a `--checkout` path that does not exist. The next call of anyone dropped the lease.
+    `give` and `env` still accept a removed worktree.
+  - Outside git, a call whose parent process has already ended, such as one a script started in the background. The lease
+    was owned by launchd, never ended and was shared by every such call. A launchd job that runs `dibs` directly now needs `--run`.
+  - A call in a folder where git fails for another reason than not finding a repository: git refuses it (`safe.directory`),
+    is not on `PATH`, does not answer in 5 s, or runs inside `.git`. dibs silently used the calling process as owner.
+    The error names the cause; `--run` and `--checkout` work without git.
+- The project script in the README takes, reads and gives back under one `--run` id, so it also gets its simulator id
+  outside git. The README and the agent skill say that there a `dibs` call inside `$(...)` needs `--run`.
 - The agent skill and the README say that agents in one git worktree are one owner: they get the same device and port, and a
   bare `dibs give` is for the whole worktree. An agent that may share its worktree now passes its own `--run <id>`, and checks
   the list that `give` prints: from another folder or with another id it acts for that other owner, and the list is empty, with

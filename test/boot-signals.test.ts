@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { openRegistry } from '../src/registry.ts';
-import { cli, cliHome, errorJson, expectExit, json, stubLifecycle, until } from './helpers.ts';
+import { cli, cliHome, doomedWorktree, errorJson, expectExit, json, stubLifecycle, until } from './helpers.ts';
 
 const SIM = '7DFC7024-088F-46B6-80D2-15216D206FA6'; // a simulator of the recorded list
 const SERIAL = 'emulator-5554';
@@ -170,8 +170,10 @@ test('a signal while dibs boots a device', { concurrency: true }, async (t) => {
     t.test('SIGTERM to a take whose owner is gone leaves its starting emulator to the next holder, who waits for that boot', async () => {
       const m = machine();
       m.tools.set('still-booting.txt');
-      const a = m.start('take', 'emu', '--boot', '--checkout', join(m.home, 'gone worktree')); // a path that does not exist: dead owner
+      const owner = doomedWorktree(m.home);
+      const a = m.start('take', 'emu', '--boot', '--checkout', owner.path);
       await until('the emulator is listed', () => SERIAL in m.tools.emus());
+      owner.remove();
       m.tools.set('emus.json', '{}'); // not listed: as a real one in its first second, so the next holder waits and does not restart it
       const holder = openRegistry(m.home).prepare('SELECT owner_id FROM leases');
       const b = m.start('take', 'emu', '--boot', '--run', 'b');
