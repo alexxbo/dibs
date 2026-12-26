@@ -39,7 +39,8 @@ export function buildCatalog(inv: Inventory, found: Device[]): Device[] {
   const byKey = new Map(found.flatMap((d) => deviceKeys(d).map((k) => [k, d] as const)));
   let base: Device[] = found;
   if (inv.listed) {
-    base = inv.devices.map((l) => ({ ...(byKey.get(keyOf(l) ?? l.id) ?? {}), ...l }));
+    // A listed device that discovery did not find still has every field `dibs devices` prints.
+    base = inv.devices.map((l) => ({ ...(byKey.get(keyOf(l) ?? l.id) ?? { class: null, name: l.id, state: 'unknown' as const }), ...l }));
   }
   const pinnedKeys = new Map(Object.entries(inv.pin).map(([alias, key]) => [key, alias]));
   const out = base

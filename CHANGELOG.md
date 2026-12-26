@@ -17,6 +17,14 @@ All notable changes to this project are documented here. The format follows
 - A `give`, the end of `dibs run` or a failed `take --boot` that is killed or finds the registry locked part way no longer leaves a device
   that nothing shuts down. A device already left like that starts its idle time at the next `take`, `give`, `doctor` or `reap`.
 - When `adb` or `simctl` does not answer, the idle devices of the other platform are still shut down.
+- Two cabled Android devices that report one serial no longer fail every call that reads both platforms. `dibs devices` lists
+  the serial once and warns.
+- A Mac whose name ends in a number in brackets is no longer listed as a cabled iOS device.
+- An emulator whose folder is not named `<AVD>.avd` now has its class, so `android:phone` and `android:tablet` can pick it.
+- `dibs devices` gives a listed device that discovery does not find `class` null, its id as `name` and `state` `unknown`.
+  Before, these fields were absent.
+- The README says that `adb` must be on `PATH`, and the `devices:` block of `inventory.example.yaml` no longer lists the
+  excluded simulator.
 - For contributors: `npm run test:real` no longer boots and shuts down a simulator or emulator that somebody else holds. It now
   uses your own dibs registry, so it leases each device before it boots it, keeps the limits of your `inventory.yaml`, and skips a
   device that dibs refuses.

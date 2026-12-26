@@ -5,6 +5,7 @@ import type { Device } from './inventory.ts';
 import { deviceKeys } from './catalog.ts';
 import { MachineError } from './errors.ts';
 import { avdNameOf, type BootIo } from './boot.ts';
+import { avdDir, readText } from './discover.ts';
 import { bootRows, type BootRow } from './lifecycle.ts';
 import type { Lease, Owner } from './registry.ts';
 
@@ -15,16 +16,8 @@ export type Mode = 'window' | 'headless';
 export const startMode = (headless: boolean, aqua: boolean): Mode => (headless || !aqua ? 'headless' : 'window');
 export const stateName = (mode: Mode): string => `dibs_${mode}`;
 
-// `<avd>.ini` names the AVD's folder, which need not be beside it.
 export function hasState(avdHome: string, avd: string, mode: Mode): boolean {
-  let ini = '';
-  try {
-    ini = readFileSync(join(avdHome, `${avd}.ini`), 'utf8');
-  } catch {
-    // no .ini: the folder beside it
-  }
-  const dir = /^path=(.+)$/m.exec(ini)?.[1]?.trim() || join(avdHome, `${avd}.avd`);
-  return existsSync(join(dir, 'snapshots', stateName(mode), 'snapshot.pb'));
+  return existsSync(join(avdDir(avdHome, avd, readText), 'snapshots', stateName(mode), 'snapshot.pb'));
 }
 
 // `emulator`: the one to save, where `resource` is a class or `a|b`, which dibs save refuses.

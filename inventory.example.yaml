@@ -23,5 +23,5 @@ limits: # what `dibs take --boot` may start; devices others booted count too
   boot_timeout_sec: 300
 # The old form still works: a `devices:` list makes the file an allow-list, and each entry's id is the lease name.
 # devices:
-#   - {id: ios-sim, platform: ios, type: sim, udid: 00000000-0000-0000-0000-000000000000}
+#   - {id: ios-sim, platform: ios, type: sim, udid: 00000000-0000-0000-0000-000000000002}
 #   - {id: android-emu, platform: android, type: sim, avd: pixel_api_36}
