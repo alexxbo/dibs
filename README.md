@@ -55,7 +55,7 @@ dibs skill install       # tells your coding agents to use dibs
 
 The second command writes a skill, a short instruction file that Claude Code, Codex, Cursor, Gemini CLI and other agents read. It changes no file of your projects. If your agent runs in a sandbox, read [Sandboxes](#sandboxes) first.
 
-dibs is not on npm yet, and the npm package named `dibs` is a different tool: the package of this one is `dibs-cli`, and it installs the command `dibs`. This project has not published `dibs-cli` to npm, so do not install it by that name. To install without Homebrew, use the tarball of a [release](https://github.com/alexxbo/dibs/releases):
+dibs is not on npm yet, and the npm package named `dibs` is a different tool: the package of this one is `dibs-cli`, and it installs the command `dibs`. The name `dibs-cli` on npm holds at most a placeholder that installs no command, so do not install it by that name. To install without Homebrew, use the tarball of a [release](https://github.com/alexxbo/dibs/releases):
 
 ```sh
 npm install -g --allow-remote=all https://github.com/alexxbo/dibs/releases/download/v<version>/dibs-cli-<version>.tgz
