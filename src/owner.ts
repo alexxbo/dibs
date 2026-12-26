@@ -64,7 +64,7 @@ export function parseProcessOwner(id: string): { pid: number; start: string } | 
 }
 
 // Top of the git worktree that contains dir (a linked worktree gives its own root), symlinks resolved; null outside git.
-// Only git's own "no repository here" is null. Any other failure (a refused or broken repository, a slow or missing git)
+// Only git's own "no repository here" is null. Any other failure (a refused or broken repository, a hung or missing git)
 // throws: the caller's leases may be the checkout's, and another owner would answer for them without a word.
 export function gitRoot(dir: string): string | null {
   try {

@@ -98,7 +98,7 @@ test('CLI: run --pool without --take starts its command when git refuses the rep
   expectExit(await cli(home, ['run', '--pool', 'build', '--run', '', '--', 'true'], { cwd: root, env }), 1);
 });
 
-test('a git that is slow, missing or points at a removed git folder is an error that names the cause', () => {
+test('a git that is hung, missing or points at a removed git folder is an error that names the cause, a slow one is not', () => {
   const plain = scratch('dibs plain ');
   assert.equal(gitRoot(plain), null);
 
