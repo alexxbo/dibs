@@ -104,7 +104,7 @@ test('CLI: take --wait and give get through a lock that outlasts one wait, a tak
   const run = (h: string, args: string[]) => cli(h, [...args, '--run', '1'], { env });
   expectExit(await run(home, ['take', 'phone']), 0);
   expectExit(await run(booted, ['take', 'phone']), 0);
-  other(booted, (db) => db.exec("INSERT INTO booted (key, resource, platform, booted_at, due) VALUES (?, 'sim', 'ios', '2999-01-01T00:00:00Z', 0)").run(CLI_SIM));
+  other(booted, (db) => db.prepare("INSERT INTO booted (key, resource, platform, booted_at, due) VALUES (?, 'sim', 'ios', '2999-01-01T00:00:00Z', 0)").run(CLI_SIM));
 
   let calls: ReturnType<typeof run>[] = [];
   await whileLocked([home, booted], async () => {
