@@ -1,6 +1,6 @@
 {
   "name": "dibs",
-  "description": "Plugins that keep Claude Code from booting or creating simulators and emulators that dibs does not hold.",
+  "description": "Plugins that keep Claude Code from booting and shutting down simulators and emulators by hand instead of through dibs.",
   "owner": {
     "name": "alexxbo"
   },
@@ -8,7 +8,7 @@
     {
       "name": "dibs-guard",
       "source": "./plugins/dibs-guard",
-      "description": "Claude Code hook: denies a bare simctl boot, simctl create and emulator -avd, and names dibs take."
+      "description": "Claude Code hook: denies simctl boot, create, clone, shutdown, erase and delete, emulator -avd and adb emu kill, and names dibs take."
     }
   ]
 }

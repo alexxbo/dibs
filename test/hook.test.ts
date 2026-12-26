@@ -48,9 +48,51 @@ test('the hook denies a bare simctl boot, simctl create and emulator -avd and na
 
 test('the hook lets other commands pass, including reads of simctl and emulator and other tools', async () => {
   const w = world();
-  for (const c of ['xcrun simctl list -j', 'xcrun simctl bootstatus ABC-123', 'emulator -list-avds', 'git commit -m "simctl boot is denied"; ls'])
+  for (const c of ['xcrun simctl list -j', 'xcrun simctl bootstatus ABC-123', 'emulator -list-avds', 'git commit -m "simctl boot is denied"; ls', 'timeout 60 xcrun simctl bootstatus ABC-123', 'xcrun simctl help bootstatus', 'bash -c "xcrun simctl list"', 'bash scripts/boot.sh', 'echo a | xargs -n 1 grep emulator', 'adb -s emulator-5554 emu avd name', 'adb shell input keyevent 4 2>&1'])
     assert.equal(denied(await hook(w.tools.env, w.tree, c)), 'allow', c);
   assert.equal(denied(await hook(w.tools.env, w.tree, 'xcrun simctl boot ABC-123', 'Read')), 'allow', 'only Bash is judged');
+});
+
+// Source: the task goal: a boot by hand is refused in compound shell forms too, not only as the first word of the line.
+test('the hook denies a boot behind a shell keyword, a wrapper, a single &, a shell -c string or bootstatus -b', async () => {
+  const w = world();
+  for (const c of [
+    'for u in A B; do xcrun simctl boot "$u"; done',
+    'if true; then xcrun simctl boot ABC-123; fi',
+    'if false; then :; else xcrun simctl boot ABC-123; fi',
+    'xcrun simctl list | grep -q Booted || { xcrun simctl boot ABC-123; }',
+    '! xcrun simctl boot ABC-123',
+    'while ! xcrun simctl boot ABC-123; do sleep 1; done',
+    'sleep 1 & xcrun simctl boot ABC-123',
+    'timeout 120 xcrun simctl boot ABC-123',
+    'timeout -k 5 -s KILL 2m xcrun simctl boot ABC-123',
+    'echo ABC-123 | xargs xcrun simctl boot',
+    'echo ABC-123 | xargs -n 1 -I {} xcrun simctl boot {}',
+    'env -u FOO xcrun simctl boot ABC-123',
+    'arch -arm64 xcrun simctl boot ABC-123',
+    'nice -n 10 caffeinate -i emulator -avd Pixel_8',
+    "bash -c 'xcrun simctl boot ABC-123'",
+    '/bin/zsh -lc "timeout 60 xcrun simctl boot ABC-123"',
+    'sh -c "emulator -avd Pixel_8"',
+    'eval "xcrun simctl boot ABC-123"',
+    'xcrun simctl bootstatus ABC-123 -b',
+    'xcrun simctl bootstatus -b ABC-123',
+    'timeout 120 \\\n  xcrun simctl boot ABC-123',
+    'emulator @$(emulator -list-avds | head -1)',
+    "bash -ce 'xcrun simctl boot ABC-123'",
+    'xcrun simctl bootstatus "$(cat udid)" -b',
+  ])
+    assert.equal(denied(await hook(w.tools.env, w.tree, c)), 'deny', c);
+});
+
+// Source: the skill forbids shutting down, erasing and deleting a device by hand: each can end another holder's device.
+test('the hook denies shutting down, erasing and deleting a device by hand', async () => {
+  const w = world();
+  for (const c of ['xcrun simctl shutdown all', 'xcrun simctl shutdown ABC-123', 'xcrun simctl erase all', 'xcrun simctl delete ABC-123', 'adb -s emulator-5554 emu kill', 'adb -s "$(cat serial)" emu kill'])
+    assert.equal(denied(await hook(w.tools.env, w.tree, c)), 'deny', c);
+  // The refused `delete unavailable` has a dibs way, which the message names.
+  const r = await hook(w.tools.env, w.tree, 'xcrun simctl delete unavailable');
+  assert.match(JSON.parse(r.out).hookSpecificOutput.permissionDecisionReason, /dibs doctor --delete-unavailable/);
 });
 
 // Source: the lifecycle goal, "take --boot boots what it leases": dibs boots and counts the device, so the agent never

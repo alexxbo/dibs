@@ -30,6 +30,8 @@ All notable changes to this project are documented here. The format follows
 - For contributors: `npm run test:real` no longer boots and shuts down a simulator or emulator that somebody else holds. It now
   uses your own dibs registry, so it leases each device before it boots it, keeps the limits of your `inventory.yaml`, and skips a
   device that dibs refuses.
+- The Claude Code hook now refuses a boot by hand in loops and conditions, in `{ }`, after `!` or a single `&`, behind
+  `timeout`, `xargs`, `arch` and similar wrappers, in a `bash -c` or `sh -c` string, and as `simctl bootstatus -b`.
 
 ### Changed
 
@@ -37,6 +39,8 @@ All notable changes to this project are documented here. The format follows
   bare `dibs give` is for the whole worktree. An agent that may share its worktree now passes its own `--run <id>`, and checks
   the list that `give` prints: from another folder or with another id it acts for that other owner, and the list is empty, with
   exit 0, when that owner holds nothing. Run `dibs skill install` again after the upgrade to get the new skill.
+- The Claude Code hook now also refuses `simctl shutdown`, `erase` and `delete`, and `adb emu kill`, also for your own
+  device. Run `claude plugin marketplace update dibs` and `claude plugin update dibs-guard@dibs` to get the new hook.
 - The message of the Claude Code hook also asks for `--run <id>` in a shared worktree.
 - The README starts with what dibs is, the problem it solves, who it is for, an example and the install steps, before the reference.
   The package and the Homebrew formula describe dibs in the same plain words.

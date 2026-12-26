@@ -25,7 +25,7 @@ Ports have the same problem: two Metro servers cannot both use port 8081.
 - You run two or more coding agents, such as Claude Code, Codex or Cursor, on mobile apps on one Mac.
 - You test by hand on a Mac where agents or CI jobs also run.
 
-If only one person or one agent uses the Mac at a time, you do not need dibs. dibs works on one Mac and does not connect several. It works by agreement: it cannot stop a program that does not ask it. For Claude Code, an optional [hook](#claude-code-hook-optional) refuses commands that start a device without dibs.
+If only one person or one agent uses the Mac at a time, you do not need dibs. dibs works on one Mac and does not connect several. It works by agreement: it cannot stop a program that does not ask it. For Claude Code, an optional [hook](#claude-code-hook-optional) refuses the usual commands that start, stop or wipe a device by hand.
 
 ## Example
 
@@ -109,9 +109,32 @@ The skill also has the launch commands for an Expo or React Native app, its Metr
 
 ### Claude Code hook (optional)
 
-The skill asks; this hook enforces. It is a Claude Code plugin in a marketplace in this repository. Before a Bash
-command runs, it denies a bare `xcrun simctl boot`, `simctl create`, `simctl clone` and `emulator -avd` and names
-`dibs take --boot`, also for a device the working folder holds. Everything on a machine without `dibs` goes through.
+The skill asks; this hook refuses the ordinary ways to do by hand what `dibs` does. It is a Claude Code plugin in a
+marketplace in this repository. Before a Bash command runs, it denies these, also for a device the working folder holds:
+
+- `xcrun simctl boot`, `create`, `clone`, `shutdown`, `erase` and `delete` (also `delete unavailable`), and
+  `bootstatus` with `-b`, which boots. `bootstatus` without `-b` only waits, and goes through.
+- `emulator -avd <name>` and `emulator @<name>`.
+- `adb emu kill`.
+
+The message names `dibs take --boot`. It finds these commands after `&&`, `||`, `;`, `|` or `&`, on a new line, in
+`( )` and `$(...)`, in loops, conditions and `{ }`, after `VAR=value`, `sudo`, `env`, `command`, `exec`, `eval`, `time`, `nohup`,
+`nice`, `timeout`, `xargs`, `arch` and `caffeinate`, and in a `bash -c`, `sh -c` or `zsh -c` string.
+
+It reads the text of the command and nothing else, so it is a guard against a slip, not a barrier:
+
+- It does not see a command in a variable (`$EMU -avd`), inside a script, or behind a wrapper that is not in the list
+  above.
+- It does not stop tools that boot a device themselves, such as `open -a Simulator`, `expo start --ios`, `expo run:ios`,
+  `xcodebuild test` or `flutter emulators --launch`.
+- It does not stop `avdmanager create avd` or `delete avd`, `adb emu avd snapshot` or other changes to a running device.
+- It cuts the line without reading quotes, so it can also refuse quoted text that has one of these commands after `;`,
+  `|`, `&` or a bracket, or at the start of a line: a commit message, a heredoc, or a search pattern such as
+  `grep "simctl boot\|simctl erase"`.
+
+Everything on a machine without `dibs` goes through. The hook runs with `node` from your `PATH`. The Homebrew install of
+`dibs` does not put one there: add `$(brew --prefix node@24)/bin` to your `PATH`, or install Node another way. Without it
+Claude Code reports a hook error and runs the command.
 
 ```sh
 claude plugin marketplace add alexxbo/dibs
