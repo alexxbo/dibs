@@ -10,6 +10,8 @@ import { adopt, openRegistry, take, type BootPlan, type Deps, type Owner } from 
 import { cli, cliHome, code, errorJson, expectExit, inv, json, setup, stubTools, until } from './helpers.ts';
 
 const run1: Owner = { type: 'run', id: '101' };
+const IPHONE = inv.devices[0]!.udid!;
+const CLI_SIM = '5C1F0A7E-9B2D-4E61-8A34-2D7B90C1E4F5'; // `sim` of cliHome
 
 // Another dibs on the same registry, which gives up on a taken write lock at once.
 function other<T>(home: string, fn: (db: DatabaseSync) => T): T {
@@ -60,7 +62,7 @@ test('take, take --boot, adopt and doctor ask the probes while the registry is n
 
 // The record of a simulator dibs booted and nobody holds.
 const idleRow = (db: DatabaseSync, bootedAt = '2026-11-16T00:00:00Z') =>
-  db.prepare("INSERT OR REPLACE INTO booted (key, resource, platform, serial, port, booted_at, idle_since, due) VALUES ('UDID-1', 'iphone-16', 'ios', NULL, NULL, ?, ?, 0)").run(bootedAt, bootedAt);
+  db.prepare("INSERT OR REPLACE INTO booted (key, resource, platform, serial, port, booted_at, idle_since, due) VALUES (?, 'iphone-16', 'ios', NULL, NULL, ?, ?, 0)").run(IPHONE, bootedAt, bootedAt);
 
 test('a take answers also when the boot records change under every probe', () => {
   let home = '';
@@ -69,7 +71,7 @@ test('a take answers also when the boot records change under every probe', () =>
     booted: () => {
       probes++;
       if (lockIsFree(home)) other(home, (db) => idleRow(db, `2026-11-16T00:00:0${probes}Z`));
-      return new Set(['UDID-1']);
+      return new Set([IPHONE]);
     },
   });
   home = s.home;
@@ -96,13 +98,13 @@ async function whileLocked(homes: string[], during: () => Promise<unknown>): Pro
 const sleep = (ms: number) => new Promise((res) => setTimeout(res, ms));
 
 test('CLI: take --wait and give get through a lock that outlasts one wait, a take without --wait exits 11', async () => {
-  const { env } = stubTools({ iosBooted: ['SIM-UDID'] });
+  const { env } = stubTools({ iosBooted: [CLI_SIM] });
   const home = cliHome();
   const booted = cliHome(); // with a boot record, so give also meets the lock in its reap of idle devices
   const run = (h: string, args: string[]) => cli(h, [...args, '--run', '1'], { env });
   expectExit(await run(home, ['take', 'phone']), 0);
   expectExit(await run(booted, ['take', 'phone']), 0);
-  other(booted, (db) => db.exec("INSERT INTO booted (key, resource, platform, booted_at, due) VALUES ('SIM-UDID', 'sim', 'ios', '2999-01-01T00:00:00Z', 0)"));
+  other(booted, (db) => db.exec("INSERT INTO booted (key, resource, platform, booted_at, due) VALUES (?, 'sim', 'ios', '2999-01-01T00:00:00Z', 0)").run(CLI_SIM));
 
   let calls: ReturnType<typeof run>[] = [];
   await whileLocked([home, booted], async () => {

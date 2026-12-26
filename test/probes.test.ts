@@ -108,10 +108,10 @@ test('a device that dibs shut down while the take probed is probed again, not re
       const reap = new DatabaseSync(join(home, 'leases.db'), { timeout: 0 });
       reap.exec('DELETE FROM booted'); // the shutdown of the idle device ends
       reap.close();
-      return new Set(['UDID-1']);
+      return new Set([inv.devices[0]!.udid!]);
     },
   });
-  db.exec("INSERT INTO booted (key, resource, platform, booted_at, idle_since, due) VALUES ('UDID-1', 'iphone-16', 'ios', '2026-11-16T00:00:00Z', '2026-11-16T00:00:00Z', 0)");
+  db.prepare("INSERT INTO booted (key, resource, platform, booted_at, idle_since, due) VALUES (?, 'iphone-16', 'ios', '2026-11-16T00:00:00Z', '2026-11-16T00:00:00Z', 0)").run(inv.devices[0]!.udid!);
 
   assert.equal(code(() => take(db, inv, { type: 'run', id: '1' }, ['iphone-16'], null, deps)), 'ok');
   assert.equal(probes, 2);
