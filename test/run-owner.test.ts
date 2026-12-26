@@ -16,9 +16,9 @@ const SIM = '7DFC7024-088F-46B6-80D2-15216D206FA6'; // a simulator of the record
 const INVENTORY = `ports: {from: 19000, to: 19999}
 limits: {memory_budget_gb: 18}
 devices:
-  - {id: phone, platform: ios, type: physical, udid: PHONE-UDID}
-  - {id: phone2, platform: ios, type: physical, udid: PHONE2-UDID}
-  - {id: phone3, platform: ios, type: physical, udid: PHONE3-UDID}
+  - {id: phone, platform: ios, type: physical, udid: 00008030-001A2B3C4D5E802E}
+  - {id: phone2, platform: ios, type: physical, udid: 00008030-001A2B3C4D5E802F}
+  - {id: phone3, platform: ios, type: physical, udid: 00008030-001A2B3C4D5E8030}
   - {id: sim, platform: ios, type: sim, udid: ${SIM}}
 `;
 
