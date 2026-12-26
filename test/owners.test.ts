@@ -81,7 +81,7 @@ test('CLI: a submodule at any depth acts for the checkout around it, also from a
   // Git runs the hooks of a submodule with GIT_DIR set to that submodule.
   const hooks = scratch('dibs hooks ');
   writeFileSync(join(hooks, 'pre-commit'), `#!/bin/sh\ntest -n "$GIT_DIR" && exec "${process.execPath}" --disable-warning=ExperimentalWarning "${cliPath}" take phone\n`, { mode: 0o755 });
-  const env = { ...process.env, DIBS_HOME: home, MACHINE_HOME: home, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  const env = { ...process.env, ...stubTools({}).env, DIBS_HOME: home, MACHINE_HOME: home, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
   execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', `core.hooksPath=${hooks}`, 'commit', '-q', '--allow-empty', '-m', 'x'], { cwd: deep, env, stdio: 'pipe' });
   assert.deepEqual(json(await cli(home, ['list'])).leases.map((l: { owner_id: string }) => l.owner_id), [app]);
 });
