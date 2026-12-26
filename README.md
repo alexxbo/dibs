@@ -244,7 +244,8 @@ detach it: give its leases back first.
 
 When a `dibs run` or a `take --boot` dies without an answer (SIGKILL, a crash, a restart of the Mac), its lease stays.
 The command of the run can still be in progress, so dibs does not free the lease. `doctor` flags it (`dead-run-lease`): check
-that nothing uses the device, then `dibs give --force <resource>`.
+that nothing uses the device, then `dibs give --force <resource>`. A lease of a process owner, outside git, also ends by itself
+once that process has exited and so has the command of the run.
 
 `give` takes a resource by the name `dibs list` shows and, for a device, by every name `take` accepts: its id, pinned id,
 udid, AVD name or serial.
@@ -290,8 +291,9 @@ gives back its leases and frees the slot. A command that cleans up in time keeps
 ended gives 137. What a finished command leaves behind gets the same 10 seconds. A nested `dibs run` waits half as long
 as the run around it, so it ends its own command first. SIGINT, SIGHUP and SIGQUIT (`Ctrl-\`) are passed on with no time limit.
 
-No program can act on SIGKILL. If `dibs run` itself gets it, the command runs on. Its pool slot is freed when it ends, but the leases
-from `--take` stay: give them back with `dibs give`, with the same `--run <id>` if you passed one.
+No program can act on SIGKILL. If `dibs run` itself gets it, the command runs on. Its pool slot is freed when it ends. What
+happens to the leases from `--take` is under [Owners](#owners-and-how-long-a-lease-lives); `dibs give`, with the same `--run <id>`
+if you passed one, gives them back.
 
 If the registry stays locked for 15 seconds while `dibs run` records the command it just started in the pool, it ends the
 command in the same way, gives back its leases and exits 11, whatever the command's own code is.
