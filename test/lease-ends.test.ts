@@ -215,6 +215,17 @@ test('give still counts a held phone that is unplugged by now, by a|b and by its
   assert.deepEqual(await resources(home, env), ['ci-phone']);
 });
 
+test('give takes a tag that stands on an entry of the devices list', async () => {
+  const home = cliHome(INVENTORY_YAML.replace('{id: phone,', '{id: phone, tags: [bench],'));
+  const { env } = stubTools({});
+  expectExit(await cli(home, ['take', 'phone', 'sim', '--run', 'a'], { env }), 0);
+  const vague = await cli(home, ['give', 'tag:bench|sim', '--run', 'a'], { env });
+  expectExit(vague, 1);
+  assert.match(vague.stderr, /matches 2 leases of yours: phone, sim/);
+  expectExit(await cli(home, ['give', 'tag:bench', '--run', 'a'], { env }), 0);
+  assert.deepEqual(await resources(home, env), ['sim']);
+});
+
 test('give refuses a word that more leases of the caller match than it names, and gives nothing back', () => {
   const { db, deps } = setup();
   const a = { type: 'run', id: 'a' } as const;
