@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import type { Limits } from './inventory.ts';
 import { ENDING_MS, probeDeadline, type Platform } from './devices.ts';
 import { MachineError } from './errors.ts';
-import { holds, sweep, tx, type Deps, type Lease } from './registry.ts';
+import { holds, noteDevice, sweep, tx, type Deps, type Lease } from './registry.ts';
 import { processOwnerId, processStart } from './owner.ts';
 import { noteStart, type Mode } from './saved.ts';
 import { SHUTDOWN_SEC, notGone, shutdownDevice, waitUntilGone, type BootIo, type BootTarget, type ShutdownResult } from './boot.ts';
@@ -89,6 +89,7 @@ export const thisProcess = (): string => {
 export function claimForShutdown(db: DatabaseSync, r: BootRow, now: string): void {
   putRow(db, { ...r, idle_since: now, due: 1 });
   db.prepare("INSERT INTO leases (resource, owner_type, owner_id, note, taken_at) VALUES (?, 'process', ?, 'dibs is shutting it down', ?)").run(r.resource, thisProcess(), now);
+  noteDevice(db, r.resource, r.key);
 }
 
 // After a give: a device dibs booted that nobody holds now. With keep it stays running and starts its idle time;
