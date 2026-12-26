@@ -66,7 +66,8 @@ test('pool timeout is an error with exit 5', async () => {
 test('nested dibs run of the same pool does not deadlock and keeps the exit code', async () => {
   const h = home();
   const inner = ['--disable-warning=ExperimentalWarning', cliPath, 'run', '--pool', 'native-build', '--timeout', '2', '--', node, '-e', 'process.exit(7)'];
-  assert.equal(await machine(h, ['run', '--pool', 'native-build', '--timeout', '2', '--', node, ...inner]), 7);
+  // A shell between the two, as in an npm script: as the command itself the inner dibs has the pid of the slot and takes it over.
+  assert.equal(await machine(h, ['run', '--pool', 'native-build', '--timeout', '2', '--', 'sh', '-c', '"$@"; exit $?', 'sh', node, ...inner]), 7);
 });
 
 test('unknown pool is refused; no command is a usage error', async () => {
@@ -190,8 +191,9 @@ test('the slot of a running command is freed once its pid has another start time
   let dibs!: ChildProcess;
   const run = cli(h, ['run', '--pool', 'native-build', '--', ...HOLD], { spawned: (p) => (dibs = p) });
   try {
-    await until('the slot moves to the command', () => slots(db).some((s) => s.pid !== dibs.pid));
-    await until('the slot is freed', () => slots(db, () => STARTED).length === 0);
+    await until('dibs noted when the command started', () => db.prepare('SELECT 1 FROM slot_starts WHERE pid <> ?').get(dibs.pid!) !== undefined);
+    assert.equal(slots(db).length, 1);
+    assert.equal(slots(db, () => STARTED).length, 0, 'the slot is freed');
   } finally {
     endHold(h);
   }
