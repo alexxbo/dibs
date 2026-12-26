@@ -444,6 +444,20 @@ export function drop(db: DatabaseSync, leases: Lease[]): Lease[] {
   return gone;
 }
 
+export type HeldPort = { port: number; derived_from: number | null };
+export const heldPorts = (leases: Lease[]): HeldPort[] =>
+  leases.filter((l) => l.resource.startsWith('port:')).map((l) => ({ port: Number(l.resource.slice(5)), derived_from: l.base_port }));
+
+// The ports an owner took as plain ports, first the one that `port+N` counts from. take and env both go by this order: with every derived port
+// above one base, one DIBS_PORT fits every DIBS_PORT_PLUS_N. So a base with derived ports comes before a lower port that was free only later.
+// Two bases can have some only in a registry of an earlier version: then the one with most of the `asked` offsets comes first.
+export function basePorts(ports: HeldPort[], asked: number[] = []): number[] {
+  const above = (base: number) => ports.filter((p) => p.derived_from === base);
+  const has = (base: number) => above(base).filter((p) => asked.includes(p.port - base));
+  return ports.filter((p) => p.derived_from === null).map((p) => p.port)
+    .sort((a, b) => has(b).length - has(a).length || above(b).length - above(a).length || a - b);
+}
+
 const holder = (l: Lease) => `${l.resource} (${l.owner_type} ${l.owner_id})`;
 // A failed call keeps its lease until it has shut the device down. The device is busy for its owner too: it would go away under the new holder.
 const ending = (db: DatabaseSync, l: Lease, deps: Pick<Deps, 'processStart'>): boolean =>
@@ -623,12 +637,9 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
 
     if (portsWanted) {
       const used = (p: number) => !!get.get(`port:${p}`) || listening.has(p);
-      const mineBases = (
-        db.prepare("SELECT * FROM leases WHERE resource LIKE 'port:%' AND base_port IS NULL AND owner_type = ? AND owner_id = ? ORDER BY CAST(substr(resource, 6) AS INTEGER)")
-          .all(owner.type, owner.id) as Lease[]
-      ).slice(0, bare);
-      out.push(...mineBases);
-      const bases = mineBases.map((l) => Number(l.resource.slice(5)));
+      const own = db.prepare('SELECT * FROM leases WHERE owner_type = ? AND owner_id = ?').all(owner.type, owner.id) as Lease[];
+      const bases = basePorts(heldPorts(own), offsets).slice(0, bare);
+      out.push(...bases.map((p) => get.get(`port:${p}`) as Lease));
       const derived = (base: number) => offsets.map((k) => base + k);
       for (let p = inv.ports.from; p <= inv.ports.to && bases.length < bare; p++) {
         // A new first base must leave room for its derived ports, and no other base may be one of them: they are for another purpose.
