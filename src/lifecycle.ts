@@ -195,9 +195,7 @@ export function reap(
   db: DatabaseSync, l: Limits, running: Set<string>, probed: Set<Platform>, io: BootIo, now: string, deps: Pick<Deps, 'pathExists' | 'processStart' | 'listening' | 'emulators'>,
 ): ShutdownResult[] {
   const claimed = tx(db, () => {
-    // The lease dibs holds while it shuts a device down stays where this pass cannot end the device, as a take leaves it.
-    const unprobed = bootRows(db).filter((r) => r.due === 1 && !probed.has(r.platform)).map((r) => r.resource);
-    sweep(db, { ...deps, now: () => now }, new Set(unprobed)); // a dead owner's device starts its idle time here, for callers that never take
+    sweep(db, { ...deps, now: () => now }, probed); // a dead owner's device starts its idle time here, for callers that never take
     const out: BootRow[] = [];
     const deadline = probeDeadline(); // one budget for all second looks: they run under the lock
     // Nobody holds it and no idle time runs: whatever should have started one did not get there, and nothing else would ever end it.
@@ -217,10 +215,11 @@ export function reap(
       const age = Date.parse(now) - Date.parse(r.booted_at);
       const idle = r.idle_since !== null && ((l.idle_minutes > 0 && Date.parse(now) - Date.parse(r.idle_since) >= l.idle_minutes * 60_000) || r.due === 1);
       if (lease.get(r.resource)) continue;
-      if (!running.has(r.key) && age > BOOT_GRACE_MS) {
-        // One that runs although adb does not list it cannot be killed by its serial now: a later pass gets it.
-        if (!mayRun(r)) db.prepare('DELETE FROM booted WHERE key = ?').run(r.key);
-      } else if (idle) {
+      const unlisted = !running.has(r.key) && age > BOOT_GRACE_MS;
+      if (unlisted && !mayRun(r)) db.prepare('DELETE FROM booted WHERE key = ?').run(r.key);
+      // One that runs although adb does not list it cannot be killed by its serial now: a later pass gets it. But one whose shutdown has
+      // begun is ending: it is claimed again and waited for, or it would be free before its port is.
+      else if (idle && (!unlisted || r.due === 1)) {
         claimForShutdown(db, r, now);
         out.push(r);
       }

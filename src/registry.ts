@@ -258,8 +258,11 @@ function groupRuns(leader: string, startOf: Deps['processStart']): boolean {
 // Deletes the leases whose owner is gone, and returns them. Call it inside the write transaction of the caller, so a
 // lease is never judged dead by one process and handed out by another in between.
 // A checkout owner dies with its path. A process owner that ended leaves its lease while the command of a dibs run still runs under it.
-// Run and human leases never die by themselves. A resource in `keep` is not judged.
-export function sweep(db: DatabaseSync, deps: Pick<Deps, 'pathExists' | 'processStart'> & Partial<Pick<Deps, 'now'>>, keep = new Set<string>()): Lease[] {
+// Run and human leases never die by themselves.
+// A dibs killed while it shut a device down leaves its lease and a due row. Without that lease a take or an adopt could hand out a device
+// that is still shutting down, so it goes only on the platforms in `ends`: there the caller claims each due device again, or drops its row, in this transaction.
+export function sweep(db: DatabaseSync, deps: Pick<Deps, 'pathExists' | 'processStart'> & Partial<Pick<Deps, 'now'>>, ends = new Set<Platform>()): Lease[] {
+  const keep = new Set(bootRows(db).filter((r) => r.due === 1 && !ends.has(r.platform)).map((r) => r.resource));
   const starts = new Map<number, string | null>();
   const startOf = (pid: number) => {
     if (!starts.has(pid)) starts.set(pid, deps.processStart(pid));
@@ -465,9 +468,7 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
   const platforms = new Set(candidates.filter((d) => simKey(d)).map((d) => d.platform));
 
   return tx(db, () => {
-    // A dibs killed while it shut a device down leaves its lease and a due row. A take leaves that lease to reap, which ends
-    // the device: without it, this take could hand out a device that is still shutting down.
-    sweep(db, deps, new Set(bootRows(db).filter((r) => r.due === 1).map((r) => r.resource)));
+    sweep(db, deps);
     const get = db.prepare('SELECT * FROM leases WHERE resource = ?');
     const leaseOf = (n: string) => deviceKeys(devices.get(n)!).map((k) => get.get(k) as Lease | undefined).find(Boolean);
     // A named device someone else holds is busy whatever the probes say: answer before running them, so a busy take

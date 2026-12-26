@@ -235,8 +235,9 @@ and also to `save`, `adopt` and `run`.
 another `--run` id than the take, it acts for that other owner: your leases stay. If that owner holds nothing, it prints an
 empty list, `{ "leases": [] }`, and exits 0. Check the list.
 
-Every `take`, `list` and `doctor` first drops the leases of dead owners, inside the same write transaction. There is
-no timeout and no queue. `doctor --fix` frees old run leases; it never frees a human lease or an old checkout lease.
+Every `take`, `list` and `doctor` first drops the leases of dead owners, inside the same write transaction. One such lease
+stays: that of a dibs killed while it shut a device down ([below](#booting-limits-and-idle-shutdown)). There is no timeout
+and no queue. `doctor --fix` frees old run leases; it never frees a human lease or an old checkout lease.
 
 A path is gone only when the system says that nothing is there. A folder that dibs may not look into keeps its lease, and so
 does a checkout under `/Volumes` while its volume is not mounted. A volume mounted in another place looks removed when you
@@ -357,6 +358,8 @@ While dibs shuts a device down, it holds the lease itself, with the note `dibs i
 few seconds, an emulator one or two and longer on a loaded Mac. `give`, `reap` and the end of `dibs run` answer when the device is
 down. Until then a take or an adopt is busy (exit 2); `take --wait` gets the device after it. An emulator that dibs has not
 seen end within a minute counts as a failed shutdown: the lease goes back, and the next `take`, `give`, `doctor` or `reap` tries again.
+If dibs is killed before the device is down, its lease stays, and the next `take`, `give`, `doctor` or `reap` that `simctl` or `adb`
+answers ends the device and the lease. `list`, `devices`, `prune` and `adopt` leave both as they are, so an `adopt` is busy until then.
 After a failed boot the lease stays with its owner until the device is down, and a take or an adopt is busy for that owner too.
 
 No daemon watches the clock: `take`, `give`, `doctor` and `reap` shut down idle devices first. When `simctl` or `adb` does not
