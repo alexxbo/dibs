@@ -424,6 +424,9 @@ simulator you use yourself, pin an id, tag devices, change the port range, pools
 still works: only the devices it lists can be leased, under their listed ids. A `pin` of a listed device is a second
 name for it.
 
+A simulator udid can be in upper or lower case, in the file and on the command line. The udid of a cabled iPhone or iPad
+that has a dash can too. All other names must match exactly.
+
 dibs refuses the whole file, with exit 1, when a key is unknown, when one name could mean two devices, when a device is
 listed or pinned twice, or when a udid, AVD name or number is not one that dibs can use. The message says what to fix.
 

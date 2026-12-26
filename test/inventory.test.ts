@@ -122,7 +122,7 @@ test('CLI: devices gives an emulator named like a built-in property no tags', as
 });
 
 // Two names of one device under different keys, or a pin of a pin: only one would reach it.
-for (const [what, pin] of [['one key', `{a: ${SE}, b: ${SE}}`], ['two keys', `{a: sim, b: ${SE}}`], ['a pin', `{a: ${SE}, b: a}`]]) {
+for (const [what, pin] of [['one key', `{a: ${SE}, b: ${SE}}`], ['two keys', `{a: sim, b: ${SE}}`], ['a pin', `{a: ${SE}, b: a}`], ['one udid in two cases', `{a: ${SE}, b: ${SE.toLowerCase()}}`]]) {
   test(`two pins of one device, by ${what}, are refused`, async () => {
     const m = machine(`${listed}pin: ${pin}\n`);
     const r = await m.dibs(['take', 'sim', '--run', 'a']);
@@ -141,3 +141,51 @@ test('CLI: run --take port gives the device variables of a lease stored under th
   expectExit(r, 0);
   assert.equal(r.stdout, `${SE}\n`);
 });
+
+// Intent, for the tests below: a udid in lower case names the simulator that simctl reports in upper case.
+const lower = SE.toLowerCase();
+const BOOTED = 'C70AC810-E807-4904-851E-0BDBC7884C9B'; // by someone else, in the recording
+
+for (const [what, udid] of [['simulator', SE], ['cabled iPhone', '00008030-00000000000000B2']] as const) {
+  test(`CLI: exclude by a lower-case udid stops a take of a ${what}`, async () => {
+    expectExit(await machine(`exclude: [${udid.toLowerCase()}]\n`).dibs(['take', udid, '--run', 'a']), 3);
+  });
+}
+
+test('CLI: a pin named as the lower-case udid of another simulator is refused', async () => {
+  const r = await machine(`pin: {${BOOTED.toLowerCase()}: ${SE}}\n`).dibs(['take', SE, '--run', 'a']);
+  expectExit(r, 1);
+  assert.match(errorJson(r).message, /two devices have the id/);
+});
+
+test('CLI: a tag on a lower-case udid is on that simulator', async () => {
+  const r = await machine(`tag: {${lower}: [mine]}\n`).dibs(['take', 'tag:mine', '--run', 'a']);
+  expectExit(r, 0);
+  assert.equal(json(r).leases[0].resource, SE);
+});
+
+test('CLI: a pin of a lower-case udid is one device with the udid, also for a lease from before the pin', async () => {
+  const m = machine('');
+  expectExit(await m.dibs(['take', SE, '--run', 'a']), 0);
+  m.write(`pin: {ci: ${lower}}\n`);
+  expectExit(await m.dibs(['take', 'ci', '--run', 'b']), 2);
+  expectExit(await m.dibs(['give', 'ci', '--run', 'a']), 0);
+  const r = await m.dibs(['take', 'ci', '--run', 'b']);
+  expectExit(r, 0);
+  assert.equal(json(r).leases[0].resource, 'ci');
+  expectExit(await m.dibs(['give', SE, '--run', 'b']), 0);
+});
+
+test('CLI: a simulator listed by a lower-case udid is refused while someone else runs it', async () => {
+  const m = machine(`devices:\n  - {id: sim, platform: ios, type: sim, udid: ${BOOTED.toLowerCase()}}\n`);
+  expectExit(await m.dibs(['take', 'sim', '--run', 'a']), 6);
+});
+
+for (const [what, yaml] of [['a simulator of no list', ''], ['a listed simulator', listed.replace(SE, lower)]] as const) {
+  test(`CLI: take and give accept the lower-case udid of ${what}, and env prints it as simctl does`, async () => {
+    const m = machine(yaml);
+    expectExit(await m.dibs(['take', lower, '--run', 'a']), 0);
+    assert.equal(json(await m.dibs(['env', '--run', 'a'])).devices[0].udid, SE);
+    expectExit(await m.dibs(['give', lower, '--run', 'a']), 0);
+  });
+}

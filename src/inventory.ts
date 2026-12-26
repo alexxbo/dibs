@@ -43,6 +43,11 @@ export type Limits = {
 // simulator on iOS 27.3, 3.8 GB for the Pixel_10 emulator booted headless), rounded to the nearest GB.
 export const DEFAULT_LIMITS: Limits = { max_booted: 4, memory_budget_gb: null, cost_gb: { ios: 3, android: 4 }, idle_minutes: 30, boot_timeout_sec: 300 };
 
+// Apple's tools print a udid of this form in upper case, and names are compared as text. Other names keep their case: it
+// can tell two devices apart. The 40-digit udid of an older iPhone keeps it too, since the tools print that one in lower case.
+const UDID = /^[0-9a-f]{8}-([0-9a-f]{16}|([0-9a-f]{4}-){3}[0-9a-f]{12})$/i;
+export const asPrinted = (name: string): string => (UDID.test(name) ? name.toUpperCase() : name);
+
 // simctl reads these as every device or every booted one.
 const SIMCTL_WORDS = /^(all|booted)$/i;
 
@@ -183,7 +188,7 @@ export function validateInventory(raw: unknown, where = 'inventory'): Inventory 
 
   return {
     limits,
-    devices: devices as Device[],
+    devices: (devices as Device[]).map((d) => ({ ...d, ...(d.udid && { udid: asPrinted(d.udid) }) })),
     listed: devices.length > 0,
     exclude: exclude as string[],
     pin: pin as Record<string, string>,
