@@ -409,7 +409,7 @@ export const endRun = (db: DatabaseSync, leases: Lease[], own: Lease[], call: st
 
 // A base port takes the ports derived from it along: left behind, they would stand beside the pair of the owner's next take. The owner is
 // compared because a registry of an earlier version can hold a derived port whose base belongs to somebody else by now.
-function drop(db: DatabaseSync, leases: Lease[]): Lease[] {
+export function drop(db: DatabaseSync, leases: Lease[]): Lease[] {
   const derived = db.prepare("SELECT * FROM leases WHERE 'port:' || base_port = ? AND owner_type = ? AND owner_id = ?");
   const all = leases.flatMap((l) => [l, ...(derived.all(l.resource, l.owner_type, l.owner_id) as Lease[])]);
   const gone = [...new Map(all.map((l) => [l.resource, l])).values()];

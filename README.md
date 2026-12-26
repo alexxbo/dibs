@@ -217,8 +217,8 @@ If a tool that the take needs is missing or does not answer, the take fails with
 ### Ports
 
 `port` returns the first port of your range that no lease and no listening process holds, and the same port again to the
-same owner. The range is 19000 to 19999 unless you change it. `port+4000` adds the port 4000 above it (Maestro next to Metro),
-and a `give` of a port also gives back the ports taken above it this way.
+same owner. The range is 19000 to 19999 unless you change it. `port+4000` adds the port 4000 above it (Maestro next to Metro).
+What frees a port (`give`, the end of a `dibs run`, `doctor --fix`) also frees the ports taken above it this way.
 
 One port never serves two purposes: `take port port port+1` answers with three ports. If you already hold a port and the one N
 above it is yours for something else, or would be past 65535, the take exits 7 and leases nothing.
