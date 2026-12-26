@@ -136,6 +136,23 @@ test('doctor flags run and human leases of 24 h or more, leaves younger ones, an
   assert.deepEqual(list(db, deps).map((l) => l.resource), ['iphone-16', 'iphone-real', 'pixel-emu-2']);
 });
 
+// Source: audit finding leases-10 (c), by doctor: a derived port taken later than its base is younger than 24 h when the base goes. The call
+// that took it was killed, which doctor flags while the lease stands.
+test('doctor --fix that frees an old base port frees the port its run derived from it later', () => {
+  let now = '2026-12-21T11:00:00Z';
+  const { db, deps } = setup({ now: () => now });
+  const run: Owner = { type: 'run', id: '7' };
+  take(db, inv, run, ['port'], null, deps);
+  now = '2026-12-22T11:00:00Z';
+  take(db, inv, run, ['port', 'port+4000'], null, deps, { limits: inv.limits, boot: false, call: '5:an earlier start', targets: [], created: [], rows: [] });
+  now = '2026-12-22T12:00:00Z';
+  assert.deepEqual(doctor(db, inv, deps, false).findings.map((f) => [f.kind, f.resource]), [['old-run-lease', 'port:19000'], ['dead-run-lease', 'port:23000']]);
+  const report = doctor(db, inv, deps, true);
+  assert.deepEqual(report.fixed.map((l) => l.resource), ['port:19000', 'port:23000']);
+  assert.deepEqual(report.findings, []);
+  assert.deepEqual(list(db, deps), []);
+});
+
 test('CLI: doctor exits 10 while it has findings and 0 when clean', async () => {
   const home = cliHome();
   const { env } = stubTools({});

@@ -63,20 +63,27 @@ export function parseProcessOwner(id: string): { pid: number; start: string } | 
   return i > 0 && Number.isInteger(pid) ? { pid, start: id.slice(i + 1) } : null;
 }
 
-// Top of the git worktree that contains dir (a linked worktree gives its own root), symlinks resolved; null outside git.
+// The one name of a folder that exists: symlinks resolved and, unlike plain realpathSync, in the letter case of the disk. On a disk that
+// ignores case, every spelling opens the same folder and must name the same owner.
+const trueName = realpathSync.native;
+
+// Top of the git worktree that contains dir (a linked worktree gives its own root), under its true name; null outside git. A submodule is
+// part of the checkout around it, at any depth: whoever works in the checkout also works in its submodules.
 // Only git's own "no repository here" is null. Any other failure (a refused or broken repository, a hung or missing git)
 // throws: the caller's leases may be the checkout's, and another owner would answer for them without a word.
-export function gitRoot(dir: string): string | null {
+export function gitRoot(dir: string, env = process.env): string | null {
+  let outer: string | undefined;
   try {
-    const top = execFileSync('git', ['rev-parse', '--show-toplevel'], {
+    const [top, around] = execFileSync('git', ['rev-parse', '--show-toplevel', '--show-superproject-working-tree'], {
       cwd: dir,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
       // No answer refuses the call, so the limit is only for a hung git: a loaded machine's git has taken over 5 s.
       timeout: 30_000,
-      env: { ...process.env, LC_ALL: 'C' }, // the message is read below
-    }).trim();
-    return top ? realpathSync(top) : null;
+      env: { ...env, LC_ALL: 'C' }, // the message is read below
+    }).trim().split('\n');
+    if (!around) return top ? trueName(top) : null;
+    outer = around;
   } catch (e) {
     const err = e as NodeJS.ErrnoException & { stderr?: string };
     const said = err.stderr?.trim();
@@ -86,11 +93,13 @@ export function gitRoot(dir: string): string | null {
     const cause = err.code === 'ETIMEDOUT' ? 'git did not answer in 30 s' : err.code === 'ENOENT' ? 'git is not on PATH' : said || err.message;
     throw new Error(`cannot tell whether ${dir} is in a git worktree: ${cause}. Pass --run <id> or --checkout <path>.`);
   }
+  // A git hook of the submodule has these set, and git would look there again instead of in the outer checkout.
+  return gitRoot(outer, { ...env, GIT_DIR: undefined, GIT_WORK_TREE: undefined });
 }
 
 // realpath of a folder that may be gone: what is left of it is resolved, so that a removed worktree reached through a symlink
 // (/tmp and /var on macOS) still names the owner its lease was stored under.
-const realPath = (path: string): string => (existsSync(path) ? realpathSync(path) : join(realPath(dirname(path)), basename(path)));
+const realPath = (path: string): string => (existsSync(path) ? trueName(path) : join(realPath(dirname(path)), basename(path)));
 
 export type OwnerFlags = { run?: string; checkout?: string; human?: boolean };
 

@@ -40,8 +40,8 @@ const USAGE = `dibs — leases and pools of this machine
   dibs disk [--path <dir>]
   dibs skill install|remove [--dry-run]   write or delete the agent skill in ~/.agents/skills/dibs and ~/.claude/skills/dibs
 
-owner is --run <id>, --checkout <path> or --human. With none, the owner is the root of the git worktree you are in,
-and outside git the process that called dibs (pid plus start time). A human needs --human.
+owner is --run <id>, --checkout <path> or --human. With none, the owner is the root of the git worktree you are in
+(in a submodule, of the checkout around it), and outside git the process that called dibs (pid plus start time). A human needs --human.
 An empty --run or --checkout is an error. --checkout must exist, except for give and env.
 A device is named by id, udid, avd name or serial, and give takes each of these; a port is given back as port:<number>.
 A class is ios:iphone, ios:iphone@27 (runtime major), ios:ipad, android:phone or android:tablet; tag:<name> uses a tag of
@@ -70,7 +70,7 @@ A command refuses a flag that its line above does not list, and a flag other tha
 env, reap, list, devices, doctor, prune and disk also refuse a word after their name (exit 1).
 run also refuses --timeout without --pool, and --wait, --note, --boot or --keep-booted without --take: they would do nothing.
 Output is JSON on stdout. A resource a|b takes the first free of a and b; busy when none is. port+N is the port N above
-the port taken in the same call. Leases never wait unless you pass --wait; pools wait up to --timeout (default 1800 s).
+the port taken in the same call, and a give of that port gives it back too. Leases never wait unless you pass --wait; pools wait up to --timeout (default 1800 s).
 A lease of a dead process or a removed worktree is dropped on the next take, list or doctor. That of a dibs killed while it shut a
 device down stays until a take, give, doctor or reap has ended the device. doctor flags the lease of a killed dibs run and a
 checkout lease older than 24 h, and --fix drops neither.

@@ -91,6 +91,21 @@ All notable changes to this project are documented here. The format follows
   `_ . -`; the `simctl` words `all` and `booted` as a udid or AVD name (`udid: all` shut every simulator down); and numbers out of
   range (disk thresholds below 0, `max_booted` over 100, `memory_budget_gb` over 10000, `cost_gb` over 1000, `idle_minutes` over
   525600, `boot_timeout_sec` over 86400).
+- `take port port port+1` answers with three different ports. One port was the answer twice, and `env` had no `DIBS_PORT_PLUS_1`.
+- `take port port+N` by an owner that already holds a port no longer answers with a number above 65535, or with a port the owner
+  holds for something else: it exits 7 (`no-free-port`), names the port and leases nothing.
+- `dibs give port:19000` also gives back the ports taken with `port+N` above it, and so do the end of a `dibs run` and
+  `doctor --fix`. They stayed leased, the next take of the pair added a second one, and `env` named `DIBS_PORT_PLUS_N` twice.
+- `dibs take ios:iphone ios:iphone@27` with one iOS 27 and one iOS 26 simulator free leases both, as the other order did. The first
+  selector took the iOS 27 simulator and the call was busy, also with `--wait`. The same holds for any classes, tags and `a|b`
+  that overlap.
+- In a git submodule dibs acts for the checkout around it. `give` there exited 0 and gave nothing back, `env` was empty, and `take` was
+  busy against your own lease. Agents in two submodules of one checkout are now one owner, so they need a `--run <id>` each. A separate
+  repository inside the checkout stays an owner of its own. A lease an earlier version took in a submodule goes back with
+  `dibs give --checkout <path of the submodule>`.
+- `--checkout` with a path in another letter case names the same owner, under the name the folder has on disk. `take` with one
+  spelling and `give` with the other exited 4. A lease an earlier version stored under another spelling is no longer yours:
+  `dibs give <resource> --force` frees it.
 - For contributors: `npm run test:real` no longer boots and shuts down a simulator or emulator that somebody else holds. It now
   uses your own dibs registry, so it leases each device before it boots it, keeps the limits of your `inventory.yaml`, and skips a
   device that dibs refuses.

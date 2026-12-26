@@ -330,7 +330,6 @@ function noteCall(db: DatabaseSync, leases: Lease[], plan: BootPlan | undefined,
     const others = otherCalls(db, l.resource, plan.call, deps);
     // Killed calls: their leases stand. One that was still to give the lease back stays noted, so that doctor shows the lease once this call ends.
     if (!others.length) db.prepare('DELETE FROM open_calls WHERE resource = ? AND gives = 0').run(l.resource);
-    // `port port port+1` answers with one lease twice, as two objects: hence the comparison by name and OR REPLACE.
     const gives = others[0]?.gives ?? (plan.created.some((c) => c.resource === l.resource) ? 1 : 0);
     db.prepare('INSERT OR REPLACE INTO open_calls (resource, call, since, gives) VALUES (?, ?, ?, ?)').run(l.resource, plan.call, others.find(boots)?.since ?? now, gives);
   }
@@ -408,9 +407,14 @@ export const endRun = (db: DatabaseSync, leases: Lease[], own: Lease[], call: st
   return others.length ? [] : [now];
 })));
 
-function drop(db: DatabaseSync, leases: Lease[]): Lease[] {
-  for (const l of leases) db.prepare('DELETE FROM leases WHERE resource = ?').run(l.resource);
-  return leases;
+// A base port takes the ports derived from it along: left behind, they would stand beside the pair of the owner's next take. The owner is
+// compared because a registry of an earlier version can hold a derived port whose base belongs to somebody else by now.
+export function drop(db: DatabaseSync, leases: Lease[]): Lease[] {
+  const derived = db.prepare("SELECT * FROM leases WHERE 'port:' || base_port = ? AND owner_type = ? AND owner_id = ?");
+  const all = leases.flatMap((l) => [l, ...(derived.all(l.resource, l.owner_type, l.owner_id) as Lease[])]);
+  const gone = [...new Map(all.map((l) => [l.resource, l])).values()];
+  for (const l of gone) db.prepare('DELETE FROM leases WHERE resource = ?').run(l.resource);
+  return gone;
 }
 
 const holder = (l: Lease) => `${l.resource} (${l.owner_type} ${l.owner_id})`;
@@ -431,6 +435,26 @@ const PORT_PLUS = /^port\+(\d+)$/;
 // `call`: the process of a `take --boot` or a `dibs run`, which may end without its leases (OPEN_CALLS).
 // `saved`: emulators only, each started from its saved state; `has` says whether an AVD has one for `mode`.
 export type BootPlan = { limits: Limits; boot: boolean; saved?: { mode: Mode; has: (avd: string) => boolean }; call?: string; totalBytes?: number; targets: BootTarget[]; created: Lease[]; rows: BootRow[] };
+
+// Gives each group of a take a device of its own; `choices` are the devices it can have, best first. In the order written, a group gets its
+// best device that no other has; when others have them all, one of those moves to another device if it can (augmenting paths: trying every
+// combination would take minutes under the write lock). The devices the owner holds are shared out first, to as many groups as they can
+// serve: a repeated take gets the devices of the first one, whatever became free since. `none` throws for a group that is left without.
+function shareOut(choices: string[][], mine: (id: string) => boolean, none: (group: number, taken: Set<string>) => never): string[] {
+  const holder = new Map<string, number>(); // device -> group
+  const place = (g: number, usable: (id: string) => boolean, tried = new Set<string>()): boolean => {
+    const ids = choices[g]!.filter(usable);
+    const id = ids.find((c) => !holder.has(c)) ?? ids.find((c) => !tried.has(c) && place(holder.get(c)!, usable, tried.add(c)));
+    if (id === undefined) return false;
+    holder.set(id, g);
+    return true;
+  };
+  const left = choices.map((_, g) => g).filter((g) => !place(g, mine));
+  for (const g of left) if (!place(g, () => true)) none(g, new Set(holder.keys()));
+  const out: string[] = [];
+  for (const [id, g] of holder) out[g] = id;
+  return out;
+}
 
 const UUID = /^[0-9A-F]{8}-([0-9A-F]{4}-){3}[0-9A-F]{12}$/i;
 
@@ -503,26 +527,24 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
     };
     const saved = plan?.saved;
     const emulator = (d: Device) => d.platform === 'android' && d.type === 'sim';
-    const chosen = new Set(single);
-    const named = groups.map((g) => {
-      if (g.single) return g.ids[0]!;
-      let cs = g.ids.filter((c) => !chosen.has(c));
-      // With a saved state asked for, only an emulator that has one can be the answer, busy or not.
-      if (saved) {
-        const emulators = cs.filter((c) => emulator(devices.get(c)!));
-        if (!emulators.length) throw new Error(`--saved is for Android emulators only: "${g.raw}" names none`);
-        cs = emulators.filter((c) => saved.has(devices.get(c)!.avd!));
-        if (!cs.length) throw noState(g.raw, saved.mode, emulators[0]);
-      }
-      // Own lease, then a free device dibs booted, then a shut-down one: a device someone else booted is never free.
-      const pick =
-        cs.find((c) => state(c) === 'mine') ??
-        cs.find((c) => state(c) === 'free' && simKey(devices.get(c)!) !== undefined && ours(devices.get(c)!)) ??
-        cs.find((c) => state(c) === 'free');
-      if (!pick) throw new MachineError('busy', `busy: none of ${g.raw.split('|').join(', ')} is free`, { resource: g.raw });
-      chosen.add(pick);
-      return pick;
+    const several = groups.filter((g) => !g.single);
+    // Own lease, then a free device dibs booted, then a shut-down one: a device someone else booted is never free.
+    const ranks = new Map(several.flatMap((g) => g.ids).map((n) => {
+      const d = devices.get(n)!;
+      const s = state(n);
+      return [n, s === 'mine' ? 0 : s === 'held' ? null : simKey(d) !== undefined && ours(d) ? 1 : 2] as const;
+    }));
+    // With a saved state asked for, only an emulator that has one can be the answer, busy or not.
+    const usable = (d: Device) => !saved || (emulator(d) && saved.has(d.avd!));
+    const choices = several.map((g) => g.ids.filter((n) => !single.includes(n) && ranks.get(n) !== null && usable(devices.get(n)!)).sort((a, b) => ranks.get(a)! - ranks.get(b)!));
+    const shared = shareOut(choices, (n) => ranks.get(n) === 0, (i, taken) => {
+      const { raw, ids } = several[i]!;
+      const rest = ids.filter((n) => !single.includes(n) && !taken.has(n)).map((n) => devices.get(n)!);
+      if (saved && !rest.some(emulator)) throw new Error(`--saved is for Android emulators only: "${raw}" names none`);
+      if (saved && !rest.some(usable)) throw noState(raw, saved.mode, rest.find(emulator)!.id);
+      throw new MachineError('busy', `busy: none of ${raw.split('|').join(', ')} is free`, { resource: raw });
     });
+    const named = groups.map((g) => (g.single ? g.ids[0]! : shared[several.indexOf(g)]!));
     // The devices to boot and to record, each under the name of its lease. A lease keeps the name it was taken under, and give, reap and
     // env look the record up by that name: under a name pinned since, a give would find no device to shut down.
     const sims = named.map((n) => devices.get(n)!).filter((d) => simKey(d)).map((d) => ({ ...d, id: leaseOf(d.id)?.resource ?? d.id }));
@@ -580,19 +602,22 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
       ).slice(0, bare);
       out.push(...mineBases);
       const bases = mineBases.map((l) => Number(l.resource.slice(5)));
-      const mustFit = bases.length === 0 ? offsets : []; // a new first base must leave room for its derived ports
+      const derived = (base: number) => offsets.map((k) => base + k);
       for (let p = inv.ports.from; p <= inv.ports.to && bases.length < bare; p++) {
-        if (used(p) || mustFit.some((k) => p + k > 65535 || used(p + k))) continue;
+        // A new first base must leave room for its derived ports, and no other base may be one of them: they are for another purpose.
+        if (used(p) || (bases.length ? derived(bases[0]!).includes(p) : derived(p).some((d) => d > 65535 || used(d)))) continue;
         add(`port:${p}`, null);
         bases.push(p);
       }
       if (bases.length < bare) throw new MachineError('no-free-port', `no free port in ${inv.ports.from}-${inv.ports.to}${offsets.length ? ` with ${offsets.map((k) => `+${k}`).join(', ')} free too` : ''}`);
-      for (const k of offsets) {
-        const r = `port:${bases[0]! + k}`;
+      for (const d of derived(bases[0]!)) {
+        const r = `port:${d}`;
         const l = get.get(r) as Lease | undefined;
-        if (l && same(l, owner)) out.push(l);
-        else if (l) throw new MachineError('busy', `busy: ${holder(l)}`, [l]);
-        else if (listening.has(bases[0]! + k)) throw new MachineError('no-free-port', `port ${bases[0]! + k} is in use by a process outside dibs`);
+        if (l && !same(l, owner)) throw new MachineError('busy', `busy: ${holder(l)}`, [l]);
+        if (l && l.base_port !== bases[0]) throw new MachineError('no-free-port', `you hold ${r} for another purpose, so it cannot be the port ${d - bases[0]!} above port:${bases[0]}: give one of them back, or ask for another offset`);
+        if (d > 65535) throw new MachineError('no-free-port', `there is no port ${d}, ${d - bases[0]!} above your port:${bases[0]}: give that port back, or ask for a smaller offset`);
+        if (!l && listening.has(d)) throw new MachineError('no-free-port', `port ${d} is in use by a process outside dibs`);
+        if (l) out.push(l);
         else add(r, bases[0]!);
       }
     }
@@ -726,7 +751,6 @@ export async function takeWaiting(
 export function give(db: DatabaseSync, owner: Owner | null, resources: string[], force: boolean, namesOf: (word: string) => string[] = () => []): Lease[] {
   return tx(db, () => {
     const get = db.prepare('SELECT * FROM leases WHERE resource = ?');
-    const del = db.prepare('DELETE FROM leases WHERE resource = ?');
     let targets: Lease[];
     if (resources.length === 0) {
       if (!owner || force) throw new Error('name the resources, or an owner without --force');
@@ -748,8 +772,7 @@ export function give(db: DatabaseSync, owner: Owner | null, resources: string[],
         if (foreign.length) throw new MachineError('not-owner', `not yours: ${foreign.map(holder).join(', ')}`, foreign);
       }
     }
-    for (const l of targets) del.run(l.resource);
-    return targets;
+    return drop(db, targets);
   });
 }
 

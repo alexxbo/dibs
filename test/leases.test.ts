@@ -6,6 +6,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseListening } from '../src/devices.ts';
+import type { Device } from '../src/inventory.ts';
 import { MachineError, adopt, answerCall, devices, endCall, endRun, give, list, openRegistry, startRun, take, tx, type BootPlan, type Deps, type Owner } from '../src/registry.ts';
 import { alive, cli, cliHome, code, errorJson, inv, json, scratch, setup, stubTools } from './helpers.ts';
 
@@ -80,6 +81,45 @@ test('a|b takes the first free of them: leased or booted without a lease is skip
   assert.equal(code(() => take(db, inv, run1, ['pixel-emu|my-phone'], null, deps)), 'unknown-resource');
 });
 
+// Source: audit finding leases-11: with one iOS 27 and one iOS 26 iPhone free, `ios:iphone ios:iphone@27` was busy, the other order was not.
+const phones = {
+  ...inv,
+  devices: [['new-27', '27.0'], ['old-26', '26.2'], ['third-26', '26.2']].map(([id, runtime]): Device => ({ id: id!, platform: 'ios', type: 'sim', udid: `UDID-${id}`, class: 'ios:iphone', runtime: runtime! })),
+};
+const two = { ...phones, devices: phones.devices.slice(0, 2) };
+
+test('overlapping group selectors get a device each in any order, and the same ones again', () => {
+  for (const wanted of [['ios:iphone', 'ios:iphone@27'], ['ios:iphone@27', 'ios:iphone'], ['new-27|old-26', 'ios:iphone@27']]) {
+    const { db, deps } = setup();
+    for (const time of ['first', 'second']) {
+      const got = take(db, two, run1, wanted, null, deps).map((l) => l.resource);
+      assert.deepEqual(got, wanted[0]!.endsWith('@27') ? ['new-27', 'old-26'] : ['old-26', 'new-27'], `${wanted.join(' ')}, ${time} take`);
+    }
+    give(db, run1, [], false);
+    take(db, two, run2, ['old-26'], null, deps);
+    assert.throws(() => take(db, two, run1, wanted, null, deps), { code: 'busy', message: new RegExp(`none of ${wanted[1]!.replace('|', ', ')} is free`) });
+    assert.equal(list(db, alive).length, 1, 'a take that fails leases nothing');
+  }
+});
+
+test('a chain of group selectors moves more than one of them to another device', () => {
+  const { db, deps } = setup();
+  const wanted = ['new-27|old-26', 'old-26|third-26|new-27', 'ios:iphone@27', 'pixel-emu'];
+  const more = { ...phones, devices: [...phones.devices, ...inv.devices] };
+  assert.deepEqual(take(db, more, run1, wanted, null, deps).map((l) => l.resource), ['old-26', 'third-26', 'new-27', 'pixel-emu']);
+});
+
+// Source: README, a class takes "your own lease" first, and a retried take gets what the first one got.
+test('a take repeated after more devices became free keeps the devices it holds and adds none', () => {
+  const { db, deps } = setup();
+  const wanted = ['new-27|old-26', 'new-27|third-26'];
+  take(db, phones, run2, ['third-26'], null, deps);
+  assert.deepEqual(take(db, phones, run1, wanted, null, deps).map((l) => l.resource), ['old-26', 'new-27']);
+  give(db, run2, [], false);
+  assert.deepEqual(take(db, phones, run1, wanted, null, deps).map((l) => l.resource), ['old-26', 'new-27']);
+  assert.equal(list(db, alive).length, 2);
+});
+
 test('ports: first free in range, then no-free-port', () => {
   const { db, deps } = setup();
   assert.deepEqual(take(db, inv, run1, ['port', 'port'], null, deps).map((l) => l.resource), ['port:19000', 'port:19001']);
@@ -108,22 +148,76 @@ test('port+4000 leases the base and the port 4000 above it together', () => {
   assert.deepEqual(take(db, wide, run1, ['port', 'port+4000'], null, deps).map((l) => l.resource), ['port:19000', 'port:23000'], 'idempotent');
 });
 
-// `port port port+1` answers with 19001 twice: it is the second port and the derived one.
+// Source: audit finding leases-10 (a): one port was the answer for two purposes, and env named no DIBS_PORT_PLUS_1.
+test('port port port+1 answers three different ports, and the same three again, also when the first base is already held', () => {
+  for (const before of [[], ['port']]) {
+    const { db, deps } = setup();
+    if (before.length) take(db, inv, run1, before, null, deps);
+    for (const time of ['first', 'second']) {
+      const got = take(db, inv, run1, ['port', 'port', 'port+1'], null, deps).map((l) => [l.resource, l.base_port]);
+      assert.deepEqual(got, [['port:19000', null], ['port:19002', null], ['port:19001', 19000]], time);
+    }
+    assert.equal(list(db, alive).length, 3);
+  }
+});
+
+// Source: audit finding leases-10 (a), for an owner that already holds the port under another purpose.
+test('a derived port that its owner already holds for something else is refused by name, and nothing is added', () => {
+  const { db, deps } = setup();
+  take(db, wide, run1, ['port', 'port'], null, deps); // 19000 and 19001
+  for (const wanted of [['port', 'port+1'], ['port', 'port', 'port+1']]) {
+    assert.throws(() => take(db, wide, run1, wanted, null, deps), { code: 'no-free-port', message: /port:19001/ });
+  }
+  assert.equal(list(db, alive).length, 2);
+});
+
+// Source: audit finding leases-10 (b): an owner of port 65000 got port 69000.
+test('an own base port too near 65535 for the derived port is refused, and nothing is added', () => {
+  const { db, deps } = setup();
+  const top = { ...inv, ports: { from: 65000, to: 65535 } };
+  take(db, top, run1, ['port'], null, deps);
+  assert.throws(() => take(db, top, run1, ['port', 'port+4000'], null, deps), { code: 'no-free-port', message: /69000/ });
+  assert.equal(list(db, alive).length, 1);
+  assert.deepEqual(take(db, top, run1, ['port', 'port+535'], null, deps).map((l) => l.resource), ['port:65000', 'port:65535']);
+});
+
+// Source: audit finding leases-10 (c): the derived port stayed leased, and the next take of the pair added a second one.
+test('a base port given back takes its derived ports along, but not one of another owner', () => {
+  const { db, deps } = setup();
+  const pair = ['port:19000', 'port:23000'];
+  for (const force of [false, true]) {
+    assert.deepEqual(take(db, wide, run1, ['port', 'port+4000'], null, deps).map((l) => l.resource), pair);
+    assert.deepEqual(give(db, force ? null : run1, ['port:19000'], force).map((l) => l.resource), pair);
+    assert.deepEqual(list(db, alive), []);
+  }
+  take(db, wide, run1, ['port', 'port+4000'], null, deps);
+  assert.deepEqual(give(db, run1, ['port:23000', 'port:19000'], false).map((l) => l.resource).sort(), pair, 'each once when both are named');
+  take(db, wide, run1, ['port', 'port+4000'], null, deps);
+  assert.deepEqual(give(db, run1, ['port:23000'], false).map((l) => l.resource), ['port:23000'], 'the base alone stays');
+  give(db, run1, [], false);
+
+  // A registry written before this rule can hold a derived port whose base another owner has now.
+  db.prepare("INSERT INTO leases (resource, owner_type, owner_id, note, taken_at, base_port) VALUES ('port:23000', 'run', '102', NULL, 'x', 19000)").run();
+  db.prepare("INSERT INTO leases (resource, owner_type, owner_id, note, taken_at) VALUES ('port:19000', 'run', '101', NULL, 'x')").run();
+  assert.deepEqual(give(db, run1, ['port:19000'], false).map((l) => l.resource), ['port:19000']);
+  assert.deepEqual(list(db, alive).map((l) => l.resource), ['port:23000']);
+});
+
 const bootWithPorts = (db: DatabaseSync, deps: Deps, call: string) => {
   const plan: BootPlan = { limits: inv.limits, boot: true, call, targets: [], rows: [], created: [] };
   return take(db, inv, run1, ['port', 'port', 'port+1'], null, deps, plan);
 };
 
 // Source: README, overlapping calls of one owner share a lease, and an owner that holds ports gets them again.
-test('a second take --boot gets the same ports while the first still boots, also with one port in the answer twice', () => {
+test('a second take --boot gets the same ports while the first still boots', () => {
   const { db, deps } = setup();
   for (const call of ['1:', '2:']) {
-    assert.deepEqual(bootWithPorts(db, deps, call).map((l) => l.resource), ['port:19000', 'port:19001', 'port:19001'], `call ${call}`);
+    assert.deepEqual(bootWithPorts(db, deps, call).map((l) => l.resource), ['port:19000', 'port:19002', 'port:19001'], `call ${call}`);
   }
 });
 
 // Source: README, a failed take --boot gives back what it leased.
-test('a take --boot that fails gives back every port, also with one port in the answer twice', () => {
+test('a take --boot that fails gives back every port', () => {
   const { db, deps } = setup();
   const leases = bootWithPorts(db, deps, '1:');
   tx(db, () => endCall(db, leases, '1:', deps));
@@ -207,6 +301,15 @@ for (const again of ['before', 'while', 'after']) {
     }
   });
 }
+
+// Source: audit finding leases-10 (c), by the end of a run: only its base port went, and the derived one stayed without it.
+test('a port of a dibs run takes along the port its command derived from it', () => {
+  const s = shells();
+  const end = s.run('1:', ['port']);
+  take(s.db, inv, run1, ['port', 'port+4000'], null, { ...s.deps, runs: ['1:'] });
+  assert.deepEqual(end(), ['port:19000', 'port:23000']);
+  assert.deepEqual(s.held(), []);
+});
 
 test('a device two dibs runs share goes with the run whose command gave it back and took it again', () => {
   for (const inside of [[], ['9:']]) {

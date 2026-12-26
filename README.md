@@ -207,6 +207,9 @@ A class takes the first free match: your own lease, then a free device dibs boot
 runtime first. A device someone booted without a lease is skipped; `dibs adopt` leases it. A class matches simulators and emulators only; lease a
 cabled phone by its udid or serial. A cabled iOS device gets a class only when its name starts with iPhone or iPad.
 
+Each class, tag or `a|b` of one take gets a device of its own. When they overlap, as `ios:iphone ios:iphone@27` do, dibs shares
+the free devices out so that each gets one, in whatever order you write them. The take is busy only when no such split exists.
+
 `dibs take a b port` takes every resource or none of them. dibs never creates or clones a device, and deletes one only when
 you pass a `doctor` delete flag. It reads the state of the machine with `xcrun simctl`, `plutil`, `xcrun xctrace`, `emulator`, `adb` and `lsof`.
 If a tool that the take needs is missing or does not answer, the take fails with its own error instead of guessing that nothing runs.
@@ -215,12 +218,16 @@ If a tool that the take needs is missing or does not answer, the take fails with
 
 `port` returns the first port of your range that no lease and no listening process holds, and the same port again to the
 same owner. The range is 19000 to 19999 unless you change it. `port+4000` adds the port 4000 above it (Maestro next to Metro).
+What frees a port (`give`, the end of a `dibs run`, `doctor --fix`) also frees the ports taken above it this way.
+
+One port never serves two purposes: `take port port port+1` answers with three ports. If you already hold a port and the one N
+above it is yours for something else, or would be past 65535, the take exits 7 and leases nothing.
 
 ### Owners and how long a lease lives
 
 | Owner | How it is chosen | The lease ends |
 | ----- | ---------------- | -------------- |
-| checkout | inside git, the real path of the worktree root (or `--checkout <path>`) | when the path is gone; `doctor` flags one older than 24 h |
+| checkout | inside git, the real path of the worktree root; in a submodule, that of the checkout around it (or `--checkout <path>`) | when the path is gone; `doctor` flags one older than 24 h |
 | process | outside git, the process that called `dibs`, named by pid and start time | when that process exits, but not while the command of a `dibs run` under the lease still runs; a reused pid does not count |
 | run | `--run <id>` | at `dibs give --run <id>`; `doctor` flags one older than 24 h |
 | human | only with `--human` | at `dibs give`; `doctor` flags one older than 24 h |
@@ -231,7 +238,11 @@ first one got, and a bare `dibs give` from either is for the whole worktree: it 
 dibs booted. An agent that may share its worktree passes its own literal `--run <id>` to every `take`, `env` and `give`,
 and also to `save`, `adopt` and `run`.
 
-`dibs give` prints the leases that it gave back. From another folder (a nested repository, a folder outside git) or with
+A submodule, at any depth, belongs to the checkout around it, so agents in two submodules of one checkout are one owner too. A
+separate repository inside the checkout, or a linked worktree there, is an owner of its own. `--checkout <path>` names exactly
+that folder, in any letter case when the disk ignores case.
+
+`dibs give` prints the leases that it gave back. From another folder (a separate repository inside the checkout, a folder outside git) or with
 another `--run` id than the take, it acts for that other owner: your leases stay. If that owner holds nothing, it prints an
 empty list, `{ "leases": [] }`, and exits 0. Check the list.
 
@@ -289,7 +300,7 @@ device or port.
 
 When the command ends, `dibs run` gives back what `--take` leased, and shuts down the devices among it that dibs booted,
 unless you pass `--keep-booted`. That includes a device that the command itself gave back and took again for the same
-owner. Any other device the command leased stays leased.
+owner, and a `port+N` that the command took above such a port. Any other device the command leased stays leased.
 
 A device or port that the same owner got in another shell while the command ran, with `take` or `adopt`, stays leased until
 someone gives it back, and the device keeps running. One that another `dibs run` uses, or that a `take --boot` still waits
