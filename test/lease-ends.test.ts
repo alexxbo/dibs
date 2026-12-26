@@ -3,13 +3,13 @@
 // takes every name that take takes, and no variable tells of a device or port its owner does not hold.
 import assert from 'node:assert/strict';
 import { execFileSync, type ChildProcess } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { doctor } from '../src/doctor.ts';
-import { pathExists } from '../src/owner.ts';
-import { openRegistry, take } from '../src/registry.ts';
+import { mountPoint, pathExists } from '../src/owner.ts';
+import { give, list, openRegistry, realDeps, take } from '../src/registry.ts';
 import { cli, cliHome, cliPath, expectExit, INVENTORY_YAML, inv, json, scratch, setup, stubDiscovery, stubLifecycle, stubTools, until } from './helpers.ts';
 
 const fixture = (name: string) => readFileSync(fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url)), 'utf8');
@@ -41,6 +41,18 @@ test('a checkout on a volume that is not mounted is not removed; one deleted fro
   mkdirSync(`${volumes}/Disk`);
   assert.equal(pathExists(`${volumes}/Disk/wt`, volumes), false);
   assert.equal(pathExists(`${volumes}-other/wt`, volumes), false); // not under the volumes folder
+});
+
+// /dev is a volume of its own on every Mac, and a folder that a detached volume leaves behind is a plain folder.
+test('a checkout on a volume mounted outside /Volumes is removed only while that volume is mounted', () => {
+  const left = realpathSync(scratch('dibs mount '));
+  assert.equal(mountPoint('/dev/null'), '/dev');
+  assert.notEqual(mountPoint(left), left);
+  for (const [volume, kept] of [[left, true], ['/dev', false]] as const) {
+    const { db, deps } = setup({ pathExists: realDeps(() => new Set(), () => new Set()).pathExists, mountPoint: () => volume });
+    take(db, inv, { type: 'checkout', id: `${volume}/wt` }, ['iphone-real'], null, deps);
+    assert.equal(list(db, deps).length === 1, kept, volume);
+  }
 });
 
 test('doctor shows the lease of a dibs run that was killed, and --fix does not drop it', async () => {
@@ -118,6 +130,25 @@ test('outside git, a killed run whose script has ended keeps its lease while its
   assert.deepEqual(await resources(home, env), []);
 });
 
+// ps can take seconds on a loaded Mac, and until it answers, the slot and the lease know their command by its process id alone.
+test('a pooled dibs run outside git asks ps once for the start time of its command, for the slot and the lease', async () => {
+  const home = cliHome(INVENTORY_YAML + 'pools: {build: 1}\n');
+  const { bin, env } = stubTools({});
+  const dir = scratch();
+  writeFileSync(join(bin, 'ps'), `#!/bin/sh\necho "$*" >> "${dir}/ps"\nexec /bin/ps "$@"\n`);
+  chmodSync(join(bin, 'ps'), 0o755);
+  const run = cli(home, ['run', '--pool', 'build', '--take', 'phone', '--', 'sh', '-c', `echo $$ > "${dir}/command"; i=0; while [ ! -e "${dir}/end" ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done`], { env });
+  const db = openRegistry(home);
+  const one = (sql: string) => Object.values(db.prepare(sql).get() ?? {})[0];
+  await until('dibs noted the start time of the slot', () => one('SELECT start FROM slot_starts JOIN run_commands ON command = pid || \':\' || start') !== undefined);
+  db.close();
+  await until('the command wrote its process id', () => existsSync(join(dir, 'command')) && readFileSync(join(dir, 'command'), 'utf8').endsWith('\n'));
+  const pid = readFileSync(join(dir, 'command'), 'utf8').trim();
+  writeFileSync(join(dir, 'end'), '');
+  expectExit(await run, 0);
+  assert.equal(readFileSync(join(dir, 'ps'), 'utf8').split('\n').filter((l) => l.endsWith(`-p ${pid}`)).length, 1);
+});
+
 test('doctor shows a checkout lease older than 24 h, and --fix does not drop it', () => {
   let now = '2026-11-16T00:00:00Z';
   const { db, deps } = setup({ now: () => now });
@@ -131,9 +162,9 @@ test('doctor shows a checkout lease older than 24 h, and --fix does not drop it'
 });
 
 // Discovery on recorded output, with a pin over a simulator and over an AVD.
-function pinned() {
+function pinned(more = '', adb?: string) {
   const home = scratch();
-  writeFileSync(join(home, 'inventory.yaml'), `pin: {ci-phone: ${SE}, ci-droid: Pixel_10}\n`);
+  writeFileSync(join(home, 'inventory.yaml'), `pin: {ci-phone: ${SE}, ci-droid: Pixel_10}\n${more}`);
   mkdirSync(join(home, 'avd', 'Pixel_10.avd'), { recursive: true });
   writeFileSync(join(home, 'avd', 'Pixel_10.avd', 'config.ini'), fixture('avd/Pixel_10.config.ini'));
   const tools = stubDiscovery({
@@ -141,9 +172,10 @@ function pinned() {
     capabilities: JSON.parse(fixture('capabilities.json')),
     xctrace: fixture('xctrace-devices.txt'),
     avds: ['Pixel_10'],
+    adb,
   });
   const env = { ...tools.env, ANDROID_AVD_HOME: join(home, 'avd') };
-  return { home, env, dibs: (args: string[], more: Record<string, string> = {}) => cli(home, args, { env: { ...env, ...more } }) };
+  return { home, bin: tools.bin, env, dibs: (args: string[], more: Record<string, string> = {}) => cli(home, args, { env: { ...env, ...more } }) };
 }
 
 test('give takes the udid and the AVD name that take took, under a pin', async () => {
@@ -154,6 +186,74 @@ test('give takes the udid and the AVD name that take took, under a pin', async (
   const given = await dibs(['give', SE, 'Pixel_10', '--run', 'a']);
   expectExit(given, 0);
   assert.deepEqual(json(given).leases.map((l: { resource: string }) => l.resource), ['ci-phone', 'ci-droid']);
+  assert.deepEqual(await resources(home, env), []);
+});
+
+test('give takes the class, a|b, port and port+N that take took, and gives back only leases of the caller', async () => {
+  const { home, env, dibs } = pinned();
+  const words = ['ios:iphone', 'Pixel_10|no-such-avd', 'port', 'port+4000'];
+  expectExit(await dibs(['take', 'ios:iphone', 'port', '--run', 'b']), 0);
+  const others = await resources(home, env);
+  expectExit(await dibs(['take', 'ios:iphone', 'ci-droid', 'port', 'port+4000', '--run', 'a']), 0);
+  const given = await dibs(['give', ...words, '--run', 'a']);
+  expectExit(given, 0);
+  assert.equal(json(given).leases.length, 4);
+  assert.deepEqual(await resources(home, env), others);
+  for (const w of words) expectExit(await dibs(['give', w, '--run', 'a']), 9);
+  expectExit(await dibs(['give', 'ios:iphone', '--force']), 9); // no owner whose lease it could mean
+  assert.deepEqual(await resources(home, env), others);
+});
+
+test('give still counts a held phone that is unplugged by now, by a|b and by its tag', async () => {
+  const { home, bin, env, dibs } = pinned('tag: {R58M123ABC: [bench]}\n', 'List of devices attached\nR58M123ABC\tdevice\n');
+  expectExit(await dibs(['take', 'R58M123ABC', 'ci-phone', '--run', 'a']), 0);
+  writeFileSync(join(bin, 'data', 'adb.txt'), 'List of devices attached\n');
+  const vague = await dibs(['give', 'R58M123ABC|ios:iphone', '--run', 'a']);
+  expectExit(vague, 1);
+  assert.match(vague.stderr, /matches 2 leases of yours: R58M123ABC, ci-phone/);
+  expectExit(await dibs(['give', 'tag:bench', '--run', 'a']), 0);
+  assert.deepEqual(await resources(home, env), ['ci-phone']);
+});
+
+test('give takes a tag that stands on an entry of the devices list', async () => {
+  const home = cliHome(INVENTORY_YAML.replace('{id: phone,', '{id: phone, tags: [bench],'));
+  const { env } = stubTools({});
+  expectExit(await cli(home, ['take', 'phone', 'sim', '--run', 'a'], { env }), 0);
+  const vague = await cli(home, ['give', 'tag:bench|sim', '--run', 'a'], { env });
+  expectExit(vague, 1);
+  assert.match(vague.stderr, /matches 2 leases of yours: phone, sim/);
+  expectExit(await cli(home, ['give', 'tag:bench', '--run', 'a'], { env }), 0);
+  assert.deepEqual(await resources(home, env), ['sim']);
+});
+
+test('give refuses a word that more leases of the caller match than it names, and gives nothing back', () => {
+  const { db, deps } = setup();
+  const a = { type: 'run', id: 'a' } as const;
+  take(db, inv, a, ['iphone-16', 'pixel-emu', 'port', 'port'], null, deps);
+  const both = ['iphone-16', 'pixel-emu'];
+  const names = (word: string) => ({ 'tag:ci': both, 'iphone-16|pixel-emu': both, 'ios:iphone': ['iphone-16'] })[word] ?? [];
+  const held = () => list(db, deps).map((l) => l.resource);
+  assert.throws(() => give(db, a, ['ios:iphone', 'port'], false, names), /"port" matches 2 leases .*port:19000, port:19001/);
+  assert.throws(() => give(db, a, ['tag:ci'], false, names), /iphone-16, pixel-emu/);
+  assert.equal(held().length, 4);
+  assert.throws(() => give(db, a, ['tag:ci', 'port'], false, names), /leases of yours/); // as many words as devices, but not for them
+  // Every match has a word of its own: the same word again, another one for the same devices, or a narrower one.
+  for (const word of ['tag:ci', 'iphone-16|pixel-emu', 'ios:iphone', 'pixel-emu']) {
+    give(db, a, ['tag:ci', word], false, names);
+    assert.deepEqual(held(), ['port:19000', 'port:19001'], word);
+    take(db, inv, a, both, null, deps);
+  }
+  give(db, a, both, false);
+  give(db, a, ['port', 'port'], false, names);
+  assert.deepEqual(held(), []);
+});
+
+test('a broken inventory.yaml does not stop a give of a leased name, of a port or of all leases', async () => {
+  const home = cliHome();
+  const { env } = stubTools({});
+  expectExit(await cli(home, ['take', 'phone', 'sim', 'port', 'port', 'port', '--run', 'a'], { env }), 0);
+  writeFileSync(join(home, 'inventory.yaml'), 'devices: [');
+  for (const words of [['port:19000'], ['phone'], ['port', 'port'], []]) expectExit(await cli(home, ['give', ...words, '--run', 'a'], { env }), 0);
   assert.deepEqual(await resources(home, env), []);
 });
 

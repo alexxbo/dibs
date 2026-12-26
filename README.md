@@ -251,8 +251,8 @@ stays: that of a dibs killed while it shut a device down ([below](#booting-limit
 and no queue. `doctor --fix` frees old run leases; it never frees a human lease or an old checkout lease.
 
 A path is gone only when the system says that nothing is there. A folder that dibs may not look into keeps its lease, and so
-does a checkout under `/Volumes` while its volume is not mounted. A volume mounted in another place looks removed when you
-detach it: give its leases back first.
+does a checkout on a volume that is not mounted now, wherever it was mounted when you took the lease. If the volume does not come
+back, give the lease back with `--force`.
 
 When a `dibs run` or a `take --boot` dies without an answer (SIGKILL, a crash, a restart of the Mac), its lease stays.
 The command of the run can still be in progress, so dibs does not free the lease. `doctor` flags it (`dead-run-lease`): check
@@ -261,6 +261,11 @@ once that process has exited and so has the command of the run.
 
 `give` takes a resource by the name `dibs list` shows and, for a device, by every name `take` accepts: its id, pinned id,
 udid, AVD name or serial.
+
+`give` also takes the other words of a `take`: a class, `tag:<name>`, `a|b`, `port` and `port+4000`. Such a word means only leases of
+the owner that gives them back. `--force` without `--run`, `--checkout` or `--human` has no owner, so it needs the device or port
+itself. If more of your leases match than you named, `give` exits 1, names them and gives nothing back. After
+`dibs take ios:iphone ios:iphone`, give both back with `dibs give ios:iphone ios:iphone`, or name one by its id.
 
 A process owner is the parent of `dibs`, which is usually a shell. A tool that runs each command in a fresh shell
 should use `--run <id>` or work inside a git worktree. Outside git, a `dibs` call inside `$(...)` or in the background can
@@ -466,7 +471,7 @@ listed or pinned twice, or when a udid, AVD name or number is not one that dibs 
 | 6 | Booted without a lease |
 | 7 | No free port |
 | 8 | A probe failed: `simctl`, `adb` or `lsof` is missing, did not answer in 10 s or gave unreadable output |
-| 9 | `give` or `save` of an id that holds no lease; nothing was released or saved |
+| 9 | `give` or `save` of an id that holds no lease, or `give` of a class or port word that matches no lease of yours; nothing was released or saved |
 | 10 | `doctor` has findings |
 | 11 | The registry stayed locked for 15 s |
 | 12 | `adopt` of a device that is not booted; `save` of an emulator that dibs did not start or that has not finished booting |

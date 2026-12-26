@@ -121,8 +121,9 @@ export async function killGroup(pgid: number, graceMs: number): Promise<void> {
 export type RunHooks = {
   // Runs once the pool slot is held, before the command; the variables it returns are added to the command's environment.
   setup?: () => Promise<Record<string, string>>;
-  // Gets the process id of the command, which leads its own process group, as soon as it has started.
-  spawned?: (pid: number) => void;
+  // Gets the process id of the command, which leads its own process group, as soon as it has started. `start` answers its start time, ''
+  // when ps cannot tell it, and asks ps at its first call.
+  spawned?: (pid: number, start: () => string) => void;
   // Runs after the command and its process group are gone, whatever the command did.
   teardown?: () => Promise<void>;
 };
@@ -186,6 +187,8 @@ export async function runInPool(
         // With leases of its own the run says what is held, so nothing inherited may stand beside it.
         env: { ...(hooks.setup ? withoutHoldings(process.env) : process.env), ...extra, [DEPTH_ENV]: String(depth + 1), ...(pool !== null && { [HELD_ENV]: nested ? held.join(',') : [...held, pool].join(',') }) },
       });
+      let read: string | undefined;
+      const start = () => (read ??= startOrNone(child.pid!, processStart));
       if (child.pid) {
         try {
           if (!nested) {
@@ -195,7 +198,7 @@ export async function runInPool(
             });
             holder = child.pid;
           }
-          hooks.spawned?.(child.pid);
+          hooks.spawned?.(child.pid, start);
         } catch (e) {
           failed = e; // rejecting here would give the leases back while the command still uses them
           forward('SIGTERM');
@@ -203,9 +206,9 @@ export async function runInPool(
       }
       if (holder === child.pid) {
         // After the move, not with it: ps can take seconds on a loaded Mac, and a dibs killed before the move takes the slot along.
-        const start = startOrNone(holder, processStart);
+        const at = start();
         try {
-          tx(db, () => noteSlotStart(db, pool!, holder, start));
+          tx(db, () => noteSlotStart(db, pool!, holder, at));
         } catch {
           // Without its start time the slot still stands for as long as the command runs: no reason to end the command.
         }
