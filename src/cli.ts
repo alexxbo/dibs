@@ -70,7 +70,7 @@ A command refuses a flag that its line above does not list, and a flag other tha
 env, reap, list, devices, doctor, prune and disk also refuse a word after their name (exit 1).
 run also refuses --timeout without --pool, and --wait, --note, --boot or --keep-booted without --take: they would do nothing.
 Output is JSON on stdout. A resource a|b takes the first free of a and b; busy when none is. port+N is the port N above
-the port taken in the same call. Leases never wait unless you pass --wait; pools wait up to --timeout (default 1800 s).
+the port taken in the same call, and a give of that port gives it back too. Leases never wait unless you pass --wait; pools wait up to --timeout (default 1800 s).
 A lease of a dead process or a removed worktree is dropped on the next take, list or doctor. That of a dibs killed while it shut a
 device down stays until a take, give, doctor or reap has ended the device. doctor flags the lease of a killed dibs run and a
 checkout lease older than 24 h, and --fix drops neither.

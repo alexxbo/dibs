@@ -330,7 +330,6 @@ function noteCall(db: DatabaseSync, leases: Lease[], plan: BootPlan | undefined,
     const others = otherCalls(db, l.resource, plan.call, deps);
     // Killed calls: their leases stand. One that was still to give the lease back stays noted, so that doctor shows the lease once this call ends.
     if (!others.length) db.prepare('DELETE FROM open_calls WHERE resource = ? AND gives = 0').run(l.resource);
-    // `port port port+1` answers with one lease twice, as two objects: hence the comparison by name and OR REPLACE.
     const gives = others[0]?.gives ?? (plan.created.some((c) => c.resource === l.resource) ? 1 : 0);
     db.prepare('INSERT OR REPLACE INTO open_calls (resource, call, since, gives) VALUES (?, ?, ?, ?)').run(l.resource, plan.call, others.find(boots)?.since ?? now, gives);
   }
@@ -408,9 +407,14 @@ export const endRun = (db: DatabaseSync, leases: Lease[], own: Lease[], call: st
   return others.length ? [] : [now];
 })));
 
+// A base port takes the ports derived from it along: left behind, they would stand beside the pair of the owner's next take. The owner is
+// compared because a registry of an earlier version can hold a derived port whose base belongs to somebody else by now.
 function drop(db: DatabaseSync, leases: Lease[]): Lease[] {
-  for (const l of leases) db.prepare('DELETE FROM leases WHERE resource = ?').run(l.resource);
-  return leases;
+  const derived = db.prepare("SELECT * FROM leases WHERE 'port:' || base_port = ? AND owner_type = ? AND owner_id = ?");
+  const all = leases.flatMap((l) => [l, ...(derived.all(l.resource, l.owner_type, l.owner_id) as Lease[])]);
+  const gone = [...new Map(all.map((l) => [l.resource, l])).values()];
+  for (const l of gone) db.prepare('DELETE FROM leases WHERE resource = ?').run(l.resource);
+  return gone;
 }
 
 const holder = (l: Lease) => `${l.resource} (${l.owner_type} ${l.owner_id})`;
@@ -580,19 +584,22 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
       ).slice(0, bare);
       out.push(...mineBases);
       const bases = mineBases.map((l) => Number(l.resource.slice(5)));
-      const mustFit = bases.length === 0 ? offsets : []; // a new first base must leave room for its derived ports
+      const derived = (base: number) => offsets.map((k) => base + k);
       for (let p = inv.ports.from; p <= inv.ports.to && bases.length < bare; p++) {
-        if (used(p) || mustFit.some((k) => p + k > 65535 || used(p + k))) continue;
+        // A new first base must leave room for its derived ports, and no other base may be one of them: they are for another purpose.
+        if (used(p) || (bases.length ? derived(bases[0]!).includes(p) : derived(p).some((d) => d > 65535 || used(d)))) continue;
         add(`port:${p}`, null);
         bases.push(p);
       }
       if (bases.length < bare) throw new MachineError('no-free-port', `no free port in ${inv.ports.from}-${inv.ports.to}${offsets.length ? ` with ${offsets.map((k) => `+${k}`).join(', ')} free too` : ''}`);
-      for (const k of offsets) {
-        const r = `port:${bases[0]! + k}`;
+      for (const d of derived(bases[0]!)) {
+        const r = `port:${d}`;
         const l = get.get(r) as Lease | undefined;
-        if (l && same(l, owner)) out.push(l);
-        else if (l) throw new MachineError('busy', `busy: ${holder(l)}`, [l]);
-        else if (listening.has(bases[0]! + k)) throw new MachineError('no-free-port', `port ${bases[0]! + k} is in use by a process outside dibs`);
+        if (l && !same(l, owner)) throw new MachineError('busy', `busy: ${holder(l)}`, [l]);
+        if (l && l.base_port !== bases[0]) throw new MachineError('no-free-port', `you hold ${r} for another purpose, so it cannot be the port ${d - bases[0]!} above port:${bases[0]}: give one of them back, or ask for another offset`);
+        if (d > 65535) throw new MachineError('no-free-port', `there is no port ${d}, ${d - bases[0]!} above your port:${bases[0]}: give that port back, or ask for a smaller offset`);
+        if (!l && listening.has(d)) throw new MachineError('no-free-port', `port ${d} is in use by a process outside dibs`);
+        if (l) out.push(l);
         else add(r, bases[0]!);
       }
     }
@@ -726,7 +733,6 @@ export async function takeWaiting(
 export function give(db: DatabaseSync, owner: Owner | null, resources: string[], force: boolean, namesOf: (word: string) => string[] = () => []): Lease[] {
   return tx(db, () => {
     const get = db.prepare('SELECT * FROM leases WHERE resource = ?');
-    const del = db.prepare('DELETE FROM leases WHERE resource = ?');
     let targets: Lease[];
     if (resources.length === 0) {
       if (!owner || force) throw new Error('name the resources, or an owner without --force');
@@ -748,8 +754,7 @@ export function give(db: DatabaseSync, owner: Owner | null, resources: string[],
         if (foreign.length) throw new MachineError('not-owner', `not yours: ${foreign.map(holder).join(', ')}`, foreign);
       }
     }
-    for (const l of targets) del.run(l.resource);
-    return targets;
+    return drop(db, targets);
   });
 }
 

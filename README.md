@@ -214,7 +214,11 @@ If a tool that the take needs is missing or does not answer, the take fails with
 ### Ports
 
 `port` returns the first port of your range that no lease and no listening process holds, and the same port again to the
-same owner. The range is 19000 to 19999 unless you change it. `port+4000` adds the port 4000 above it (Maestro next to Metro).
+same owner. The range is 19000 to 19999 unless you change it. `port+4000` adds the port 4000 above it (Maestro next to Metro),
+and a `give` of a port also gives back the ports taken above it this way.
+
+One port never serves two purposes: `take port port port+1` answers with three ports. If you already hold a port and the one N
+above it is yours for something else, or would be past 65535, the take exits 7 and leases nothing.
 
 ### Owners and how long a lease lives
 
@@ -289,7 +293,7 @@ device or port.
 
 When the command ends, `dibs run` gives back what `--take` leased, and shuts down the devices among it that dibs booted,
 unless you pass `--keep-booted`. That includes a device that the command itself gave back and took again for the same
-owner. Any other device the command leased stays leased.
+owner, and a `port+N` that the command took above such a port. Any other device the command leased stays leased.
 
 A device or port that the same owner got in another shell while the command ran, with `take` or `adopt`, stays leased until
 someone gives it back, and the device keeps running. One that another `dibs run` uses, or that a `take --boot` still waits

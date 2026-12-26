@@ -86,6 +86,11 @@ All notable changes to this project are documented here. The format follows
   `_ . -`; the `simctl` words `all` and `booted` as a udid or AVD name (`udid: all` shut every simulator down); and numbers out of
   range (disk thresholds below 0, `max_booted` over 100, `memory_budget_gb` over 10000, `cost_gb` over 1000, `idle_minutes` over
   525600, `boot_timeout_sec` over 86400).
+- `take port port port+1` answers with three different ports. One port was the answer twice, and `env` had no `DIBS_PORT_PLUS_1`.
+- `take port port+N` by an owner that already holds a port no longer answers with a number above 65535, or with a port the owner
+  holds for something else: it exits 7 (`no-free-port`), names the port and leases nothing.
+- `dibs give port:19000` also gives back the ports taken with `port+N` above it, and so does the end of a `dibs run`. They stayed
+  leased, the next take of the pair added a second one, and `env` named `DIBS_PORT_PLUS_N` twice.
 - For contributors: `npm run test:real` no longer boots and shuts down a simulator or emulator that somebody else holds. It now
   uses your own dibs registry, so it leases each device before it boots it, keeps the limits of your `inventory.yaml`, and skips a
   device that dibs refuses.
