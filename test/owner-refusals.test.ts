@@ -140,7 +140,8 @@ for (const shell of ['/bin/sh', '/bin/bash', '/bin/zsh']) {
     });
     writeFileSync(join(tools.bin, 'dibs'), `#!/bin/sh\nexec "${process.execPath}" --disable-warning=ExperimentalWarning "${cliPath}" "$@"\n`, { mode: 0o755 });
     const home = scratch();
-    const env = { ...process.env, ...tools.env, DIBS_HOME: home, MACHINE_HOME: home, ANDROID_AVD_HOME: join(home, 'avd') };
+    // zsh -c reads .zshenv, and a PATH line there would put the real adb ahead of the stand-in: ZDOTDIR gives zsh a folder without one.
+    const env = { ...process.env, ...tools.env, DIBS_HOME: home, MACHINE_HOME: home, ANDROID_AVD_HOME: join(home, 'avd'), ZDOTDIR: scratch() };
     const out = execFileSync(shell, ['-c', `${script}\necho "SIM=[$SIM]"`], { cwd: scratch('dibs plain '), env, encoding: 'utf8' });
     assert.match(out, /SIM=\[[0-9A-F-]{36}\]/);
     assert.deepEqual(await held(home), []);
