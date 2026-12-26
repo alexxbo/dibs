@@ -36,20 +36,23 @@ test('CLI: the usage line of a command lists the flags it takes, and the command
   assert.deepEqual(Object.fromEntries(refused), Object.fromEntries([...listed].map(([cmd, own]) => [cmd, all.filter((f) => !own.includes(f))])));
 });
 
-// `take --timeout 30` looks like a wait and is none, one of two --run ids would be dropped, and an empty or hexadecimal --wait would
-// count as a number the caller did not write.
+// `take --timeout 30` looks like a wait and is none, one of two --run ids would be dropped, an empty or hexadecimal --wait would
+// count as a number the caller did not write, and a negative time is over before it starts.
 test('CLI: a call with a flag that would not do what it says leases nothing', async () => {
-  const home = cliHome();
+  const home = cliHome(`${INVENTORY_YAML}pools: {build: 1}\n`);
   const port = (...flags: string[]) => cli(home, ['take', 'port', '--run', 'a', ...flags], { env });
-  const [foreign, twice, empty, hex, runWait] = await Promise.all([
-    port('--timeout', '30'), port('--run', 'b'), port('--wait', ''), port('--wait', '0x10'),
+  const [foreign, twice, empty, hex, negative, runWait, runTimeout] = await Promise.all([
+    port('--timeout', '30'), port('--run', 'b'), port('--wait', ''), port('--wait', '0x10'), port('--wait=-1'),
     cli(home, ['run', '--take', 'port', '--wait', 'abc', '--', 'true'], { env }),
+    cli(home, ['run', '--pool', 'build', '--timeout=-1', '--', 'true'], { env }),
   ]);
   usageError(foreign, /--timeout/);
   usageError(twice, /--run/);
   usageError(empty, /--wait/);
   usageError(hex, /--wait/);
+  usageError(negative, /^--wait must be seconds >= 0/);
   usageError(runWait, /^--wait must be seconds/);
+  usageError(runTimeout, /^--timeout must be seconds >= 0/);
   assert.deepEqual(json(await cli(home, ['list'], { env })).leases, []);
 });
 

@@ -1,0 +1,62 @@
+// A machine of its own for each test that boots devices: a scratch home with two AVDs, the recorded simulators of a real Mac, and stand-in
+// tools that keep state (stubLifecycle).
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { openRegistry } from '../src/registry.ts';
+import { cli, expectExit, json, scratch, stubLifecycle, watched } from './helpers.ts';
+
+export const fixture = (name: string) => readFileSync(fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url)), 'utf8');
+export const SE = '7DFC7024-088F-46B6-80D2-15216D206FA6';
+export const PRO_MAX = '0F2816C9-13A9-4464-8CA0-C37A1E18013B';
+
+// The default memory budget is half of the machine's memory, which is 3.5 GB on a 7 GB CI runner and would refuse the
+// boots these tests expect; every machine here gets a fixed budget unless the test sets its own.
+const BUDGET = 'memory_budget_gb: 18';
+export function withBudget(inventory: string): string {
+  if (/memory_budget_gb/.test(inventory)) return inventory;
+  return /^limits: \{/m.test(inventory) ? inventory.replace(/^limits: \{/m, `limits: {${BUDGET}, `) : `${inventory}limits: {${BUDGET}}\n`;
+}
+
+export function machine(inventory = '', o: { aqua?: boolean; runtimes?: unknown; simctl?: (s: any) => void } = {}) {
+  const home = scratch();
+  writeFileSync(join(home, 'inventory.yaml'), withBudget(inventory));
+  for (const n of ['Pixel_10', 'Medium_Tablet']) {
+    mkdirSync(join(home, 'avd', `${n}.avd`), { recursive: true });
+    writeFileSync(join(home, 'avd', `${n}.avd`, 'config.ini'), fixture(`avd/${n}.config.ini`));
+  }
+  const simctl = JSON.parse(fixture('simctl-list.json'));
+  o.simctl?.(simctl);
+  const tools = stubLifecycle({
+    simctl,
+    capabilities: JSON.parse(fixture('capabilities.json')),
+    xctrace: fixture('xctrace-devices.txt'),
+    avds: ['Pixel_10', 'Medium_Tablet'],
+    aqua: o.aqua,
+    runtimes: o.runtimes,
+  });
+  const env = { ...tools.env, ANDROID_AVD_HOME: join(home, 'avd') };
+  const dibs = (args: string[], more: Record<string, string> = {}) => cli(home, args, { env: { ...env, ...more } });
+  return { home, tools, dibs, watched: (args: string[]) => watched(home, args, { env }) };
+}
+export const calls = (m: ReturnType<typeof machine>, re: RegExp) => m.tools.callLog().split('\n').filter((l) => re.test(l));
+export const holders = async (m: ReturnType<typeof machine>) => json(await m.dibs(['list'])).leases.map((l: { resource: string; owner_id: string }) => `${l.resource} ${l.owner_id}`).sort();
+
+// The idle time is read from the registry the CLI keeps; the test moves idle_since into the past instead of waiting.
+export const ageIdle = (home: string, minutes: number) => {
+  const db = openRegistry(home);
+  db.prepare('UPDATE booted SET idle_since = ?').run(new Date(Date.now() - minutes * 60_000).toISOString());
+  db.close();
+};
+export const idleSince = (home: string) => {
+  const db = openRegistry(home);
+  const row = db.prepare('SELECT idle_since FROM booted').get() as { idle_since: string | null };
+  db.close();
+  return row.idle_since;
+};
+
+export const emulatorSteps = (m: ReturnType<typeof machine>) => calls(m, /^emulator -avd|emu kill/).map((l) => (l.startsWith('emulator') ? 'start' : 'kill'));
+export const leftRunning = async (m: ReturnType<typeof machine>) => {
+  expectExit(await m.dibs(['take', 'Pixel_10', '--boot', '--run', 'a']), 0);
+  expectExit(await m.dibs(['give', '--run', 'a', '--keep-booted']), 0);
+};

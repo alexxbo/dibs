@@ -117,7 +117,7 @@ test('a script inside dibs run can restore the emulator of that run', async () =
   assert.deepEqual([m.tools.emus(), await m.leases()], [{}, []]);
 });
 
-// The --saved twin of the plain take's test in lifecycle-cli.test.ts.
+// The --saved twin of the plain take's test in failed-boots.test.ts.
 test('a repeated take --saved does not start a second emulator while adb does not list the first', async () => {
   const m = await saved();
   expectExit(await m.dibs('take', 'Pixel_10', '--boot', '--headless', '--saved', '--run', 'b'), 0);

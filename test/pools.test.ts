@@ -1,22 +1,20 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
-import { fileURLToPath } from 'node:url';
 import { validateInventory } from '../src/inventory.ts';
 import { openRegistry } from '../src/registry.ts';
 import { DEPTH_ENV, HELD_ENV, disk, killGroup, runInPool, slots, tryAcquire, type Slot } from '../src/pools.ts';
 import { doctor } from '../src/doctor.ts';
 import { processStart } from '../src/owner.ts';
-import { scratch, setup, until } from './helpers.ts';
+import { cli, cliPath, expectExit, scratch, setup, until, watched } from './helpers.ts';
 
 // A start time as ps prints it, of no process that runs during a test.
 const STARTED = 'Mon Nov 16 00:00:00 2026';
 
-const cli = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
 const node = process.execPath;
 
 function home() {
@@ -28,42 +26,27 @@ function home() {
   return h;
 }
 
-const machine = (h: string, args: string[]) =>
-  new Promise<number>((res) => {
-    const p = spawn(node, ['--disable-warning=ExperimentalWarning', cli, ...args], {
-      env: { ...process.env, DIBS_HOME: h, MACHINE_HOME: h, MACHINE_POOLS_HELD: '' },
-      stdio: 'ignore',
-    });
-    p.on('exit', (c) => res(c ?? -1));
-  });
-
-// A command that logs its start and end time, so the test can count overlaps.
-const job = (log: string, ms: number) => [
-  node,
-  '-e',
-  `const f=require('fs');f.appendFileSync(${JSON.stringify(log)},'s '+Date.now()+'\\n');setTimeout(()=>f.appendFileSync(${JSON.stringify(log)},'e '+Date.now()+'\\n'),${ms})`,
-];
+const machine = async (h: string, args: string[]) => (await cli(h, args)).code;
 
 // A command that runs until the test calls endHold, so no step of a test races its end. It ends by itself after a minute
 // or so, which leaves nothing behind when the test process is killed.
 const HOLD = ['sh', '-c', 'for i in $(seq 600); do [ -e "$DIBS_HOME/end" ] && exit; sleep 0.1; done'];
 const endHold = (h: string) => writeFileSync(join(h, 'end'), '');
 
-const maxOverlap = (log: string) => {
-  const ev = readFileSync(log, 'utf8').trim().split('\n').map((l) => l.split(' ')).map(([k, t]) => ({ k, t: Number(t) }));
-  ev.sort((a, b) => a.t - b.t || (a.k === 'e' ? -1 : 1));
-  let cur = 0, max = 0;
-  for (const e of ev) max = Math.max(max, (cur += e.k === 's' ? 1 : -1));
-  return max;
-};
-
 test('third command of pool test (N=2) waits for a free slot', async () => {
   const h = home();
-  const log = join(h, 'log');
-  const codes = await Promise.all([1, 2, 3].map((i) => machine(h, ['run', '--pool', 'test', '--run', String(i), '--', ...job(log, 700)])));
-  assert.deepEqual(codes, [0, 0, 0]);
-  assert.equal(maxOverlap(log), 2);
-  assert.equal(slots(openRegistry(h)).length, 0, 'slots are freed');
+  const db = openRegistry(h);
+  const holders = () => slots(db).map((s) => s.owner_id);
+  const runs = ['1', '2', '3'].map((id) => ({ id, ...watched(h, ['run', '--pool', 'test', '--run', id, '--', ...HOLD]) }));
+  try {
+    // A run that asks for the write lock a second time without a slot was refused at its first try.
+    await until('the runs without a slot were refused', () => holders().length >= 2 && runs.every((r) => holders().includes(r.id) || r.began() >= 2));
+    assert.equal(holders().length, 2);
+  } finally {
+    endHold(h);
+  }
+  for (const r of runs) expectExit(await r.ended, 0);
+  assert.equal(slots(db).length, 0, 'slots are freed');
 });
 
 // Source: README, exit code 5.
@@ -82,8 +65,9 @@ test('pool timeout is an error with exit 5', async () => {
 
 test('nested dibs run of the same pool does not deadlock and keeps the exit code', async () => {
   const h = home();
-  const inner = ['--disable-warning=ExperimentalWarning', cli, 'run', '--pool', 'native-build', '--timeout', '2', '--', node, '-e', 'process.exit(7)'];
-  assert.equal(await machine(h, ['run', '--pool', 'native-build', '--timeout', '2', '--', node, ...inner]), 7);
+  const inner = ['--disable-warning=ExperimentalWarning', cliPath, 'run', '--pool', 'native-build', '--timeout', '2', '--', node, '-e', 'process.exit(7)'];
+  // A shell between the two, as in an npm script: as the command itself the inner dibs has the pid of the slot and takes it over.
+  assert.equal(await machine(h, ['run', '--pool', 'native-build', '--timeout', '2', '--', 'sh', '-c', '"$@"; exit $?', 'sh', node, ...inner]), 7);
 });
 
 test('unknown pool is refused; no command is a usage error', async () => {
@@ -95,16 +79,13 @@ test('unknown pool is refused; no command is a usage error', async () => {
 test('slot stays busy while the command lives after dibs is SIGKILLed', async () => {
   const h = home();
   const db = openRegistry(h);
-  const p = spawn(node, ['--disable-warning=ExperimentalWarning', cli, 'run', '--pool', 'native-build', '--', ...HOLD], {
-    env: { ...process.env, DIBS_HOME: h, MACHINE_HOME: h, MACHINE_POOLS_HELD: '' },
-    stdio: 'ignore',
-  });
-  const exited = new Promise((r) => p.on('exit', r));
+  let p!: ChildProcess;
+  const run = cli(h, ['run', '--pool', 'native-build', '--', ...HOLD], { spawned: (dibs) => (p = dibs) });
   try {
     // dibs holds the slot itself until the command has started. Killed before that, it takes the slot with it.
     await until('the slot moves to the command', () => slots(db).some((s) => s.pid !== p.pid));
     p.kill('SIGKILL');
-    await exited;
+    await run;
     assert.equal(slots(db).length, 1, 'the slot survives dibs');
   } finally {
     endHold(h);
@@ -207,18 +188,16 @@ test('a slot left on the pid of the process that asks does not stop it', () => {
 test('the slot of a running command is freed once its pid has another start time', async () => {
   const h = home();
   const db = openRegistry(h);
-  const dibs = spawn(node, ['--disable-warning=ExperimentalWarning', cli, 'run', '--pool', 'native-build', '--', ...HOLD], {
-    env: { ...process.env, DIBS_HOME: h, MACHINE_HOME: h, MACHINE_POOLS_HELD: '' },
-    stdio: 'ignore',
-  });
-  const exited = once(dibs, 'exit');
+  let dibs!: ChildProcess;
+  const run = cli(h, ['run', '--pool', 'native-build', '--', ...HOLD], { spawned: (p) => (dibs = p) });
   try {
-    await until('the slot moves to the command', () => slots(db).some((s) => s.pid !== dibs.pid));
-    await until('the slot is freed', () => slots(db, () => STARTED).length === 0);
+    await until('dibs noted when the command started', () => db.prepare('SELECT 1 FROM slot_starts WHERE pid <> ?').get(dibs.pid!) !== undefined);
+    assert.equal(slots(db).length, 1);
+    assert.equal(slots(db, () => STARTED).length, 0, 'the slot is freed');
   } finally {
     endHold(h);
   }
-  assert.deepEqual(await exited, [0, null]);
+  expectExit(await run, 0);
 });
 
 // Source: audit finding cli-18: no dibs command could clear such a slot. dibs 0.3.0 and older recorded no start time.
