@@ -28,7 +28,7 @@ export const noState = (resource: string, mode: Mode, emulator = resource) =>
     { resource, state: stateName(mode) },
   );
 
-// Whether the start an emulator's log is of loaded the state.
+// Whether the start that wrote this log loaded the state.
 export function loadedState(logPath: string, mode: Mode): boolean {
   try {
     return readFileSync(logPath, 'utf8').includes(`Successfully loaded snapshot '${stateName(mode)}'`);
