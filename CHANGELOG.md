@@ -21,6 +21,8 @@ All notable changes to this project are documented here. The format follows
   the serial once and warns.
 - A Mac whose name ends in a number in brackets is no longer listed as a cabled iOS device.
 - An emulator whose folder is not named `<AVD>.avd` now has its class, so `android:phone` and `android:tablet` can pick it.
+- `take --boot --saved` starts an emulator whose `<AVD>.ini` names a folder that is gone, from the state in the folder beside
+  it. Before, it exited 13 with `no saved state`.
 - `dibs devices` gives a listed device that discovery does not find `class` null, its id as `name` and `state` `unknown`.
   Before, these fields were absent.
 - The README says that `adb` must be on `PATH`, and the `devices:` block of `inventory.example.yaml` no longer lists the
