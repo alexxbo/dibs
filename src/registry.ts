@@ -118,11 +118,14 @@ const LEASE_VOLUMES = `(
 )`;
 
 // The udid, AVD name or serial of each leased device. Its id or pin can be renamed in inventory.yaml and taken under the new name while a
-// `take --wait` goes on with the names it read, so the name of a lease alone does not tell which device it holds. A lease without a row is
-// one of an older dibs, or of a listed device that has only an id. No SCHEMA_VERSION is raised, as for taken_in_runs.
+// `take --wait` goes on with the names it read, so the name of a lease alone does not tell which device it holds. A lease has a row for
+// every device that a take or an adopt answered with it: when its pin moves to another device and its owner takes the pin again, the owner
+// may still use the first device. The lease of a device without a row is one of an older dibs, or of a listed device that has only an id.
+// No SCHEMA_VERSION is raised, as for taken_in_runs.
 const LEASED_DEVICES = `(
-  resource TEXT PRIMARY KEY REFERENCES leases (resource) ON DELETE CASCADE,
-  key      TEXT NOT NULL
+  resource TEXT NOT NULL REFERENCES leases (resource) ON DELETE CASCADE,
+  key      TEXT NOT NULL,
+  PRIMARY KEY (resource, key)
 )`;
 
 // How dibs started each emulator it booted, see noteStart. No SCHEMA_VERSION is raised, as for taken_in_runs.
@@ -336,8 +339,8 @@ export const holds = (db: DatabaseSync, names: string[], own: Lease[]): boolean 
     return !!l && sameLease(l, o);
   });
 };
-export const noteDevice = (db: DatabaseSync, resource: string, key: string): void => {
-  db.prepare('INSERT OR REPLACE INTO leased_devices (resource, key) VALUES (?, ?)').run(resource, key);
+export const noteDevice = (db: DatabaseSync, resource: string, key: string | undefined): void => {
+  if (key) db.prepare('INSERT OR IGNORE INTO leased_devices (resource, key) VALUES (?, ?)').run(resource, key);
 };
 // The lease that decides whether `owner` gets a device. One of another owner counts under any name, and first: a pin can have moved to a
 // device that `owner` holds. Its own counts only under a name of `d`: dibs env could not tell the device of one under a name that is gone.
@@ -346,14 +349,12 @@ function leaseOn(db: DatabaseSync, d: Device, owner: Owner): Lease | undefined {
   const get = db.prepare('SELECT * FROM leases WHERE resource = ?');
   return (others.get(keyOf(d) ?? '', owner.type, owner.id) ?? deviceKeys(d).map((k) => get.get(k)).find(Boolean)) as Lease | undefined;
 }
-function insertLease(db: DatabaseSync, l: Lease, deps: Pick<Deps, 'runs' | 'mountPoint'>, d?: Device): Lease {
+function insertLease(db: DatabaseSync, l: Lease, deps: Pick<Deps, 'runs' | 'mountPoint'>): Lease {
   const runs = deps.runs ?? [];
   db.prepare('INSERT INTO leases (resource, owner_type, owner_id, note, taken_at, base_port) VALUES (?, ?, ?, ?, ?, ?)').run(l.resource, l.owner_type, l.owner_id, l.note, l.taken_at, l.base_port);
   if (runs.length) db.prepare('INSERT INTO taken_in_runs (resource, run) VALUES (?, ?)').run(l.resource, runs.join());
   const mount = l.owner_type === 'checkout' ? deps.mountPoint?.(l.owner_id) : null;
   if (mount && mount !== '/') db.prepare('INSERT INTO lease_volumes (resource, mount) VALUES (?, ?)').run(l.resource, mount);
-  const key = d && keyOf(d);
-  if (key) noteDevice(db, l.resource, key);
   return l;
 }
 
@@ -699,7 +700,7 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
     if (plan?.boot) planBoots(db, inv, sims, mine, booted, running, deps, plan, consolePorts, now);
     const out: Lease[] = [];
     const add = (resource: string, base: number | null) => {
-      const l = insertLease(db, { resource, owner_type: owner.type, owner_id: owner.id, note, taken_at: now, base_port: base }, deps, devices.get(resource));
+      const l = insertLease(db, { resource, owner_type: owner.type, owner_id: owner.id, note, taken_at: now, base_port: base }, deps);
       plan?.created.push(l);
       out.push(l);
     };
@@ -707,6 +708,7 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
       const l = leaseOf(n);
       if (l) out.push(l);
       else add(n, null);
+      noteDevice(db, out.at(-1)!.resource, keyOf(devices.get(n)!));
     }
     // A device dibs booted that is held again is no longer idle.
     for (const d of sims) {
@@ -955,12 +957,14 @@ export function adopt(db: DatabaseSync, inv: Inventory, owner: Owner, id: string
   return probeAndLock(db, new Set([key]), check, probe, (booted) => {
     const l = leaseOf();
     if (l) {
+      noteDevice(db, l.resource, key);
       answer(db, l.resource, deps);
       return l;
     }
     // null: the device had a lease when the probe was due, and it is gone now.
     if (!(booted ?? deps.booted(new Set([d.platform]), probeDeadline())).has(key)) throw new MachineError('not-booted', `${id} is not booted: take it instead`, { resource: id });
-    const adopted = insertLease(db, { resource: id, owner_type: owner.type, owner_id: owner.id, note: 'adopted', taken_at: deps.now(), base_port: null }, deps, d);
+    const adopted = insertLease(db, { resource: id, owner_type: owner.type, owner_id: owner.id, note: 'adopted', taken_at: deps.now(), base_port: null }, deps);
+    noteDevice(db, id, key);
     // Adopted as it runs: a restart left due would end the owner's work, and a shutdown left due or an old idle time would cut short
     // the idle time that starts at its give. The record takes the lease's name, or reap finds no lease on a device pinned after its boot.
     db.prepare('UPDATE booted SET idle_since = NULL, due = 0, resource = ? WHERE key = ?').run(id, key);

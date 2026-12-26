@@ -23,6 +23,7 @@ const read = (file: object) => {
 };
 const pinned = read({ pin: { ci_droid: 'Pixel_10' } });
 const renamed = read({ pin: { second: 'Pixel_10' } });
+const moved = read({ pin: { second: 'Pixel_10', ci_droid: 'Medium_Tablet' } });
 const listed = (id: string) => read({ devices: [{ id, platform: 'android', type: 'sim', avd: 'Pixel_10' }, { id: 'Medium_Tablet', platform: 'android', type: 'sim', avd: 'Medium_Tablet' }] });
 
 type Machine = ReturnType<typeof setup>;
@@ -59,10 +60,31 @@ for (const [what, before, wanted, meanwhile] of cases) {
 // The waiting owner holds a lease of its own under the name it waits for: the pin moved to another device, which it took in another shell.
 test('a waiting take does not answer with its own lease of the device the pin moved to', () => {
   const { db, deps } = setup();
-  const moved = read({ pin: { second: 'Pixel_10', ci_droid: 'Medium_Tablet' } });
   take(db, moved, a, ['second'], null, deps);
   take(db, moved, b, ['ci_droid'], null, deps);
   assert.equal(code(() => take(db, pinned, b, ['ci_droid'], null, deps)), 'busy');
+});
+
+// The owner of a moved pin takes it again and is answered with the lease it has: that lease now stands for both devices.
+for (const [how, again] of [
+  ['takes', ({ db, deps }) => take(db, moved, a, ['ci_droid'], null, deps)[0]!],
+  ['adopts', ({ db, deps }) => adopt(db, moved, a, 'ci_droid', { ...deps, booted: () => new Set(['Medium_Tablet']) })],
+] as [string, (m: Machine) => { resource: string }][]) {
+  test(`a waiting take leases neither device of a moved pin that its owner ${how} again`, () => {
+    const m = setup();
+    const { db, deps } = m;
+    take(db, pinned, a, ['ci_droid'], null, deps);
+    assert.equal(again(m).resource, 'ci_droid');
+    assert.equal(code(() => take(db, pinned, b, ['Medium_Tablet'], null, deps)), 'busy');
+    assert.equal(code(() => take(db, moved, b, ['second'], null, deps)), 'busy');
+  });
+}
+
+test('a device that a waiting take got by its own lease of a moved pin is busy for others', () => {
+  const { db, deps } = setup();
+  take(db, moved, b, ['ci_droid'], null, deps);
+  assert.deepEqual(take(db, pinned, b, ['ci_droid'], null, deps).map((l) => l.resource), ['ci_droid']);
+  assert.equal(code(() => take(db, moved, a, ['second'], null, deps)), 'busy');
 });
 
 // The same two owners the other way round: the waiting call gets the device after the rename, under the name it asked for.
