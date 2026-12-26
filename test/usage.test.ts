@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { cli, cliHome, cliPath, errorJson, expectExit, json, scratch, stubTools, type Run } from './helpers.ts';
+import { INVENTORY_YAML, cli, cliHome, cliPath, errorJson, expectExit, json, scratch, stubTools, type Run } from './helpers.ts';
 
 const { env } = stubTools({});
 
@@ -41,16 +41,40 @@ test('CLI: the usage line of a command lists the flags it takes, and the command
 test('CLI: a call with a flag that would not do what it says leases nothing', async () => {
   const home = cliHome();
   const port = (...flags: string[]) => cli(home, ['take', 'port', '--run', 'a', ...flags], { env });
-  const [foreign, twice, empty, hex, unusedWait] = await Promise.all([
+  const [foreign, twice, empty, hex, runWait] = await Promise.all([
     port('--timeout', '30'), port('--run', 'b'), port('--wait', ''), port('--wait', '0x10'),
-    cli(home, ['run', '--pool', 'none', '--wait', 'abc', '--', 'true'], { env }),
+    cli(home, ['run', '--take', 'port', '--wait', 'abc', '--', 'true'], { env }),
   ]);
   usageError(foreign, /--timeout/);
   usageError(twice, /--run/);
   usageError(empty, /--wait/);
   usageError(hex, /--wait/);
-  usageError(unusedWait, /--wait/);
+  usageError(runWait, /^--wait must be seconds/);
   assert.deepEqual(json(await cli(home, ['list'], { env })).leases, []);
+});
+
+// A word that a command ignores must not pass for one that works: a caller of `dibs disk /tmp` would read the numbers of the home folder as
+// those of /tmp. A refused call changes nothing, so it does not even create the registry.
+test('CLI: a command that takes no words refuses one by name and opens no registry', async () => {
+  const home = cliHome();
+  const calls = [['disk', '/tmp'], ['list', 'phone'], ['devices', 'ios'], ['reap', 'sim'], ['prune', 'phone'], ['doctor', '--fix', 'true'], ['env', 'a']];
+  await Promise.all(calls.map(async (args) => usageError(await cli(home, args, { env }), new RegExp(`^${args[0]} does not use "${args.at(-1)}"$`))));
+  assert.equal(existsSync(join(home, 'leases.db')), false);
+});
+
+// The wait, the note and the boot of a run are for the devices of --take, and its timeout is for the slot of --pool. A caller of
+// `run --pool build --wait 30` would otherwise wait for its slot up to the default 1800 s.
+test('CLI: run refuses a flag that needs a missing --take or --pool, and does not start the command', async () => {
+  const home = cliHome(`${INVENTORY_YAML}pools: {build: 1}\n`);
+  const ran = join(home, 'ran');
+  const run = (...flags: string[]) => cli(home, ['run', '--run', 'a', ...flags, '--', 'touch', ran], { env });
+  usageError(await run('--take', 'port', '--timeout', '30'), /--timeout needs --pool$/);
+  for (const flag of [['--wait', '30'], ['--note', 'nightly'], ['--boot'], ['--keep-booted']]) {
+    usageError(await run('--pool', 'build', ...flag), new RegExp(`${flag[0]} needs --take$`));
+  }
+  assert.equal(existsSync(ran), false);
+  expectExit(await run('--take', 'port', '--pool', 'build', '--timeout', '30', '--wait', '30', '--note', 'nightly', '--keep-booted'), 0);
+  assert.equal(existsSync(ran), true);
 });
 
 // The README promises one JSON line on stderr for a failure, and a mistyped command must leave nothing behind. `constructor` is a name

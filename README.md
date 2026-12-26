@@ -259,7 +259,8 @@ dibs 0.3.0 and older did not record when that process started, so such a slot ca
 `dibs run [--take <selector>] [--pool <name>] -- <command>` holds the leases and the pool slot for as long as the command runs,
 then kills the command's whole process group, so a build tool's leftover children cannot keep a device or port busy.
 When a device of `--take` is busy, the call fails at once with exit 2; `--wait <sec>` retries it, as for `dibs take`.
-`--note <text>` is stored with the leases. `--timeout` is only the wait for the pool slot.
+`--note <text>` is stored with the leases. `--timeout` is only the wait for the pool slot; it does not end the command. A flag that would do
+nothing is refused with exit 1: `--timeout` without `--pool`, and `--wait`, `--note`, `--boot` or `--keep-booted` without `--take`.
 
 When the command ends, `dibs run` gives back what `--take` leased, and shuts down the devices among it that dibs booted,
 unless you pass `--keep-booted`. That includes a device that the command itself gave back and took again for the same
@@ -456,8 +457,9 @@ A failure prints one JSON line on stderr: `{ "error": "busy", "message": "...", 
 `pool-timeout`; `{ tool, kind }` (kind `missing`, `timeout` or `failed`) for `probe-failed`, except a `give` whose shutdown failed, where it is the list of shutdown results `[ { resource, ok, error? } ]`; `{ resources }` for `unknown-lease`; `{ pool }` for an unknown pool; `{ running, adding, max_booted, memory_gb, memory_budget_gb }` for `capacity`; `{ signal }` for `interrupted`; absent otherwise.
 
 dibs refuses these calls with `error` set to `error` and exit 1, before it opens the registry: an unknown command, a flag that the
-command does not use (`dibs take --timeout 30`: the wait of a take is `--wait`), a flag other than `--take` given twice with a
-value, and seconds that are not a plain number such as `30` or `0.5`.
+command does not use (`dibs take --timeout 30`: the wait of a take is `--wait`), a word after `env`, `reap`, `list`, `devices`,
+`doctor`, `prune` or `disk` (`dibs disk /tmp`: the folder goes in `--path`), a flag of `dibs run` whose `--pool` or `--take` is missing, a
+flag other than `--take` given twice with a value, and seconds that are not a plain number such as `30` or `0.5`.
 
 One JSON line on stderr is not an error: a `dibs run --pool` that waited more than a second for its slot prints
 `{ "pool": "native-build", "waited_ms": 2010 }` and then runs the command. Tell the two apart by `error`, which only a failure has.
