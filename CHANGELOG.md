@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- For contributors: `npm run test:real` no longer boots and shuts down a simulator or emulator that somebody else holds. It now
+  uses your own dibs registry, so it leases each device before it boots it, keeps the limits of your `inventory.yaml`, and skips a
+  device that dibs refuses.
+
 ### Changed
 
 - The agent skill and the README say that agents in one git worktree are one owner: they get the same device and port, and a
