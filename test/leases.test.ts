@@ -524,7 +524,7 @@ test('DIBS_HOME wins over MACHINE_HOME; MACHINE_HOME alone still works', async (
   const oldHome = scratch();
   const exit = (env: Record<string, string>) =>
     new Promise<number>((res) => {
-      const base = { ...process.env };
+      const base: NodeJS.ProcessEnv = { ...process.env, ...stubTools({}).env };
       delete base.DIBS_HOME;
       const p = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', cli, 'list'], { env: { ...base, ...env }, stdio: 'ignore' });
       p.on('exit', (c) => res(c ?? -1));

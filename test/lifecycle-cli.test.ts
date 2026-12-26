@@ -328,7 +328,7 @@ test('doctor on a Mac with no Xcode still answers about leases', async () => {
   assert.equal(json(r).findings.some((f: { kind: string }) => f.kind === 'stale-runtime-volume'), false);
 });
 
-// Source: an audit that found no test of this path. The recorded list, with the one field simctl sets for a runtime it cannot delete.
+// The recorded list, with the one field simctl sets for a runtime it cannot delete.
 test('an unusable runtime that simctl marks as not deletable is not reported, so no flag deletes it', () => {
   const reported = (deletable: boolean) => {
     const runtimes = ownImage();

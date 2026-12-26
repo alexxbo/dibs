@@ -53,7 +53,7 @@ test('a simctl that does not answer in time is a timeout error', () => {
   assert.equal(withPath(`${bin}:/bin`, () => kind(() => bootedSims(new Set(['ios']), undefined, 300))), 'probe-failed/timeout');
 });
 
-// Source: an audit that found no test of this path. A boot runs its tool through execFile, which reports the end of the time limit only as an end by SIGTERM.
+// A boot runs its tool through execFile, which reports the end of the time limit only as an end by SIGTERM.
 test('a simctl that does not finish a boot in time is a timeout error', async () => {
   const bin = scratch('dibs slow boot ');
   script(bin, 'xcrun', 'exec sleep 5');

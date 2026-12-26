@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { validateInventory } from '../src/inventory.ts';
 import { openRegistry } from '../src/registry.ts';
@@ -78,16 +78,13 @@ test('unknown pool is refused; no command is a usage error', async () => {
 test('slot stays busy while the command lives after dibs is SIGKILLed', async () => {
   const h = home();
   const db = openRegistry(h);
-  const p = spawn(node, ['--disable-warning=ExperimentalWarning', cliPath, 'run', '--pool', 'native-build', '--', ...HOLD], {
-    env: { ...process.env, DIBS_HOME: h, MACHINE_HOME: h, MACHINE_POOLS_HELD: '' },
-    stdio: 'ignore',
-  });
-  const exited = new Promise((r) => p.on('exit', r));
+  let p!: ChildProcess;
+  const run = cli(h, ['run', '--pool', 'native-build', '--', ...HOLD], { spawned: (dibs) => (p = dibs) });
   try {
     // dibs holds the slot itself until the command has started. Killed before that, it takes the slot with it.
     await until('the slot moves to the command', () => slots(db).some((s) => s.pid !== p.pid));
     p.kill('SIGKILL');
-    await exited;
+    await run;
     assert.equal(slots(db).length, 1, 'the slot survives dibs');
   } finally {
     endHold(h);
@@ -190,18 +187,15 @@ test('a slot left on the pid of the process that asks does not stop it', () => {
 test('the slot of a running command is freed once its pid has another start time', async () => {
   const h = home();
   const db = openRegistry(h);
-  const dibs = spawn(node, ['--disable-warning=ExperimentalWarning', cliPath, 'run', '--pool', 'native-build', '--', ...HOLD], {
-    env: { ...process.env, DIBS_HOME: h, MACHINE_HOME: h, MACHINE_POOLS_HELD: '' },
-    stdio: 'ignore',
-  });
-  const exited = once(dibs, 'exit');
+  let dibs!: ChildProcess;
+  const run = cli(h, ['run', '--pool', 'native-build', '--', ...HOLD], { spawned: (p) => (dibs = p) });
   try {
     await until('the slot moves to the command', () => slots(db).some((s) => s.pid !== dibs.pid));
     await until('the slot is freed', () => slots(db, () => STARTED).length === 0);
   } finally {
     endHold(h);
   }
-  assert.deepEqual(await exited, [0, null]);
+  expectExit(await run, 0);
 });
 
 // Source: audit finding cli-18: no dibs command could clear such a slot. dibs 0.3.0 and older recorded no start time.
