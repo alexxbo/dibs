@@ -60,6 +60,30 @@ test('take --boot boots a shut-down simulator with simctl boot then bootstatus -
   assert.deepEqual(m.tools.booted(), []);
 });
 
+// Source: src/boot.ts accepts simctl exit 149 from boot as "another call booted it already", and the next step waits for it.
+test('take --boot accepts simctl boot exit 149 (booted by another call first) and gets the simulator once it is up', async () => {
+  const m = machine();
+  m.tools.set('boot-raced.txt');
+  const r = await m.dibs(['take', 'ios:iphone', '--boot', '--run', 'a']);
+  expectExit(r, 0);
+  assert.equal(json(r).leases[0].resource, PRO_MAX);
+  assert.deepEqual(calls(m, /simctl (boot|bootstatus)/), [`xcrun simctl boot ${PRO_MAX}`, `xcrun simctl bootstatus ${PRO_MAX} -b`]);
+  assert.deepEqual(m.tools.booted(), [PRO_MAX]);
+});
+
+// Source: src/boot.ts accepts simctl exit 164 from shutdown as "already shut down". Xcode 27.3 answers 0 for a shutdown of a
+// shut-down simulator (measured on Xcode 27.3 in December 2026); 164 is the answer dibs was written for, and the give must not fail on either.
+test('give accepts simctl shutdown exit 164 (already shut down by hand) and gives the lease back', async () => {
+  const m = machine();
+  expectExit(await m.dibs(['take', 'ios:iphone', '--boot', '--run', 'a']), 0);
+  m.tools.set('ios-booted.txt');
+  m.tools.set('shutdown-already.txt', '164');
+  const g = await m.dibs(['give', '--run', 'a']);
+  expectExit(g, 0);
+  assert.deepEqual(json(g).shutdown, [{ resource: PRO_MAX, ok: true }]);
+  assert.deepEqual(await holders(m), []);
+});
+
 test('give --keep-booted leaves the device running, and the next take of that class gets it without booting again', async () => {
   const m = machine();
   expectExit(await m.dibs(['take', 'ios:iphone', '--boot', '--run', 'a']), 0);

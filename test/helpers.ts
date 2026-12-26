@@ -23,8 +23,11 @@ export const inv = validateInventory({
 // Sweeping deps that never find an owner dead, for tests that only list.
 export const alive = { pathExists: () => true, processStart: () => 'Mon Jan 1 00:00:00 2026', listening: () => new Set<number>() };
 
-// Every path of the tests goes through a scratch folder: never the real ~/.machine.
-export const scratch = (name = 'dibs ') => mkdtempSync(join(tmpdir(), name));
+// Every path of the tests goes through a scratch folder: never the real ~/.machine. The folders of one test process sit under one
+// root that the process removes when it ends, so a run leaves nothing in the temp folder.
+const SCRATCH_ROOT = mkdtempSync(join(tmpdir(), 'dibs-tests '));
+process.on('exit', () => rmSync(SCRATCH_ROOT, { recursive: true, force: true }));
+export const scratch = (name = 'dibs ') => mkdtempSync(join(SCRATCH_ROOT, name));
 
 // An owner that dies on demand: dibs takes only for a --checkout that exists, and removing the folder leaves the lease without one.
 export function doomedWorktree(home: string) {
@@ -169,7 +172,9 @@ export function stubDiscovery(o: { simctl: unknown; capabilities: Record<string,
 // (ms its process runs on after a SIGTERM or a kill; a real one takes about 2000 after a kill), fail-adb.txt (adb exits 1), hold-listing.txt (while it exists, a started emulator runs but neither adb nor its ports show it), fail-load.txt and silent-load.txt (a saved state that exists does not load, or the emulator
 // starts without saying it loaded one), refuse-save.txt (what the console answers to a save), fail-delete.txt (the udid or runtime id that simctl cannot delete), hold-shutdown.txt (while it exists, a
 // shutdown or a kill does not answer and the device runs on) and hold.txt (xcrun commands, one per line, that do not answer until their
-// line is gone). Every call is appended to calls.log before it is held.
+// line is gone), boot-raced.txt (a simctl boot boots the simulator and answers 149, already booted, as when another call won the race)
+// and shutdown-already.txt (a simctl shutdown answers with the code in the file and changes nothing, as for a simulator that is
+// shut down already). Every call is appended to calls.log before it is held.
 // The stand-in emulator writes ended-<pid>.txt as its process ends. A signal cannot tell a test that: it also succeeds on an ended process
 // whose parent has not read its end yet, and in dibs run --boot that parent is dibs.
 // The stand-in emulator stays alive until `adb emu kill` ends it, as a real one does, or until the test process that made
@@ -198,9 +203,9 @@ else if (cmd === 'simctl list devices -j') console.log(JSON.stringify(patched('s
 else if (cmd === 'simctl runtime list -j') console.log(fs.readFileSync(data + '/runtimes.json', 'utf8'));
 else if (cmd === 'xctrace list devices') console.log(fs.readFileSync(data + '/xctrace.txt', 'utf8'));
 else if (cmd === 'simctl help') { /* the real-device suite asks whether there is a simctl */ }
-else if (args[1] === 'boot') { if (has('fail-boot.txt')) { console.error('Unable to boot device'); process.exit(1); } saveBooted([...booted(), args[2]]); }
+else if (args[1] === 'boot') { if (has('fail-boot.txt')) { console.error('Unable to boot device'); process.exit(1); } saveBooted([...booted(), args[2]]); if (has('boot-raced.txt')) { console.error('Unable to boot device in current state: Booted'); process.exit(149); } }
 else if (args[1] === 'bootstatus') { if (has('hang-bootstatus.txt')) setTimeout(() => {}, 60000); else { if (args.includes('-b') && !booted().includes(args[2])) saveBooted([...booted(), args[2]]); process.exit(0); } }
-else if (args[1] === 'shutdown') { heldShutdown(); saveBooted(booted().filter((u) => u !== args[2])); }
+else if (args[1] === 'shutdown') { if (has('shutdown-already.txt')) { console.error('Unable to shutdown device in current state: Shutdown'); process.exit(Number(read('shutdown-already.txt'))); } heldShutdown(); saveBooted(booted().filter((u) => u !== args[2])); }
 else if (args[1] === 'delete' || (args[1] === 'runtime' && args[2] === 'delete')) { // only logged
   // What simctl answers for a simulator whose folder it may not move (Xcode 27, 2026-12-26).
   if (read('fail-delete.txt') === args.at(-1)) { console.error('An error was encountered processing the command (domain=NSCocoaErrorDomain, code=513):\\n“data” couldn’t be moved because you don’t have permission to access “Deleting-45837D7A-3A23-4A02-8DF1-164A25AE2F41”.'); process.exit(1); }

@@ -105,6 +105,18 @@ test('SIGTERM to dibs run', { concurrency: true }, async (t) => {
       }
     }),
 
+    // Source: README, "To stop a command early, send SIGTERM to dibs" - and the terminal's Ctrl-C and a closed terminal (SIGINT and
+    // SIGHUP) reach the command only because dibs passes them on, since the command has its own process group.
+    ...([['SIGINT', 130], ['SIGHUP', 129]] as const).map(([sig, code]) =>
+      t.test(`${sig} reaches a command that does not ignore it, and its lease and slot go back`, async () => {
+        const r = await start(['--pool', 'build', '--take', 'port'], 'echo $$ > "$DIBS_HOME/pid"; exec sleep 300');
+        r.send(sig);
+        const ended = await r.end();
+        assert.deepEqual({ code: ended.code, survived: ended.survived }, { code, survived: false });
+        assert.deepEqual(await held(r.home), { leases: [], pools: [] });
+      }),
+    ),
+
     t.test('ends a command that ignores it, and frees the slot and the lease', async () => {
       const r = await start(['--pool', 'build', '--take', 'port'], STUBBORN);
       r.send('SIGTERM');

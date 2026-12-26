@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
@@ -11,7 +11,7 @@ import { openRegistry } from '../src/registry.ts';
 import { DEPTH_ENV, HELD_ENV, disk, killGroup, runInPool, slots, tryAcquire, type Slot } from '../src/pools.ts';
 import { doctor } from '../src/doctor.ts';
 import { processStart } from '../src/owner.ts';
-import { setup, until } from './helpers.ts';
+import { scratch, setup, until } from './helpers.ts';
 
 // A start time as ps prints it, of no process that runs during a test.
 const STARTED = 'Mon Nov 16 00:00:00 2026';
@@ -20,7 +20,7 @@ const cli = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
 const node = process.execPath;
 
 function home() {
-  const h = mkdtempSync(join(tmpdir(), 'dibs pools '));
+  const h = scratch('dibs pools ');
   writeFileSync(
     join(h, 'inventory.yaml'),
     'ports: {from: 19000, to: 19999}\npools: {native-build: 1, test: 2}\ndisk: {dispatch_min_gb: 40, run_min_gb: 15}\n',

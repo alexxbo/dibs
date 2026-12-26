@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { stubLifecycle, until } from './helpers.ts';
+import { scratch, stubLifecycle, until } from './helpers.ts';
 
 const TWO_STAND_INS = fileURLToPath(new URL('./fixtures/two-stand-ins.ts', import.meta.url));
 
@@ -26,7 +26,8 @@ const ends: Record<string, (run: ChildProcessByStdio<Writable, Readable, null>) 
 };
 for (const [how, end] of Object.entries(ends)) {
   test(`two stand-in emulators on one port are gone after a test run that ${how}`, async () => {
-    const run = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', TWO_STAND_INS], { stdio: ['pipe', 'pipe', 'inherit'] });
+    // The fixture's scratch root sits inside this run's root: a SIGINT ends the fixture without its exit handler, and this run removes it.
+    const run = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', TWO_STAND_INS], { stdio: ['pipe', 'pipe', 'inherit'], env: { ...process.env, TMPDIR: scratch('dibs fixture ') } });
     const exited = once(run, 'exit');
     const [line] = await Promise.race([once(run.stdout, 'data'), exited.then(() => assert.fail('the run ended before both stand-ins ran'))]);
     const pids: number[] = JSON.parse(String(line));

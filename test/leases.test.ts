@@ -1,14 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseListening } from '../src/devices.ts';
 import { MachineError, adopt, answerCall, devices, endCall, endRun, give, list, openRegistry, startRun, take, tx, type BootPlan, type Deps, type Owner } from '../src/registry.ts';
-import { alive, cli, cliHome, code, errorJson, inv, json, scratch, setup } from './helpers.ts';
+import { alive, cli, cliHome, code, errorJson, inv, json, scratch, setup, stubTools } from './helpers.ts';
 
 const run1: Owner = { type: 'run', id: '101' };
 const run2: Owner = { type: 'run', id: '102' };
@@ -368,14 +367,14 @@ test('devices lists every inventory device with its lease, null when free', () =
 });
 
 test('concurrent processes: exactly one wins the same device', async () => {
-  const home = mkdtempSync(join(tmpdir(), 'dibs '));
+  const home = scratch();
   // physical device: no simctl call, so the race is only on the registry
   writeFileSync(join(home, 'inventory.yaml'), 'ports: {from: 19000, to: 19999}\ndisk: {dispatch_min_gb: 40, run_min_gb: 15}\ndevices:\n  - {id: phone, platform: ios, type: physical, udid: 00008030-000000000000000B}\n');
   const cli = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
   const one = (i: number) =>
     new Promise<number>((res) => {
       const p = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', cli, 'take', 'phone', 'port', '--run', String(i)], {
-        env: { ...process.env, DIBS_HOME: home, MACHINE_HOME: home },
+        env: { ...process.env, ...stubTools({}).env, DIBS_HOME: home, MACHINE_HOME: home },
         stdio: 'ignore',
       });
       p.on('exit', (c) => res(c ?? -1));
@@ -390,8 +389,8 @@ test('concurrent processes: exactly one wins the same device', async () => {
 // The tool was renamed from machine to dibs: setups that only set MACHINE_HOME must keep working, and DIBS_HOME must win.
 test('DIBS_HOME wins over MACHINE_HOME; MACHINE_HOME alone still works', async () => {
   const cli = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
-  const newHome = mkdtempSync(join(tmpdir(), 'dibs '));
-  const oldHome = mkdtempSync(join(tmpdir(), 'dibs '));
+  const newHome = scratch();
+  const oldHome = scratch();
   const exit = (env: Record<string, string>) =>
     new Promise<number>((res) => {
       const base = { ...process.env };
@@ -415,7 +414,7 @@ test('concurrent first opens of a new registry all succeed', async () => {
     while (Date.now() < Number(t));
     openRegistry(home).close();`;
   for (let round = 0; round < 8; round++) {
-    const home = mkdtempSync(join(tmpdir(), 'dibs '));
+    const home = scratch();
     const start = Date.now() + 600;
     const codes = await Promise.all(
       Array.from({ length: 6 }, () =>

@@ -1,9 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { MachineError } from '../src/errors.ts';
 import { takeWaiting, type Lease } from '../src/registry.ts';
-import { cli, cliHome, errorJson, expectExit, INVENTORY_YAML, json, stubTools } from './helpers.ts';
+import { cli, cliHome, errorJson, expectExit, INVENTORY_YAML, json, scratch, stubTools } from './helpers.ts';
 
 const lease = { resource: 'x' } as Lease;
 const busy = () => new MachineError('busy', 'busy');
@@ -78,6 +80,23 @@ test('CLI: env prints the devices and ports of one owner as JSON and as shell ex
 
   assert.deepEqual(json(await cli(home, ['env', '--run', '9'], { env })).devices, []);
   expectExit(await cli(home, ['env', '--run', '1', '--format', 'xml'], { env }), 1);
+});
+
+// Source: "POSIX lines, safe to eval" (src/env.ts), and the shipped skill tells agents to eval the output. The owner id, the
+// device id and the serial are text a person chooses, so a quote and a command in any of them must reach the variables as plain text.
+test('CLI: env --format sh evals to the exact owner id, device variable and serial when they hold a quote and a command', async () => {
+  const dir = scratch('dibs quote ');
+  const device = "odd'; touch pwned; echo '";
+  const home = cliHome(INVENTORY_YAML + `  - {id: "${device}", platform: android, type: physical, serial: "R5'x"}\n`);
+  const { env } = stubTools({});
+  const run = "o'; touch pwned; echo '";
+  expectExit(await cli(home, ['take', device, '--run', run], { env }), 0);
+  const sh = await cli(home, ['env', '--run', run, '--format', 'sh'], { env });
+  expectExit(sh, 0);
+  // Run in the scratch folder, so a command the eval ran would leave `pwned` there.
+  const seen = execFileSync('sh', ['-c', 'eval "$1"; printf "%s|%s" "$DIBS_OWNER" "$DIBS_DEVICE_ODD___TOUCH_PWNED__ECHO__"', 'sh', sh.stdout], { encoding: 'utf8', cwd: dir });
+  assert.equal(seen, `run:${run}|R5'x`);
+  assert.equal(existsSync(join(dir, 'pwned')), false, 'a quote in an id ran the touch command');
 });
 
 // Source: "adopt <device> for a device booted without a lease".

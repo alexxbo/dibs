@@ -106,13 +106,18 @@ async function holdLease(home: string) {
 test('CLI: a lease of a process that exits is gone on the next list', async () => {
   const home = cliHome();
   const { child, line } = await holdLease(home);
-  assert.match(line, new RegExp(`"owner_type": "process", "owner_id": "${child.pid}:`));
-  const during = json(await cli(home, ['list']));
-  assert.match(during.leases[0].resource, /^port:\d+$/);
-  assert.equal(during.leases.length, 1);
-  child.stdin.end();
-  await new Promise((res) => child.on('exit', res));
-  assert.deepEqual(json(await cli(home, ['list'])).leases, []);
+  try {
+    assert.match(line, new RegExp(`"owner_type": "process", "owner_id": "${child.pid}:`));
+    const during = json(await cli(home, ['list']));
+    assert.match(during.leases[0].resource, /^port:\d+$/);
+    assert.equal(during.leases.length, 1);
+    child.stdin.end();
+    await new Promise((res) => child.on('exit', res));
+    assert.deepEqual(json(await cli(home, ['list'])).leases, []);
+  } finally {
+    // A holder left alive keeps the test file's process, and so the whole run, going for ever.
+    child.kill('SIGKILL');
+  }
 });
 
 // Source: "run leases live until give --run and doctor flags old ones, and doctor flags human leases older than 24 h".
@@ -155,7 +160,6 @@ test('CLI: with no ps on PATH, list and a --run take still work while a live pro
     assert.equal(during.leases.length, 1);
     expectExit(await cli(home, ['take', 'port', '--run', 'x'], { env: noPs }), 0);
   } finally {
-    child.stdin.end();
-    await new Promise((res) => child.on('exit', res));
+    child.kill('SIGKILL');
   }
 });
