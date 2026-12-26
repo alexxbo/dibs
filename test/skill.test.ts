@@ -187,18 +187,18 @@ test('the launch commands of the skill reach each tool with the leased device an
   assert.equal(r.status, 0, r.stderr);
   const link = 'exp+demo://expo-development-client/?url=http%3A%2F%2F127.0.0.1%3A19000';
   assert.deepEqual(m.callLog().trim().split('\n'), [
-    'npx expo run:ios --device SIM-UDID --port 19000',
+    'npx expo run:ios --device 5C1F0A7E-9B2D-4E61-8A34-2D7B90C1E4F5 --port 19000',
     'npx expo run:android --device avd_one --port 19000',
     'npx react-native start --port 19000',
-    'npx react-native run-ios --udid SIM-UDID --port 19000 --no-packager',
-    'xcrun simctl launch --terminate-running-process SIM-UDID com.example.demo -RCT_jsLocation localhost:19000',
+    'npx react-native run-ios --udid 5C1F0A7E-9B2D-4E61-8A34-2D7B90C1E4F5 --port 19000 --no-packager',
+    'xcrun simctl launch --terminate-running-process 5C1F0A7E-9B2D-4E61-8A34-2D7B90C1E4F5 com.example.demo -RCT_jsLocation localhost:19000',
     'npx react-native run-android --deviceId emulator-5554 --port 19000 --no-packager',
-    'maestro --udid SIM-UDID --driver-host-port 23000 test flow.yaml',
+    'maestro --udid 5C1F0A7E-9B2D-4E61-8A34-2D7B90C1E4F5 --driver-host-port 23000 test flow.yaml',
     'maestro --udid emulator-5554 --driver-host-port 23000 test flow.yaml',
     'adb -s emulator-5554 reverse tcp:19000 tcp:19000',
-    `xcrun simctl openurl SIM-UDID ${link}`,
+    `xcrun simctl openurl 5C1F0A7E-9B2D-4E61-8A34-2D7B90C1E4F5 ${link}`,
     `adb -s emulator-5554 shell am start -a android.intent.action.VIEW -d ${link}`,
-    'xcrun simctl launch --terminate-running-process SIM-UDID com.example.demo -RCT_jsLocation localhost:19000',
+    'xcrun simctl launch --terminate-running-process 5C1F0A7E-9B2D-4E61-8A34-2D7B90C1E4F5 com.example.demo -RCT_jsLocation localhost:19000',
     'adb -s emulator-5554 shell monkey -p com.example.demo 1',
   ]);
 });

@@ -421,7 +421,11 @@ works with `take --boot` and `run --boot`, only for Android emulators, never for
 `$MACHINE_HOME`, else `~/.machine`) only to override the defaults (exclude a
 simulator you use yourself, pin an id, tag devices, change the port range, pools or disk thresholds). See
 [`inventory.example.yaml`](inventory.example.yaml). A file that lists `devices:` is the old hand-kept inventory and
-still works: only the devices it lists can be leased.
+still works: only the devices it lists can be leased, under their listed ids. A `pin` of a listed device is a second
+name for it.
+
+dibs refuses the whole file, with exit 1, when a key is unknown, when one name could mean two devices, when a device is
+listed or pinned twice, or when a udid, AVD name or number is not one that dibs can use. The message says what to fix.
 
 ### Exit codes
 
@@ -460,7 +464,7 @@ Success prints JSON on stdout:
 
 - `take` and `give` print `{ "leases": [...] }` with the leases taken or given. `take --boot` adds `"booted": [ { "resource", "platform", "serial" } ]` for the devices it booted (`serial` is null for iOS); `give` adds `"shutdown": [ { "resource", "ok", "error"? } ]` when it shut down a device. A shutdown that failed exits 8 and is retried by the next `reap`. A port lease has `resource` `port:<number>`.
 - `list` prints `{ "leases": [...], "pools": [ { "pool", "pid", "owner_type", "owner_id", "command", "started_at" } ] }`.
-- `devices` prints `{ "devices": [ { "id", "platform", "type", "class", "name", "runtime"?, "state", "udid"?, "avd"?, "serial"?, "tags"?, "lease": <lease or null> } ], "warnings": [...] }`. `class` is null when the device fits no class; `state` is `booted`, `shutdown` or `transitional`, and `unknown` for a device of a `devices:` list that discovery does not find, whose `class` is `null` and `name` is its `id`; a platform whose tool is not installed is left out with a warning.
+- `devices` prints `{ "devices": [ { "id", "platform", "type", "class", "name", "runtime"?, "state", "udid"?, "avd"?, "serial"?, "tags"?, "alias"?, "lease": <lease or null> } ], "warnings": [...] }`. `class` is null when the device fits no class; `state` is `booted`, `shutdown` or `transitional`, and `unknown` for a device of a `devices:` list that discovery does not find, whose `class` is `null` and `name` is its `id`; `alias` is the `pin` of a device of a `devices:` list, whose `id` stays the listed one; a platform whose tool is not installed is left out with a warning.
 - `adopt` prints `{ "leases": [<lease>] }`.
 - `save` prints `{ "resource", "state", "serial" }`; `state` is `dibs_headless` or `dibs_window`.
 - `env` prints `{ "owner", "devices": [ { "id", "platform", "type", "udid"?, "avd"?, "serial"?, "booted_serial"? } ], "ports": [ { "port", "derived_from" } ] }`; with `--format sh` it prints `export` lines, after one `unset` line for the `DIBS_DEVICE_*`, `DIBS_SERIAL_*`, `DIBS_PORT` and `DIBS_PORT_PLUS_*` variables of the caller that the owner no longer holds. Two held ids that differ only in case or punctuation would share a variable: neither is set, and `dibs` says so on stderr.

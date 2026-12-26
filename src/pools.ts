@@ -73,7 +73,7 @@ function rememberStarts(): StartOf {
 
 // One try: true if a slot was taken for pid.
 export function tryAcquire(db: DatabaseSync, inv: Inventory, pool: string, owner: Owner, pid: number, command: string, startOf: StartOf = processStart): boolean {
-  const size = inv.pools[pool];
+  const size = Object.hasOwn(inv.pools, pool) ? inv.pools[pool] : undefined;
   if (!size) throw new MachineError('unknown-resource', `pool "${pool}" is not in the inventory`, { pool });
   const prune = pruneDead(db, startOf);
   const start = startOrNone(pid, startOf);

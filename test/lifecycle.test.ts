@@ -71,10 +71,10 @@ test('take with a boot plan records a row and a console port for each shut-down 
   const p = plan();
   take(db, inv, { type: 'run', id: 'a' }, ['iphone-16', 'pixel-emu', 'pixel-emu-2'], null, { ...deps, booted: () => new Set(['pixel_avd_2']), toolBooted: () => new Set(['pixel-emu-2']) }, p);
   assert.deepEqual(p.targets, [
-    { resource: 'iphone-16', platform: 'ios', key: 'UDID-1', serial: null, port: null },
+    { resource: 'iphone-16', platform: 'ios', key: 'B7E4D21A-3C58-4F09-9D6E-1A2F8C40B7D3', serial: null, port: null },
     { resource: 'pixel-emu', platform: 'android', key: 'pixel_avd', serial: 'emulator-5554', port: 5554 },
   ]);
-  assert.deepEqual(bootRows(db).map((r) => [r.key, r.resource, r.idle_since]), [['UDID-1', 'iphone-16', null], ['pixel_avd', 'pixel-emu', null]]);
+  assert.deepEqual(bootRows(db).map((r) => [r.key, r.resource, r.idle_since]), [['B7E4D21A-3C58-4F09-9D6E-1A2F8C40B7D3', 'iphone-16', null], ['pixel_avd', 'pixel-emu', null]]);
 });
 
 test('two concurrent takes never get the same console port: the second sees the first one\'s row', () => {
@@ -147,12 +147,12 @@ test('reap: a shutdown that fails keeps the row and the next reap tries again at
   db.exec('DELETE FROM leases'); // given back with --keep-booted
   idleFor(db, 45, now);
   const log: string[] = [];
-  const failed = reap(db, DEFAULT_LIMITS, new Set(['UDID-1']), new Set(['ios']), io(log, true), now, alive);
+  const failed = reap(db, DEFAULT_LIMITS, new Set(['B7E4D21A-3C58-4F09-9D6E-1A2F8C40B7D3']), new Set(['ios']), io(log, true), now, alive);
   assert.equal(failed[0]!.ok, false);
   assert.equal(bootRows(db)[0]!.idle_since, now);
-  const again = reap(db, { ...DEFAULT_LIMITS, idle_minutes: 0 }, new Set(['UDID-1']), new Set(['ios']), io(log), '2026-11-16T02:00:05Z', alive);
+  const again = reap(db, { ...DEFAULT_LIMITS, idle_minutes: 0 }, new Set(['B7E4D21A-3C58-4F09-9D6E-1A2F8C40B7D3']), new Set(['ios']), io(log), '2026-11-16T02:00:05Z', alive);
   assert.deepEqual(again, [{ resource: 'iphone-16', ok: true }]);
-  assert.deepEqual(log.filter((l) => l.includes('shutdown')), ['xcrun simctl shutdown UDID-1', 'xcrun simctl shutdown UDID-1']);
+  assert.deepEqual(log.filter((l) => l.includes('shutdown')), ['xcrun simctl shutdown B7E4D21A-3C58-4F09-9D6E-1A2F8C40B7D3', 'xcrun simctl shutdown B7E4D21A-3C58-4F09-9D6E-1A2F8C40B7D3']);
   assert.deepEqual(bootRows(db), []);
 });
 
@@ -200,7 +200,7 @@ test('reap starts the idle time of a running device whose record has neither a l
   takeAndStart(db, { type: 'run', id: 'a' }, ['iphone-16'], deps);
   db.exec('DELETE FROM leases');
   const log: string[] = [];
-  const reapAt = (time: string) => reap(db, DEFAULT_LIMITS, new Set(['UDID-1']), new Set(['ios']), io(log), time, alive);
+  const reapAt = (time: string) => reap(db, DEFAULT_LIMITS, new Set(['B7E4D21A-3C58-4F09-9D6E-1A2F8C40B7D3']), new Set(['ios']), io(log), time, alive);
   assert.deepEqual(reapAt('2026-11-16T02:00:00Z'), []);
   assert.equal(bootRows(db)[0]!.idle_since, '2026-11-16T02:00:00Z');
   assert.deepEqual(reapAt('2026-11-16T02:31:00Z'), [{ resource: 'iphone-16', ok: true }]);
@@ -213,10 +213,10 @@ test('a device whose dibs was killed while shutting it down is ended by the next
   take(db, inv, a, ['iphone-16'], null, deps, plan());
   afterGive(db, give(db, a, [], false), false, deps.now()); // and no shutdown follows
   const log: string[] = [];
-  const again = (processStart: () => string | null) => reap(db, { ...DEFAULT_LIMITS, idle_minutes: 0 }, new Set(['UDID-1']), new Set(['ios']), io(log), '2026-11-16T00:01:00Z', { ...alive, processStart });
+  const again = (processStart: () => string | null) => reap(db, { ...DEFAULT_LIMITS, idle_minutes: 0 }, new Set(['B7E4D21A-3C58-4F09-9D6E-1A2F8C40B7D3']), new Set(['ios']), io(log), '2026-11-16T00:01:00Z', { ...alive, processStart });
   assert.deepEqual(again(() => { throw new Error('ps is blocked'); }), []); // not known to be dead: left to it
   assert.deepEqual(again(() => null), [{ resource: 'iphone-16', ok: true }]);
-  assert.deepEqual(log, ['xcrun simctl shutdown UDID-1']);
+  assert.deepEqual(log, ['xcrun simctl shutdown B7E4D21A-3C58-4F09-9D6E-1A2F8C40B7D3']);
   assert.deepEqual([db.prepare('SELECT * FROM leases').all(), bootRows(db)], [[], []]);
 });
 
@@ -358,7 +358,7 @@ test('a recorded boot is claimed by the first call of its owner that reaches it,
 });
 
 test('a retried take --boot of a simulator that is still Booting waits for it with bootstatus and does not boot it again', () => {
-  const { db, deps } = setup({ booted: () => new Set(['UDID-1']) });
+  const { db, deps } = setup({ booted: () => new Set(['B7E4D21A-3C58-4F09-9D6E-1A2F8C40B7D3']) });
   takeAndStart(db, { type: 'run', id: 'a' }, ['iphone-16'], { ...deps, booted: () => new Set() });
   const retry = plan();
   take(db, inv, { type: 'run', id: 'a' }, ['iphone-16'], null, deps, retry);
@@ -414,17 +414,17 @@ const adopted = (keep = true, catalog = inv) => {
   const { db, deps } = setup();
   const a = { type: 'run', id: 'a' } as const;
   const b = { type: 'run', id: 'b' } as const;
-  const running = new Set(['UDID-1']);
+  const running = new Set(['B7E4D21A-3C58-4F09-9D6E-1A2F8C40B7D3']);
   const log: string[] = [];
   takeAndStart(db, a, ['iphone-16'], deps);
   shutdownRows(db, afterGive(db, give(db, a, [], false), keep, '2026-11-16T10:00:00Z'), io([], true), '2026-11-16T10:00:00Z');
-  adopt(db, catalog, b, 'UDID-1', { ...deps, booted: () => running, now: () => '2026-11-16T10:29:00Z' });
+  adopt(db, catalog, b, 'B7E4D21A-3C58-4F09-9D6E-1A2F8C40B7D3', { ...deps, booted: () => running, now: () => '2026-11-16T10:29:00Z' });
   const reapAt = (time: string) => reap(db, { ...DEFAULT_LIMITS, idle_minutes: 30 }, running, new Set(['ios']), io(log), time, alive);
   return { db, deps: { ...deps, booted: () => running }, b, log, reapAt };
 };
 
 // Source: a device adopted and then given back with --keep-booted was shut down at once instead of after limits.idle_minutes.
-const pinnedSince = { ...inv, devices: inv.devices.map((d) => (d.udid === 'UDID-1' ? { ...d, id: 'warm-sim' } : d)) };
+const pinnedSince = { ...inv, devices: inv.devices.map((d) => (d.udid === 'B7E4D21A-3C58-4F09-9D6E-1A2F8C40B7D3' ? { ...d, id: 'warm-sim' } : d)) };
 for (const [state, keep, catalog, name] of [
   ['its last holder left running', true, inv, 'iphone-16'],
   ['whose shutdown failed', false, inv, 'iphone-16'],
@@ -437,7 +437,7 @@ for (const [state, keep, catalog, name] of [
     assert.deepEqual(reapAt('2026-11-16T11:29:59Z'), []);
     assert.deepEqual(log, []);
     assert.deepEqual(reapAt('2026-11-16T11:30:00Z'), [{ resource: name, ok: true }]);
-    assert.deepEqual(log, ['xcrun simctl shutdown UDID-1']);
+    assert.deepEqual(log, ['xcrun simctl shutdown B7E4D21A-3C58-4F09-9D6E-1A2F8C40B7D3']);
   });
 }
 
@@ -554,7 +554,7 @@ test('reap starts the idle time of a device whose owner died, for a caller that 
   const { db, deps } = setup();
   takeAndStart(db, { type: 'checkout', id: '/gone' }, ['iphone-16'], deps);
   const dead = { ...alive, pathExists: () => false, processStart: () => null };
-  reap(db, DEFAULT_LIMITS, new Set(['UDID-1']), new Set(['ios']), io([]), '2026-11-16T03:00:00Z', dead);
+  reap(db, DEFAULT_LIMITS, new Set(['B7E4D21A-3C58-4F09-9D6E-1A2F8C40B7D3']), new Set(['ios']), io([]), '2026-11-16T03:00:00Z', dead);
   assert.equal(bootRows(db)[0]!.idle_since, '2026-11-16T03:00:00Z');
   assert.deepEqual(db.prepare('SELECT * FROM leases').all(), []);
 });

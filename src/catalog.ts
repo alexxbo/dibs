@@ -5,7 +5,7 @@ const keyOf = (d: Device): string | undefined => d.udid ?? d.avd ?? d.serial;
 // Every name of a device. A lease is stored under the id the device had when it was taken, so a pin added later over a
 // lease named by udid, AVD name or serial still finds it. An id the file no longer holds (a removed or renamed pin,
 // a dropped devices: list) names no device: give such leases back first.
-export const deviceKeys = (d: Device): string[] => [d.id, d.udid, d.avd, d.serial].filter((k): k is string => !!k);
+export const deviceKeys = (d: Device): string[] => [d.id, d.alias, d.udid, d.avd, d.serial].filter((k): k is string => !!k);
 
 // The names that stand for the same device as `word`, without probing anything: a listed inventory holds its devices, a pin
 // pairs its id with the udid, AVD name or serial, and `booted` are the records of the devices dibs booted.
@@ -49,7 +49,8 @@ export function platformsOf(selectors: string[]): Set<Platform> {
 }
 
 // The devices a lease can name: discovery, narrowed and renamed by the inventory overrides. A listed (old-style)
-// inventory is an allow-list: its ids stay the lease names, so leases and callers of that file keep working.
+// inventory is an allow-list: its ids stay the lease names, so leases and callers of that file keep working, and a pin
+// is a second name of a listed device.
 export function buildCatalog(inv: Inventory, found: Device[]): Device[] {
   const excluded = new Set(inv.exclude);
   const byKey = new Map(found.flatMap((d) => deviceKeys(d).map((k) => [k, d] as const)));
@@ -58,18 +59,25 @@ export function buildCatalog(inv: Inventory, found: Device[]): Device[] {
     // A listed device that discovery did not find still has every field `dibs devices` prints.
     base = inv.devices.map((l) => ({ ...(byKey.get(keyOf(l) ?? l.id) ?? { class: null, name: l.id, state: 'unknown' as const }), ...l }));
   }
-  const pinnedKeys = new Map(Object.entries(inv.pin).map(([alias, key]) => [key, alias]));
-  const out = base
-    .filter((d) => !deviceKeys(d).some((k) => excluded.has(k)))
-    .map((d) => {
-      const alias = deviceKeys(d).map((k) => pinnedKeys.get(k)).find(Boolean);
-      const tags = [...new Set(deviceKeys(d).flatMap((k) => inv.tag[k] ?? []))];
-      return { ...d, ...(alias && { id: alias }), ...(tags.length && { tags }) };
-    });
+  const pins = Object.entries(inv.pin);
+  const out = base.flatMap((d) => {
+    const own = deviceKeys(d);
+    // A pin of another pin of this device counts too: that name would reach nothing.
+    const [alias, second] = pins.filter(([, key]) => own.includes(key) || (Object.hasOwn(inv.pin, key) && own.includes(inv.pin[key]!))).map(([a]) => a);
+    // Only one of the two names would reach the device.
+    if (second) throw new Error(`pins "${alias}" and "${second}" name one device: keep one in inventory.yaml`);
+    const keys = alias ? [...deviceKeys(d), alias] : deviceKeys(d);
+    if (keys.some((k) => excluded.has(k))) return [];
+    const tags = [...new Set(keys.flatMap((k) => (Object.hasOwn(inv.tag, k) ? inv.tag[k]! : [])))];
+    return [{ ...d, ...(alias && (inv.listed ? { alias } : { id: alias })), ...(tags.length && { tags }) }];
+  });
   const seen = new Set<string>();
   for (const d of out) {
-    if (seen.has(d.id)) throw new Error(`two devices have the id "${d.id}": check pin in inventory.yaml`);
-    seen.add(d.id);
+    // One name on two devices would let a lease of one count as a lease of the other.
+    for (const k of new Set(deviceKeys(d))) {
+      if (seen.has(k)) throw new Error(`two devices have the id "${k}": check devices and pin in inventory.yaml`);
+      seen.add(k);
+    }
   }
   return out;
 }

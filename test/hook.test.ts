@@ -100,7 +100,7 @@ test('the hook denies shutting down, erasing and deleting a device by hand', asy
 test('the hook denies booting a held device by hand and points at take --boot', async () => {
   const w = world();
   w.dibs('take', 'sim');
-  for (const c of ['xcrun simctl boot SIM-UDID', 'xcrun simctl boot "$DIBS_DEVICE_SIM"', 'xcrun simctl boot "${DIBS_DEVICE_SIM}"', 'emulator -avd Pixel_8']) {
+  for (const c of ['xcrun simctl boot 5C1F0A7E-9B2D-4E61-8A34-2D7B90C1E4F5', 'xcrun simctl boot "$DIBS_DEVICE_SIM"', 'xcrun simctl boot "${DIBS_DEVICE_SIM}"', 'emulator -avd Pixel_8']) {
     const r = await hook(w.tools.env, w.tree, c);
     assert.equal(denied(r), 'deny', c);
     assert.match(JSON.parse(r.out).hookSpecificOutput.permissionDecisionReason, /dibs take ios:iphone --boot/, c);

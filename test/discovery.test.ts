@@ -154,7 +154,7 @@ test('inventory overrides: two devices cannot share an id', () => {
 });
 
 test('an old-style inventory with its own device list stays the allow-list and keeps its ids, now with class and state', () => {
-  const old = inv({ devices: [{ id: 'sim', platform: 'ios', type: 'sim', udid: SE }, { id: 'phone', platform: 'ios', type: 'physical', udid: 'NOT-ATTACHED' }] });
+  const old = inv({ devices: [{ id: 'sim', platform: 'ios', type: 'sim', udid: SE }, { id: 'phone', platform: 'ios', type: 'physical', udid: '00008101-0000000000000000' }] });
   const cat = buildCatalog(old, found());
   assert.deepEqual(cat.map((d) => d.id), ['sim', 'phone']);
   assert.deepEqual([byId(cat, 'sim').class, byId(cat, 'sim').state], ['ios:iphone', 'shutdown']);
