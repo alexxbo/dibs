@@ -11,13 +11,16 @@ const lease = { resource: 'x' } as Lease;
 const busy = () => new MachineError('busy', 'busy');
 
 // Source: "take --wait <seconds> that retries without a queue".
-test('takeWaiting retries only busy, until the time is up, and returns on the first success', async () => {
+test('takeWaiting retries only busy and a locked registry, until the time is up, and returns on the first success', async () => {
   let t = 0;
   const sleeps: number[] = [];
   const sleep = async (ms: number) => void (sleeps.push(ms), (t += ms));
   let n = 0;
   const got = await takeWaiting(() => (++n < 3 ? (() => { throw busy(); })() : [lease]), 10, sleep, () => t);
   assert.deepEqual([got.length, n, sleeps], [1, 3, [1000, 1000]]);
+
+  let locks = 0;
+  assert.equal((await takeWaiting(() => { if (++locks < 2) throw new MachineError('registry-locked', 'locked'); return [lease]; }, 10, async () => {}, () => 0)).length, 1);
 
   await assert.rejects(takeWaiting(() => { throw busy(); }, 2, sleep, () => t), (e: MachineError) => e.code === 'busy');
   assert.equal(t, 2000 + 2000, 'gave up at the deadline');

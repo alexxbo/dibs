@@ -189,7 +189,8 @@ async function main(argv: string[]): Promise<number> {
   // neither lists cabled devices nor tolerates a missing tool (exit 8, not "no device matches").
   const warnings: string[] = [];
   // `named` null: everything. `failures` gets the errors of the platforms that did not answer, when the caller reports them
-  // itself; otherwise the first is raised if a selector names nothing in what the others answered.
+  // itself; otherwise the first is raised if a selector names nothing in what the others answered, or with `named` null if
+  // they answered no device at all.
   const discovered = (inv: Inventory, named: string[] | null, failures?: MachineError[]): Inventory => {
     const parts = (named ?? []).flatMap((s) => s.split('|'));
     const classOnly = !!named && named.every(isClassSelector);
@@ -203,7 +204,7 @@ async function main(argv: string[]): Promise<number> {
     );
     const devices = buildCatalog(inv, found.devices);
     if (failures) failures.push(...found.failed);
-    else if (found.failed.length && (named ? !answered(devices) : found.failed.length === platforms.size)) throw found.failed[0]!;
+    else if (found.failed.length && (named ? !answered(devices) : !found.devices.length)) throw found.failed[0]!;
     warnings.push(...found.warnings);
     return { ...inv, devices };
   };
@@ -262,8 +263,13 @@ async function main(argv: string[]): Promise<number> {
     try {
       shut = reap(db, inventory().limits, running, probed, io(), deps.now(), deps);
     } catch (e) {
-      // A reap before a take or a give is a courtesy: the call that follows meets the lock itself.
+      // A reap before a take or a give is a courtesy, so a locked registry does not fail the call.
       if (strict || !(e instanceof MachineError) || e.code !== 'registry-locked') throw e;
+      // It may have claimed a device and not written its end. This process lives on, so the claim is freed here; the row
+      // stays due and the next reap ends the device.
+      if (db.prepare("SELECT 1 FROM leases WHERE owner_type = 'process' AND owner_id = ?").get(thisProcess())) {
+        again(() => tx(db, () => db.prepare("DELETE FROM leases WHERE owner_type = 'process' AND owner_id = ?").run(thisProcess())));
+      }
       return [];
     }
     if (strict && failure) throw failure;
@@ -589,7 +595,8 @@ async function main(argv: string[]): Promise<number> {
           // Only a device dibs booted is shut down.
           teardown: async () => {
             if (leases.length === 0) return;
-            const claimed = tx(db, () => afterGive(db, endRun(db, leases, own, call, deps), values['keep-booted'], deps.now()));
+            // A give too: the command has run, and its exit code must not be lost to one wait for the lock.
+            const claimed = again(() => tx(db, () => afterGive(db, endRun(db, leases, own, call, deps), values['keep-booted'], deps.now())));
             if (claimed.length) shutdownRows(db, claimed, io(), deps.now());
           },
         };

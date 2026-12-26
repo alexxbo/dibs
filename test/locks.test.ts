@@ -3,10 +3,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { join } from 'node:path';
+import { existsSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { doctor } from '../src/doctor.ts';
 import { adopt, openRegistry, take, type BootPlan, type Deps, type Owner } from '../src/registry.ts';
-import { cli, cliHome, code, errorJson, expectExit, inv, setup, stubTools } from './helpers.ts';
+import { cli, cliHome, code, errorJson, expectExit, inv, json, setup, stubTools, until } from './helpers.ts';
 
 const run1: Owner = { type: 'run', id: '101' };
 
@@ -79,14 +80,12 @@ test('a take answers also when the boot records change under every probe', () =>
   assert.equal(probes, 3, 'the third probe is made under the lock');
 });
 
-// Holds the write lock of a registry longer than a dibs call waits for it (15 s), then lets go.
-async function whileLocked<T>(homes: string[], start: () => T): Promise<T> {
+// Holds the write lock of the registries until `during` returns.
+async function whileLocked(homes: string[], during: () => Promise<unknown>): Promise<void> {
   const holders = homes.map((h) => new DatabaseSync(join(h, 'leases.db')));
   for (const db of holders) db.exec('BEGIN IMMEDIATE');
   try {
-    const started = start();
-    await new Promise((res) => setTimeout(res, 17_000));
-    return started;
+    await during();
   } finally {
     for (const db of holders) {
       db.exec('ROLLBACK');
@@ -94,6 +93,7 @@ async function whileLocked<T>(homes: string[], start: () => T): Promise<T> {
     }
   }
 }
+const sleep = (ms: number) => new Promise((res) => setTimeout(res, ms));
 
 test('CLI: take --wait and give get through a lock that outlasts one wait, a take without --wait exits 11', async () => {
   const { env } = stubTools({ iosBooted: ['SIM-UDID'] });
@@ -104,24 +104,38 @@ test('CLI: take --wait and give get through a lock that outlasts one wait, a tak
   expectExit(await run(booted, ['take', 'phone']), 0);
   other(booted, (db) => db.exec("INSERT INTO booted (key, resource, platform, booted_at, due) VALUES ('SIM-UDID', 'sim', 'ios', '2999-01-01T00:00:00Z', 0)"));
 
-  const calls = await whileLocked([home, booted], () => [
-    run(home, ['give', 'phone']),
-    run(home, ['take', 'port', '--wait', '60']),
-    run(booted, ['give', 'phone']),
-    run(home, ['take', 'port']),
-  ]);
-  const [give, waiting, giveBooted, plain] = await Promise.all(calls);
-  expectExit(give!, 0);
-  expectExit(waiting!, 0);
-  expectExit(giveBooted!, 0);
-  expectExit(plain!, 11);
+  let calls: ReturnType<typeof run>[] = [];
+  await whileLocked([home, booted], async () => {
+    calls = [run(home, ['give', 'phone']), run(home, ['take', 'port', '--wait', '60']), run(booted, ['give', 'phone'])];
+    expectExit(await run(home, ['take', 'port']), 11);
+    await sleep(2_000); // the calls started before it have used up their first wait too
+  });
+  for (const r of await Promise.all(calls)) expectExit(r, 0);
 });
 
 test('CLI: a registry that stays locked while the first call after an upgrade adds its tables exits 11', async () => {
   const home = cliHome();
   openRegistry(home).exec('DROP TABLE open_calls'); // a registry of dibs 0.2.1
-  const [call] = await whileLocked([home], () => [cli(home, ['list'])]);
-  const r = await call!;
-  expectExit(r, 11);
-  assert.equal(errorJson(r).error, 'registry-locked');
+  await whileLocked([home], async () => {
+    const r = await cli(home, ['list']);
+    expectExit(r, 11);
+    assert.equal(errorJson(r).error, 'registry-locked');
+  });
+});
+
+// Source: review of the same change; `run` gives back as `give` does, after a command that must not run twice.
+test('CLI: the end of dibs run gets through a lock that outlasts one wait and keeps the exit code of the command', async () => {
+  const { env } = stubTools({});
+  const home = cliHome();
+  const started = join(home, 'started');
+  const go = join(home, 'go');
+  const command = ['/bin/sh', '-c', ': > "$1"; i=0; while [ ! -e "$2" ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done; exit 7', 'sh', started, go];
+  const call = cli(home, ['run', '--take', 'phone', '--run', '1', '--', ...command], { env });
+  await until('the command runs', () => existsSync(started));
+  await whileLocked([home], async () => {
+    writeFileSync(go, '');
+    await sleep(17_000); // past the first wait of the give, inside the second
+  });
+  expectExit(await call, 7);
+  assert.deepEqual(json(await cli(home, ['list'], { env })).leases, []);
 });

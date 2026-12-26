@@ -6,7 +6,8 @@ import { chmodSync, mkdirSync, rmSync, readFileSync, writeFileSync } from 'node:
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { cli, errorJson, expectExit, json, scratch, stubDiscovery } from './helpers.ts';
+import { DatabaseSync } from 'node:sqlite';
+import { cli, errorJson, expectExit, json, scratch, stubDiscovery, stubLifecycle, until } from './helpers.ts';
 
 const fixture = (name: string) => readFileSync(fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url)), 'utf8');
 const SE = '7DFC7024-088F-46B6-80D2-15216D206FA6';
@@ -227,4 +228,62 @@ test('CLI: a broken simctl does not fail take of an emulator by AVD name, and en
   expectExit(sh, 0);
   assert.match(sh.stderr, /ios not listed/);
   assert.doesNotMatch(sh.stdout, /not listed/);
+});
+
+// Source: review of the same change; a missing tool is only a warning, so it must not hide that nothing could be listed.
+test('CLI: devices exits 8 when simctl fails and there are no Android tools, so it could list nothing', async () => {
+  const { dibs, script, tools } = machine();
+  script('xcrun', 'echo "CoreSimulator is broken" >&2; exit 1');
+  rmSync(join(tools.bin, 'adb'));
+  rmSync(join(tools.bin, 'emulator'));
+  expectExit(await dibs(['devices']), 8);
+});
+
+// Source: audit finding cli-3 and its review: a take by udid works with a broken adb, and the command is told what it
+// is not given.
+test('CLI: run --take by udid with a broken adb starts the command and names the platform it could not list', async () => {
+  const { dibs, script } = machine();
+  expectExit(await dibs(['take', 'Pixel_10', '--run', 'a']), 0);
+  script('adb', 'echo "cannot connect to daemon" >&2; exit 1');
+  const r = await dibs(['run', '--take', SE, '--run', 'a', '--', '/usr/bin/env']);
+  expectExit(r, 0);
+  assert.match(r.stdout, new RegExp(`=${SE}$`, 'm'));
+  assert.match(r.stderr, /android not listed: adb probe failed/);
+});
+
+// Source: review of the same change; the look for what else the owner holds asks simctl again.
+test('CLI: run --take keeps the variables of its device when the second look at its platform fails', async () => {
+  const { home, dibs, script, tools } = machine();
+  expectExit(await dibs(['take', 'Pixel_10', '--run', 'a']), 0);
+  const seen = join(home, 'listed');
+  script('xcrun', `if [ "$*" = "simctl list -j" ]; then [ -e "${seen}" ] && exit 1; : > "${seen}"; cat "${join(tools.bin, 'data', 'simctl.json')}"; else cat "${join(tools.bin, 'data', 'booted.json')}"; fi`);
+  const r = await dibs(['run', '--take', SE, '--run', 'a', '--', '/usr/bin/env']);
+  expectExit(r, 0);
+  assert.match(r.stdout, new RegExp(`=${SE}$`, 'm'));
+});
+
+// Source: review of the same change; a reap that claims an idle device and then cannot write its end must not leave it
+// leased to the live call.
+test('CLI: take --wait gets the idle device that its own reap could not record as shut down', async () => {
+  const m = stubLifecycle({
+    simctl: JSON.parse(fixture('simctl-list.json')),
+    capabilities: JSON.parse(fixture('capabilities.json')),
+    xctrace: fixture('xctrace-devices.txt'),
+    avds: [],
+  });
+  const home = scratch();
+  const dibs = (args: string[]) => cli(home, args, { env: m.env });
+  expectExit(await dibs(['take', SE, '--boot', '--run', 'a']), 0);
+  expectExit(await dibs(['give', '--run', 'a', '--keep-booted']), 0);
+  const db = new DatabaseSync(join(home, 'leases.db'));
+  db.exec("UPDATE booted SET idle_since = '2000-01-01T00:00:00Z'");
+  m.set('hold-shutdown.txt');
+  const call = dibs(['take', SE, '--wait', '30', '--run', 'b']);
+  await until('the reap shuts the device down', () => /simctl shutdown/.test(m.callLog()));
+  db.exec('BEGIN IMMEDIATE');
+  rmSync(join(m.state, 'hold-shutdown.txt'));
+  await new Promise((res) => setTimeout(res, 17_000)); // past the wait of the write that records the shutdown
+  db.exec('ROLLBACK');
+  db.close();
+  expectExit(await call, 0);
 });
