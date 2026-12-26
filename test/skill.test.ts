@@ -202,3 +202,20 @@ test('the launch commands of the skill reach each tool with the leased device an
     'adb -s emulator-5554 shell monkey -p com.example.demo 1',
   ]);
 });
+
+// Source: after an upgrade the agents keep reading the old skill, so doctor says so.
+test('doctor reports an installed skill that differs from the shipped one, until it is installed again', async () => {
+  const [home, h] = [scratch(), scratch('dibs fake home ')];
+  const env = { ...stubTools({}).env, HOME: h };
+  const doctor = () => cli(home, ['doctor'], { env });
+  expectExit(await doctor(), 0); // nothing installed: nothing is old
+  await run(home, h, ['install']);
+  writeFileSync(join(claude(h), '.DS_Store'), 'finder');
+  expectExit(await doctor(), 0);
+  writeFileSync(join(claude(h), 'SKILL.md'), 'the skill of an older dibs\n');
+  const r = await doctor();
+  expectExit(r, 10);
+  assert.deepEqual(json(r).findings.map((f: { kind: string; detail: unknown }) => [f.kind, f.detail]), [['stale-skill', { target: claude(h) }]]);
+  await run(home, h, ['install']);
+  expectExit(await doctor(), 0);
+});

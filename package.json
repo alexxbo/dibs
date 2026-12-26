@@ -1,10 +1,10 @@
 {
   "name": "dibs-cli",
-  "version": "0.1.0",
+  "version": "0.0.0-dev",
   "description": "Keep coding agents on one Mac off the same simulator, emulator or port",
   "license": "MIT",
   "type": "module",
-  "bin": { "dibs": "dist/cli.js" },
+  "bin": { "dibs": "dist/bin.js" },
   "files": ["dist", "skills", "inventory.example.yaml", "CHANGELOG.md"],
   "engines": { "node": ">=24" },
   "repository": { "type": "git", "url": "git+https://github.com/alexxbo/dibs.git" },
@@ -12,15 +12,16 @@
   "homepage": "https://github.com/alexxbo/dibs#readme",
   "keywords": ["simulator", "emulator", "ios", "android", "lease", "agents", "cli"],
   "scripts": {
-    "build": "rm -rf dist && tsc -p tsconfig.build.json && chmod +x dist/cli.js",
+    "build": "rm -rf dist && tsc -p tsconfig.build.json && chmod +x dist/bin.js",
     "test": "node --disable-warning=ExperimentalWarning --test --test-force-exit 'test/*.test.ts'",
     "test:real": "DIBS_REAL_DEVICES=1 node --disable-warning=ExperimentalWarning --test --test-concurrency=1 'test/real/*.test.ts'",
     "typecheck": "tsc",
-    "prepack": "npm run build"
+    "prepare": "scripts/prepare.sh"
   },
   "dependencies": {
     "yaml": "^2.8.0"
   },
+  "bundleDependencies": ["yaml"],
   "devDependencies": {
     "@types/node": "^24.0.0",
     "typescript": "^5.9.0"

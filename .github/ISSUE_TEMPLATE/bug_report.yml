@@ -13,8 +13,8 @@ body:
     id: version
     attributes:
       label: dibs version
-      description: Run `npm ls -g dibs-cli` or `brew info dibs`.
-      placeholder: 0.1.0
+      description: Run `dibs --version`; for 0.3.0 and older, `brew info dibs` or `npm ls -g dibs-cli`. For a build from source, which says 0.0.0-dev, add the commit.
+      placeholder: 0.4.0
     validations:
       required: true
   - type: input

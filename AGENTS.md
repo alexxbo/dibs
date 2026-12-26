@@ -1,9 +1,10 @@
 # dibs — notes for coding agents
 
-dibs is a macOS CLI (Node.js 24+, TypeScript compiled to `dist/cli.js`, npm package `dibs-cli`, command `dibs`). It keeps exclusive leases of simulators, emulators, devices and ports in one SQLite registry.
+dibs is a macOS CLI (Node.js 24+, TypeScript compiled to `dist/`, command entry `dist/bin.js`, npm package `dibs-cli`, command `dibs`). It keeps exclusive leases of simulators, emulators, devices and ports in one SQLite registry.
 
 ## Layout
 
+- `src/bin.ts` — the command's entry: the Node version check, then `cli.ts`.
 - `src/cli.ts` — argument parsing, JSON output, exit codes. `src/errors.ts` — error codes and their exit codes (one per
   cause). `src/registry.ts` — schema migration, leases (all-or-none `take`, `take --wait`, `give`, `list`, `adopt`) and the
   sweep of dead owners. `src/owner.ts` — default owner (git worktree root, else process pid plus start time).
@@ -19,8 +20,8 @@ dibs is a macOS CLI (Node.js 24+, TypeScript compiled to `dist/cli.js`, npm pack
 - `src/boot.ts` — boot and shutdown of a device, console ports. `src/lifecycle.ts` — the table of devices dibs booted,
   the cap and memory budget, idle `reap`. `src/hygiene.ts` — `doctor`'s read of unavailable simulators and unusable
   runtime images.
-- `test/` — `node:test` files run directly from the sources; `scripts/` — release notes, the Homebrew formula bump and
-  its install check (GitHub runners only);
+- `test/` — `node:test` files run directly from the sources; `scripts/` — release notes, the Homebrew formula bump,
+  its install check (GitHub runners only) and npm's `prepare`;
   `packaging/dibs.rb` — the formula seed the release workflow copies into the tap on every stable release.
 - `.github/workflows` — `ci.yml` (tests, typecheck, build, packed install), `formula.yml` (installs the formula on a
   pull request that changes the packaging), `release.yml` (a `v*` tag on `main` publishes a release with the npm

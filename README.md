@@ -55,16 +55,18 @@ dibs skill install       # tells your coding agents to use dibs
 
 The second command writes a skill, a short instruction file that Claude Code, Codex, Cursor, Gemini CLI and other agents read. It changes no file of your projects. If your agent runs in a sandbox, read [Sandboxes](#sandboxes) first.
 
-dibs is not on npm yet, and the npm package named `dibs` is a different tool: the package of this one is `dibs-cli`, and it installs the command `dibs`. To install without Homebrew, use the tarball of a [release](https://github.com/alexxbo/dibs/releases):
+dibs is not on npm yet, and the npm package named `dibs` is a different tool: the package of this one is `dibs-cli`, and it installs the command `dibs`. The name `dibs-cli` on npm holds at most a placeholder that installs no command, so do not install it by that name. To install without Homebrew, use the tarball of a [release](https://github.com/alexxbo/dibs/releases):
 
 ```sh
-npm install -g https://github.com/alexxbo/dibs/releases/download/v<version>/dibs-cli-<version>.tgz
+npm install -g --allow-remote=all https://github.com/alexxbo/dibs/releases/download/v<version>/dibs-cli-<version>.tgz
 ```
+
+npm 12 and later refuse a package from a URL without `--allow-remote=all`.
 
 ### Requirements
 
 - macOS.
-- Node.js 24 or later. Homebrew installs it together with dibs. The registry uses the built-in `node:sqlite`, so there is no native dependency.
+- Node.js 24 or later. Homebrew installs it together with dibs; on an older Node, dibs says so and exits 1. The registry uses the built-in `node:sqlite`, so there is no native dependency.
 - For iOS Simulators: Xcode.
 - For Android emulators: the Android platform tools and the Android Emulator package. `adb` must be on your `PATH`.
   dibs finds `emulator` in the SDK folder (`ANDROID_HOME`, `ANDROID_SDK_ROOT`, else `~/Library/Android/sdk`), but runs
@@ -97,7 +99,7 @@ dibs skill remove             # deletes it again; --dry-run works here too
 It writes `~/.agents/skills/dibs` (read by Codex, Gemini CLI, OpenCode, GitHub Copilot and Cursor) and
 `~/.claude/skills/dibs` (Claude Code). A folder of that name that differs from the shipped skill is moved to
 `~/.machine/skill-backups` first (`$DIBS_HOME/skill-backups`), on install and on remove. Run `dibs skill install`
-again after an upgrade to refresh it. No file of any project changes.
+again after an upgrade to refresh it; `dibs doctor` reports an installed skill that differs from the shipped one. No file of any project changes.
 
 The skill tells the agent to run `dibs take --boot`, to use only the udid, serial and ports it gets back from `dibs env`,
 never to boot or create a device by hand, and to run `dibs give` when it is done. The agent passes `--run <id>` when
@@ -181,7 +183,7 @@ dibs give --keep-booted                   # give back, leave what dibs booted ru
 dibs reap                                 # shut down what dibs booted and nobody held for limits.idle_minutes
 dibs prune                                # drop the leases of dead owners now (take, list and doctor do it too)
 dibs run --take ios:iphone --boot -- npm run e2e   # leases and boots for the command, ends them after it
-dibs doctor [--fix]                       # sweep dead owners, flag old leases and pool slots, unleased devices, unavailable simulators, unusable runtime images
+dibs doctor [--fix]                       # sweep dead owners, flag old leases and pool slots, unleased devices, unavailable simulators, unusable runtime images, an old agent skill
 dibs doctor --delete-unavailable --delete-stale-runtimes   # delete what doctor flagged (each flag deletes one kind)
 dibs list                                 # leases and pool holders
 dibs devices                              # discovered devices with class, boot state, serial and lease
@@ -484,8 +486,8 @@ listed or pinned twice, or when a udid, AVD name or number is not one that dibs 
 
 ### JSON shapes
 
-Three commands print text instead: `env --format sh` prints shell exports, `--help` the usage text, and `run` prints the
-command's own output. `dibs` without a command also prints the usage text, and exits 1.
+Four commands print text instead: `env --format sh` prints shell exports, `--help` the usage text, `--version` the
+version, and `run` prints the command's own output. `dibs` without a command also prints the usage text, and exits 1.
 
 Success prints JSON on stdout:
 
@@ -500,7 +502,7 @@ Success prints JSON on stdout:
 - `save` prints `{ "resource", "state", "serial" }`; `state` is `dibs_headless` or `dibs_window`.
 - `env` prints `{ "owner", "devices": [ { "id", "platform", "type", "udid"?, "avd"?, "serial"?, "booted_serial"? } ], "ports": [ { "port", "derived_from" } ] }`; with `--format sh` it prints `export` lines, after one `unset` line for the `DIBS_DEVICE_*`, `DIBS_SERIAL_*`, `DIBS_PORT` and `DIBS_PORT_PLUS_*` variables of the caller that the owner no longer holds. Two held ids that differ only in case or punctuation would share a variable: neither is set, and `dibs` says so on stderr.
 - `reap` prints `{ "shutdown": [ { "resource", "ok", "error"? } ] }`.
-- `doctor` prints `{ "swept": [...], "fixed": [...], "freed_slots"?: [<pool slot, as in list>], "deleted"?: [ { "kind", "id" } ], "findings": [ { "kind", "resource"?, "message", "detail"? } ] }` and exits 10 while there are findings. `deleted` is there when a delete flag had something to delete, and lists only what is gone: it is empty when every delete failed.
+- `doctor` prints `{ "swept": [...], "fixed": [...], "freed_slots"?: [<pool slot, as in list>], "deleted"?: [ { "kind", "id" } ], "findings": [ { "kind", "resource"?, "message", "detail"? } ] }` and exits 10 while there are findings. `deleted` is there when a delete flag had something to delete, and lists only what is gone: it is empty when every delete failed. The kind `stale-skill` names an installed agent skill that differs from the shipped one, with `detail` `{ target }`.
 - `prune` prints `{ "leases": [...] }` with the leases of dead owners it dropped.
 - `skill install|remove` prints `{ "dry_run": <true with --dry-run, else false>, "skill": [ { "target", "action", "backup" } ] }`; `action` is `install`, `update`, `remove`, `unchanged` or `absent`, and `backup` is the moved folder or null.
 - `disk` prints `{ "path", "free_gb", "dispatch_min_gb", "run_min_gb", "dispatch_ok", "run_ok" }`.
@@ -557,7 +559,14 @@ A `--run` lease does not end with its process. If the script is killed before it
 npm install
 npm test
 npm run typecheck
-npm run build    # compiles src to dist/cli.js
+npm run build    # compiles src to dist/; the command is dist/bin.js
+```
+
+To install the latest source without a release, pass `--install-links`: without it the install stops, because npm would
+leave the global command as a link to a temporary folder that it deletes. npm 12 and later also need `--allow-git=all`.
+
+```sh
+npm install -g --install-links --allow-git=all git+https://github.com/alexxbo/dibs.git
 ```
 
 ## Support

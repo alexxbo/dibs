@@ -15,11 +15,12 @@ jobs:
     outputs:
       homebrew: ${{ steps.version.outputs.homebrew }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           # The version step needs main's history.
           fetch-depth: 0
-      - uses: actions/setup-node@v4
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
           cache: npm
@@ -50,6 +51,9 @@ jobs:
         # The tag is the only source of the version.
         run: |
           npm pkg set version="$VERSION"
+          # npm ci already built dist/. A "prepare" left in the tarball makes newer npm ask each user to approve a
+          # script that the tarball does not carry.
+          npm pkg delete scripts.prepare
           mkdir dist-release
           npm pack --pack-destination dist-release
           (cd dist-release && shasum -a 256 "dibs-cli-$VERSION.tgz" > "dibs-cli-$VERSION.tgz.sha256")
@@ -74,7 +78,9 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - name: Fill the formula
         env:
           GH_TOKEN: ${{ github.token }}

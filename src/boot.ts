@@ -43,7 +43,7 @@ export function realBootIo(emulatorBin: string, stop: AbortSignal): BootIo {
     slowTool: (tool, cmd, args, ok, limitMs) => runUntil(tool, cmd, args, ok, limitMs, stop),
     startEmulator: (args, logPath) => {
       if (existsSync(logPath)) renameSync(logPath, `${logPath}.1`);
-      const fd = openSync(logPath, 'a');
+      const fd = openSync(logPath, 'a', 0o600);
       let exited = false;
       const child = spawn(emulatorBin, args, { detached: true, stdio: ['ignore', fd, fd] });
       closeSync(fd);

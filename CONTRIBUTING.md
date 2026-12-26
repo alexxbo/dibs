@@ -9,7 +9,7 @@ You need macOS and Node.js 24 or later.
 
 ```sh
 npm install
-npm run build    # compiles src to dist/cli.js
+npm run build    # compiles src to dist/; the command is dist/bin.js
 ```
 
 ## Test
@@ -57,7 +57,8 @@ rerun: read its log.
 ## Releases
 
 A maintainer moves *Unreleased* under the new version in `CHANGELOG.md`, then pushes a tag `vX.Y.Z` (a tag with a `-`
-is a pre-release). The tag is the only source of the version. The workflow refuses a tag of another form or on a commit
+is a pre-release). The tag is the only source of the version; `package.json` says `0.0.0-dev`, so a build from source
+cannot pass for a release. The workflow refuses a tag of another form or on a commit
 that is not on `main`, attaches the npm tarball to a GitHub release and updates the Homebrew formula.
 
 The formula is updated for a stable version only, and only when that version is not lower than the one in the tap. Before

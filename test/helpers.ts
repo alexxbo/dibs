@@ -73,8 +73,8 @@ const running = new Set<Promise<Run>>(); // dibs calls that have not ended
 // `detached` gives dibs a process group of its own, `spawned` gets the process, for a test that signals either.
 export function cli(home: string, args: string[], opts: { env?: Record<string, string>; cwd?: string; detached?: boolean; spawned?: (p: ChildProcess) => void } = {}): Promise<Run> {
   const call = new Promise<Run>((resolve) => {
-    // No Android SDK or AVD folder of the real machine: discovery reads only this scratch home.
-    const base = { ...process.env, DIBS_HOME: home, MACHINE_HOME: home, MACHINE_POOLS_HELD: '', ANDROID_HOME: join(home, 'no-sdk'), ANDROID_SDK_ROOT: join(home, 'no-sdk'), ANDROID_AVD_HOME: join(home, 'avd') };
+    // No Android SDK, AVD folder or installed skill of the real machine: dibs reads only this scratch home.
+    const base = { ...process.env, HOME: join(home, 'user'), DIBS_HOME: home, MACHINE_HOME: home, MACHINE_POOLS_HELD: '', ANDROID_HOME: join(home, 'no-sdk'), ANDROID_SDK_ROOT: join(home, 'no-sdk'), ANDROID_AVD_HOME: join(home, 'avd') };
     const p = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', cliPath, ...args], {
       env: { ...base, ...opts.env },
       cwd: opts.cwd ?? tmpdir(),
