@@ -330,17 +330,19 @@ export function runOwner(deps: Pick<Deps, 'processStart' | 'runs'>): Owner | nul
 }
 
 // The leases whose owner is gone.
-// A checkout owner dies with its path, but not while its volume is detached; a process owner with its process. A lease outlives that process while a dibs call uses it: a run that
-// named it in --take, a run whose command was answered with it, or a boot. The command of a run that is named in --take counts too: it goes on
-// when its dibs is killed. Run and human leases never die by themselves.
+// A checkout owner dies with its path, but not while its volume is detached; a process owner dies with its process. A lease outlives that
+// process while a dibs call uses it: a run that named it in --take, a run whose command was answered with it, or a boot. A run whose dibs
+// was killed goes on while its command does. Run and human leases never die by themselves.
 // A dibs killed while it shut a device down leaves its lease and a due row. Without that lease a take or an adopt could hand out a device
 // that is still shutting down, so it goes only on the platforms in `ends`: there the caller claims each due device again, or drops its row, in this transaction.
 export function deadLeases(db: DatabaseSync, deps: Pick<Deps, 'pathExists' | 'processStart'>, ends: Set<Platform>): Lease[] {
   const keep = new Set(bootRows(db).filter((r) => r.due === 1 && !ends.has(r.platform)).map((r) => r.resource));
-  const commands = db.prepare('SELECT command FROM run_commands WHERE resource = ?');
+  const commands = db.prepare('SELECT command FROM run_commands WHERE resource = ? OR call = ?');
+  const goesOn = (resource: string, call: string) =>
+    !processGone(call, deps.processStart) || (commands.all(resource, call) as { command: string }[]).some((c) => groupRuns(c.command, deps.processStart));
+  // '' is no call: it finds the command of a killed run whose own row a later call of the owner has dropped.
   const used = (resource: string) =>
-    [...openCalls(db, resource).map((c) => c.call), ...marks(db, resource).flatMap((m) => m.split(','))].some((call) => !processGone(call, deps.processStart)) ||
-    (commands.all(resource) as { command: string }[]).some((c) => groupRuns(c.command, deps.processStart));
+    [...openCalls(db, resource).map((c) => c.call), ...marks(db, resource).flatMap((m) => m.split(',')), ''].some((call) => goesOn(resource, call));
   const volume = db.prepare('SELECT mount FROM lease_volumes WHERE resource = ?');
   const mount = (l: Lease) => (volume.get(l.resource) as { mount: string } | undefined)?.mount;
   return (db.prepare("SELECT * FROM leases WHERE owner_type IN ('checkout', 'process')").all() as Lease[]).filter((l) => {

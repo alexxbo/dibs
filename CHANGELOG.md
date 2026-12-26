@@ -180,10 +180,10 @@ All notable changes to this project are documented here. The format follows
 - The first call after an upgrade exits 11, not 1 with a SQLite error, when the registry stays locked.
 - Outside git, a loaded Mac whose `ps` takes more than 5 seconds no longer refuses the call: the owner lookup waits up to 30 seconds.
 - The agent skill and the README say what to do on exit 11. Run `dibs skill install` again after the upgrade to get the new skill.
-- Outside git, a `dibs run --take` keeps its leases until its command ends, also when the script that started it has ended. Before, the
-  leases ended with the script, and another owner got the device while the command still used it. The script's other leases
-  still end with the script. A `dibs run --take` whose script ended before dibs could read it now owns its leases itself. A `take --boot`
-  whose script ends during the boot keeps its leases until it has answered.
+- Outside git, a `dibs run --take` keeps its leases until its command ends, also when the script that started it has ended, and also
+  while it still waits or boots. In 0.3.0 the leases ended with the script, and another owner could get the device while the command
+  used it. The script's other leases still end with the script. A `dibs run --take` whose script ended before dibs could read it now
+  owns its leases itself. A `take --boot` whose script ends during the boot keeps its leases until it has answered.
 - Outside git, `dibs env`, `take`, `give`, `save`, `adopt` and `run` without an owner flag, called by the command of a `dibs run --take`,
   now have the owner of that run, as inside a git worktree: they see its leases. Before, `env` was empty, `take` of the run's own
   device was busy, and `give` gave back nothing. **What such a command takes itself now stays leased until both the run and

@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { sweep, take, type BootPlan } from '../src/registry.ts';
+import { noteCommand, sweep, take, type BootPlan } from '../src/registry.ts';
 import { cli, cliHome, cliPath, errorJson, expectExit, inv, json, scratch, setup, stubLifecycle } from './helpers.ts';
 
 const SIM = '7DFC7024-088F-46B6-80D2-15216D206FA6'; // a simulator of the recorded list
@@ -190,11 +190,14 @@ function script() {
   const START = 'Tue Dec 22 10:00:00 2026';
   const live = new Set([10, 20, 21]);
   const { db, deps } = setup({ processStart: (pid) => (live.has(pid) ? START : null) });
-  const phone = (runs: string[], plan?: BootPlan) => take(db, inv, { type: 'process', id: `10:${START}` }, ['iphone-real'], null, { ...deps, runs }, plan);
+  const phone = (runs: string[], plan?: BootPlan, resource = 'iphone-real') => take(db, inv, { type: 'process', id: `10:${START}` }, [resource], null, { ...deps, runs }, plan);
   return {
     take: () => phone([]),
-    commandTakes: (run: number) => phone([`${run}:${START}`]),
-    run: (run: number) => phone([], { limits: inv.limits, boot: false, call: `${run}:${START}`, targets: [], created: [], rows: [] }),
+    commandTakes: (run: number, resource?: string) => phone([`${run}:${START}`], undefined, resource),
+    run: (run: number, command?: number) => {
+      const leases = phone([], { limits: inv.limits, boot: false, call: `${run}:${START}`, targets: [], created: [], rows: [] });
+      if (command) noteCommand(db, leases, `${run}:${START}`, `${command}:${START}`);
+    },
     end: (pid: number) => live.delete(pid),
     swept: () => sweep(db, deps).map((l) => l.resource),
   };
@@ -225,3 +228,20 @@ for (const first of ['script', 'command']) {
     assert.deepEqual(s.swept(), ['iphone-real']);
   });
 }
+
+// A command goes on when its dibs gets SIGKILL: it leads a process group of its own.
+test('what the command of a run took stays while that command runs, also when the dibs of the run was killed', async () => {
+  const s = script();
+  const command = spawn('sleep', ['30'], { detached: true, stdio: 'ignore' });
+  try {
+    s.run(20, command.pid);
+    s.commandTakes(20, 'port');
+    s.end(10);
+    s.end(20);
+    assert.deepEqual(s.swept(), []);
+  } finally {
+    command.kill('SIGKILL');
+    await once(command, 'exit');
+  }
+  assert.deepEqual(s.swept(), ['iphone-real', 'port:19000']);
+});
