@@ -194,3 +194,37 @@ test('CLI: a listed device that discovery does not find has class null, a name a
   assert.deepEqual([sim!.class, sim!.state], ['ios:iphone', 'shutdown']);
   assert.deepEqual([tablet!.class, tablet!.name, tablet!.state], [null, 'tablet', 'unknown']);
 });
+
+// Source: audit finding cli-3: the tools of the platform a call does not use must not decide whether it works.
+test('CLI: a broken adb does not fail take, env, devices and adopt of an iOS simulator by udid', async () => {
+  const { dibs, script } = machine();
+  script('adb', 'echo "cannot connect to daemon" >&2; exit 1');
+  expectExit(await dibs(['take', SE, '--run', 'a']), 0);
+  expectExit(await dibs(['take', 'port', '--run', 'p']), 0);
+  expectExit(await dibs(['env', '--run', 'p']), 0);
+  const env = await dibs(['env', '--run', 'a']);
+  expectExit(env, 0);
+  assert.equal(json(env).devices[0].udid, SE);
+  const devices = await dibs(['devices']);
+  expectExit(devices, 0);
+  assert.match(json(devices).warnings.join(), /android not listed: adb probe failed/);
+  assert.ok(json(devices).devices.some((d: { id: string }) => d.id === SE));
+  expectExit(await dibs(['adopt', PRO_MAX_2, '--run', 'a']), 0);
+  // What only the broken platform could answer is still its error, never "not a known device".
+  for (const selector of ['Pixel_10', 'android:phone', `ios:iphone|Pixel_10`]) expectExit(await dibs(['take', selector, '--run', 'b']), 8);
+});
+
+test('CLI: a broken simctl does not fail take of an emulator by AVD name, and env names the platform it could not list', async () => {
+  const { dibs, script } = machine();
+  expectExit(await dibs(['take', SE, '--run', 'a']), 0);
+  script('xcrun', 'echo "CoreSimulator is broken" >&2; exit 1');
+  expectExit(await dibs(['take', 'Pixel_10', '--run', 'a']), 0);
+  const env = await dibs(['env', '--run', 'a']);
+  expectExit(env, 0);
+  assert.deepEqual(json(env).devices.map((d: { id: string }) => d.id), ['Pixel_10']);
+  assert.match(json(env).warnings.join(), /ios not listed: simctl probe failed/);
+  const sh = await dibs(['env', '--run', 'a', '--format', 'sh']);
+  expectExit(sh, 0);
+  assert.match(sh.stderr, /ios not listed/);
+  assert.doesNotMatch(sh.stdout, /not listed/);
+});

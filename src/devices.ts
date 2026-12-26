@@ -4,7 +4,8 @@ import { MachineError } from './errors.ts';
 
 export type Platform = 'ios' | 'android';
 const TIMEOUT_MS = 10_000;
-// One call's probes share this budget, kept under the 15 s other callers wait for the registry lock (the probes run under it).
+// One call's probes share this budget, kept under the 15 s other callers wait for the registry lock: the few probes made under it
+// (probeAndLock, endLeftRunning) must end before a waiting call gives up.
 export const PROBE_BUDGET_MS = 12_000;
 export const probeDeadline = (): number => Date.now() + PROBE_BUDGET_MS;
 
@@ -15,7 +16,10 @@ export function run(tool: string, cmd: string, args: string[], okStatuses: numbe
   const timeoutMs = Math.min(limitMs, deadline - Date.now());
   if (timeoutMs <= 0) throw new MachineError('probe-failed', `${tool} probe timeout: the probes of this call used up their ${PROBE_BUDGET_MS / 1000}s`, { tool, kind: 'timeout' });
   const group = { detached: ownGroup };
-  return answerOf(tool, cmd, args, okStatuses, timeoutMs, spawnSync(cmd, args, { encoding: 'utf8', timeout: timeoutMs, stdio: ['ignore', 'pipe', 'pipe'], ...group }));
+  // SIGKILL: spawnSync waits for the tool to end, so one that ignores SIGTERM would pass its limit. The 1 MiB that spawnSync
+  // keeps by default is less than simctl answers on a Mac with many simulators.
+  const limits = { timeout: timeoutMs, killSignal: 'SIGKILL' as const, maxBuffer: 64 * 1024 * 1024 };
+  return answerOf(tool, cmd, args, okStatuses, timeoutMs, spawnSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...limits, ...group }));
 }
 
 // For a tool that can take minutes. spawnSync holds back every signal to dibs until the tool ends; this ends the tool when `stop` aborts.
@@ -109,7 +113,7 @@ export function runningEmulators(deadline?: number, timeoutMs = TIMEOUT_MS): Map
       }
       if (!listed().includes(serial)) break;
       if (Date.now() >= until) throw silent;
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100); // a take probes inside a transaction, which cannot await
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100); // a take can probe inside a transaction, which cannot await
     }
   }
   return out;

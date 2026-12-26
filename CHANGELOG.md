@@ -128,6 +128,16 @@ All notable changes to this project are documented here. The format follows
 - A new dibs home folder is created for your account only (0700), with `leases.db` and the emulator logs 0600. An existing
   folder keeps its mode: `chmod -R go= ~/.machine` closes it.
 - `SECURITY.md` states the trust model: every caller of one registry can name any owner.
+- A slow `simctl`, `adb` or `lsof` no longer makes other calls exit 11: `take`, `adopt` and `doctor` ask them before they lock the
+  registry. `take --wait` retries a registry that stayed locked, and `give` tries it once more.
+- A broken or hung `adb` no longer fails a call that only needs iOS devices, such as `take <udid>`, `adopt`, `env` and `devices`,
+  and a broken `simctl` no longer fails one that only needs Android. `devices` and `env` name the platform they could not list:
+  `env` adds a `warnings` list to its JSON, and `env --format sh` prints it on stderr. `doctor` still checks the platform that
+  answers. `take --boot` still needs both platforms to count the running devices.
+- A tool that ignores SIGTERM is now ended at its time limit, and a `simctl` answer over 1 MiB is no longer reported as a timeout.
+- The first call after an upgrade exits 11, not 1 with a SQLite error, when the registry stays locked.
+- Outside git, a loaded Mac whose `ps` takes more than 5 seconds no longer refuses the call: the owner lookup waits up to 30 seconds.
+- The agent skill and the README say what to do on exit 11. Run `dibs skill install` again after the upgrade to get the new skill.
 - For contributors: `npm run test:real` no longer boots and shuts down a simulator or emulator that somebody else holds. It now
   uses your own dibs registry, so it leases each device before it boots it, keeps the limits of your `inventory.yaml`, and skips a
   device that dibs refuses.

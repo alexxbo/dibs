@@ -225,3 +225,34 @@ export function discover(platforms: Set<Platform>, io: Io, tolerateMissing: bool
   }
   return { devices, warnings };
 }
+
+export type Each = Discovered & { failed: MachineError[] };
+
+// An iOS device is named by its udid: a UUID for a simulator, 8 and 16 hex digits for a cabled one.
+const UDID = /^([0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}|[0-9a-f]{8}-[0-9a-f]{16})$/i;
+
+// The platform to ask first, so that a call by id need not ask the other one at all. `keys`: the ids, pins already resolved.
+export const firstPlatforms = (keys: string[]): Platform[] => (keys.every((k) => UDID.test(k)) ? ['ios', 'android'] : ['android', 'ios']);
+
+// Each platform by itself: the tools of one a call does not use must not decide whether it works. A platform that fails is left
+// out with a warning, and its error is returned, for the caller to raise when the others did not answer everything it asked.
+// `enough`: stops before the next platform.
+export function discoverEach(platforms: Platform[], io: () => Io, tolerateMissing: boolean, cabled: boolean, enough: (found: Device[]) => boolean): Each {
+  const out: Each = { devices: [], warnings: [], failed: [] };
+  for (const platform of platforms) {
+    try {
+      const found = discover(new Set([platform]), io(), tolerateMissing, cabled);
+      out.devices.push(...found.devices);
+      out.warnings.push(...found.warnings);
+    } catch (e) {
+      if (!(e instanceof MachineError) || e.code !== 'probe-failed') throw e;
+      out.failed.push(e);
+      out.warnings.push(`${platform} not listed: ${e.message}`);
+      continue;
+    }
+    if (enough(out.devices)) break;
+  }
+  // iOS first whichever was asked first: a tag takes the first free device in this order.
+  out.devices.sort((a, b) => Number(a.platform === 'android') - Number(b.platform === 'android'));
+  return out;
+}

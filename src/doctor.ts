@@ -20,7 +20,7 @@ export type Report = { swept: Lease[]; fixed: Lease[]; findings: Finding[]; free
 
 export function doctor(db: DatabaseSync, inv: Inventory, deps: Deps, fix: boolean): Report {
   const held = slots(db, deps.processStart); // before the lock: it asks ps
-  return tx(db, () => {
+  const report = tx(db, (): Report => {
     const swept = sweep(db, deps);
     const now = Date.parse(deps.now());
     const findings: Finding[] = [];
@@ -58,23 +58,29 @@ export function doctor(db: DatabaseSync, inv: Inventory, deps: Deps, fix: boolea
         findings.push({ kind: 'old-pool-slot', message: `a slot of pool ${s.pool} is held by process ${s.pid} for ${h} h; ${next}`, detail: s });
       }
     }
-    const sims = inv.devices.filter((d) => simKey(d));
-    const platforms = new Set<Platform>(sims.map((d) => d.platform));
-    if (platforms.size) {
-      try {
-        const booted = deps.booted(platforms, probeDeadline());
-        const leased = new Set((db.prepare('SELECT resource FROM leases').all() as { resource: string }[]).map((r) => r.resource));
-        const ours = new Set(bootRows(db).map((r) => r.key)); // booted by dibs and idle: `reap` shuts it down
-        for (const d of sims) {
-          if (booted.has(simKey(d)!) && !ours.has(simKey(d)!) && !deviceKeys(d).some((k) => leased.has(k))) {
-            findings.push({ kind: 'booted-without-lease', resource: d.id, message: `${d.id} is booted without a lease; dibs adopt ${d.id} leases it` });
-          }
-        }
-      } catch (e) {
-        if (!(e instanceof MachineError) || e.code !== 'probe-failed') throw e;
-        findings.push({ kind: 'probe-failed', message: e.message, detail: e.detail });
-      }
-    }
     return { swept, fixed, findings, ...(freed.length && { freed_slots: freed }) };
   });
+  const sims = inv.devices.filter((d) => simKey(d));
+  const platforms = new Set<Platform>(sims.map((d) => d.platform));
+  if (platforms.size === 0) return report;
+  // Leased, or booted by dibs and idle, which `reap` shuts down. Read on both sides of the probe, which holds no lock: a device
+  // taken or shut down in between is not one that runs without a lease.
+  const known = () => [
+    ...(db.prepare('SELECT resource FROM leases').all() as { resource: string }[]).map((r) => r.resource),
+    ...bootRows(db).map((r) => r.key),
+  ];
+  try {
+    const before = known();
+    const booted = deps.booted(platforms, probeDeadline());
+    const accounted = new Set([...before, ...known()]);
+    for (const d of sims) {
+      if (booted.has(simKey(d)!) && !accounted.has(simKey(d)!) && !deviceKeys(d).some((k) => accounted.has(k))) {
+        report.findings.push({ kind: 'booted-without-lease', resource: d.id, message: `${d.id} is booted without a lease; dibs adopt ${d.id} leases it` });
+      }
+    }
+  } catch (e) {
+    if (!(e instanceof MachineError) || e.code !== 'probe-failed') throw e;
+    report.findings.push({ kind: 'probe-failed', message: e.message, detail: e.detail });
+  }
+  return report;
 }

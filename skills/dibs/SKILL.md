@@ -73,6 +73,8 @@ Rules:
 - Exit 14 means the boot would pass the cap on running devices or the memory budget. Give back what you do not need and
   try again later; `--wait` does not retry it. Exit 13 means the device did not boot, or its lease ended while it
   booted; a failed boot gives back only what that take leased, so a device you already held and still hold stays yours.
+- Exit 11 means other `dibs` calls kept the registry locked. Nothing was taken. Run the same command again; `take --wait` does it for
+  you. A `give` that exits 11 may have left your leases: run it again.
 - Busy (exit 2) means someone holds it. Take another class or device, or retry with `--wait <seconds>`. Do not take
   the device by other means and do not `dibs give --force` a lease that is not yours.
 - Exit 6 means a device runs without a lease and may be in use. Leave it alone.
