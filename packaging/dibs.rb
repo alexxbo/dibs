@@ -15,7 +15,18 @@ class Dibs < Formula
     bin.install_symlink Dir["#{libexec}/bin/*"]
   end
 
+  def caveats
+    <<~EOS
+      Homebrew does not update the agent skill in your home folder.
+      After the install and after each upgrade, run:
+        dibs skill install
+    EOS
+  end
+
   test do
     assert_match "dibs", shell_output("#{bin}/dibs --help")
+    # The command that the caveat gives.
+    system bin/"dibs", "skill", "install"
+    assert_path_exists testpath/".claude/skills/dibs/SKILL.md"
   end
 end
