@@ -89,7 +89,7 @@ test('CLI: an unknown command answers with one JSON error line and creates no re
 test('CLI: a take of nothing or of one device twice, and a forced give of nothing, are usage errors, not an unknown device', async () => {
   const home = cliHome();
   usageError(await cli(home, ['take', '--run', 'a'], { env }), /nothing to take/);
-  usageError(await cli(home, ['take', 'phone', 'PHONE-UDID', '--run', 'a'], { env }), /listed twice/);
+  usageError(await cli(home, ['take', 'phone', '00008030-001A2B3C4D5E802E', '--run', 'a'], { env }), /listed twice/);
   usageError(await cli(home, ['give', '--force'], { env }), /name the resources/);
 });
 
