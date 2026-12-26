@@ -181,11 +181,12 @@ async function main(argv: string[]): Promise<number> {
   };
 
   const out = (v: unknown) => console.log(JSON.stringify(v, null, 2));
-  // A pin leaves the id of a listed device as it is, so only a rename helps there. Given back first: a lease held under a listed id or a
-  // pin names no device after the rename, and another owner could take the device. The lease of a device without a pin is found by its
-  // udid, AVD name or serial, so that one can be pinned while it is held.
+  // A pin leaves the id of a listed device as it is, so only a rename helps there. A lease held under a listed id or a pin names no
+  // device after the rename, and another owner could take the device: hence the give first, and the look at dibs list, since anyone may
+  // have taken the device after the give. The lease of a device without a pin is found by its udid, AVD name or serial, so that one can
+  // be pinned while it is held.
   const warnShared = (e: OwnerEnv, { listed, pin }: Inventory) => {
-    const rename = (key: string) => `give one of them back, then rename its id under ${key}: in inventory.yaml`;
+    const rename = (key: string) => `give one of them back and, once dibs list shows no lease of it, rename its id under ${key}: in inventory.yaml`;
     for (const ids of sharedNames(e)) {
       const unpinned = ids.filter((id) => !Object.hasOwn(pin, id));
       const fix = listed ? rename('devices') : unpinned.length ? `pin ${unpinned.join(' or ')} under another id in inventory.yaml` : rename('pin');

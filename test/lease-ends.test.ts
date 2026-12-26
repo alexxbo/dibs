@@ -250,7 +250,7 @@ test('two held listed ids that would share a variable get none, and the rename t
   const run = await cli(home, ['run', '--take', 'phone', '--run', 'a', '--', 'env'], { env });
   expectExit(run, 0);
   assert.deepEqual(holdings(run.stdout), { DIBS_DEVICE_PHONE: '00008030-001A2B3C4D5E802E', DIBS_PORTS: '' });
-  for (const r of [run, await dibs('env')]) assert.match(r.stderr, /^dibs: a\.b and a_b would share .*: give one of them back, then rename its id under devices: in inventory\.yaml$/m);
+  for (const r of [run, await dibs('env')]) assert.match(r.stderr, /^dibs: a\.b and a_b would share .*: give one of them back and, once dibs list shows no lease of it, rename its id under devices: in inventory\.yaml$/m);
 
   expectExit(await dibs('give', 'a_b'), 0);
   writeFileSync(join(home, 'inventory.yaml'), listing('second'));
@@ -279,15 +279,20 @@ test('two held discovered ids that would share a variable get none, and the pin 
 const pinnedAs = (pins: string) => {
   const home = cliHome(`pin: ${pins}\n`);
   const { env } = stubDiscovery({ simctl: { devices: {} }, capabilities: {}, xctrace: '', avds: ['Pixel_10', 'Pixel_9'] });
-  return { dibs: (...args: string[]) => cli(home, args, { env }), pin: (next: string) => writeFileSync(join(home, 'inventory.yaml'), `pin: ${next}\n`) };
+  return { leased: () => resources(home, env), dibs: (...args: string[]) => cli(home, args, { env }), pin: (next: string) => writeFileSync(join(home, 'inventory.yaml'), `pin: ${next}\n`) };
 };
 
 test('two held pins that would share a variable: dibs asks to give one back before its rename, and both stay with their owner', async () => {
-  const { dibs, pin } = pinnedAs('{ci-droid: Pixel_10, ci_droid: Pixel_9}');
+  const { dibs, pin, leased } = pinnedAs('{ci-droid: Pixel_10, ci_droid: Pixel_9}');
   expectExit(await dibs('take', 'ci-droid', 'ci_droid', '--run', 'a'), 0);
-  assert.match((await dibs('env', '--run', 'a')).stderr, /^dibs: ci-droid and ci_droid would share .*: give one of them back, then rename its id under pin: in inventory\.yaml$/m);
+  assert.match((await dibs('env', '--run', 'a')).stderr, /^dibs: ci-droid and ci_droid would share .*: give one of them back and, once dibs list shows no lease of it, rename its id under pin: in inventory\.yaml$/m);
 
   expectExit(await dibs('give', 'ci_droid', '--run', 'a'), 0);
+  expectExit(await dibs('take', 'ci_droid', '--run', 'b'), 0); // faster than the rename: the list tells the reader to leave the pin
+  assert.deepEqual(await leased(), ['ci-droid', 'ci_droid']);
+  expectExit(await dibs('take', 'ci_droid', '--run', 'a'), 2);
+  expectExit(await dibs('give', 'ci_droid', '--run', 'b'), 0);
+  assert.deepEqual(await leased(), ['ci-droid']);
   pin('{ci-droid: Pixel_10, second: Pixel_9}');
   expectExit(await dibs('take', 'second', '--run', 'a'), 0);
   const after = await dibs('env', '--run', 'a', '--format', 'sh');
