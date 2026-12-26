@@ -159,7 +159,7 @@ export function stubDiscovery(o: { simctl: unknown; capabilities: Record<string,
 // ios-booted.txt (udids), emus.json (serial -> avd name), listening.txt (ports), session.txt (launchctl managername),
 // and the switches fail-boot.txt, hang-bootstatus.txt, still-booting.txt (empty, or the one serial that does not finish booting), name-of-<serial>.txt, slow-end.txt (ms an emulator stays
 // listed after a kill, silent on its console, as a real one does for about 1500, and longer while its process runs on), slow-exit.txt
-// (ms its process runs on after a SIGTERM or a kill; a real one takes about 2000 after a kill), fail-adb.txt (adb exits 1), fail-load.txt and silent-load.txt (a saved state that exists does not load, or the emulator
+// (ms its process runs on after a SIGTERM or a kill; a real one takes about 2000 after a kill), fail-adb.txt (adb exits 1), hold-listing.txt (while it exists, a started emulator runs but neither adb nor its ports show it), fail-load.txt and silent-load.txt (a saved state that exists does not load, or the emulator
 // starts without saying it loaded one), refuse-save.txt (what the console answers to a save), hold-shutdown.txt (while it exists, a
 // shutdown or a kill does not answer and the device runs on) and hold.txt (xcrun commands, one per line, that do not answer until their
 // line is gone). Every call is appended to calls.log before it is held.
@@ -192,7 +192,7 @@ else if (cmd === 'simctl runtime list -j') console.log(fs.readFileSync(data + '/
 else if (cmd === 'xctrace list devices') console.log(fs.readFileSync(data + '/xctrace.txt', 'utf8'));
 else if (cmd === 'simctl help') { /* the real-device suite asks whether there is a simctl */ }
 else if (args[1] === 'boot') { if (has('fail-boot.txt')) { console.error('Unable to boot device'); process.exit(1); } saveBooted([...booted(), args[2]]); }
-else if (args[1] === 'bootstatus') { if (has('hang-bootstatus.txt')) setTimeout(() => {}, 60000); else process.exit(0); }
+else if (args[1] === 'bootstatus') { if (has('hang-bootstatus.txt')) setTimeout(() => {}, 60000); else { if (args.includes('-b') && !booted().includes(args[2])) saveBooted([...booted(), args[2]]); process.exit(0); } }
 else if (args[1] === 'shutdown') { heldShutdown(); saveBooted(booted().filter((u) => u !== args[2])); }
 else if (args[1] === 'delete' || (args[1] === 'runtime' && args[2] === 'delete')) { /* only logged */ }
 else { console.error('stand-in xcrun: unexpected ' + cmd); process.exit(2); }
@@ -243,8 +243,12 @@ if (args.includes('-snapshot')) {
   if (!why && !has('silent-load.txt')) console.log("INFO         | Successfully loaded snapshot '" + state_ + "' using 908 ms");
 }
 fs.writeFileSync(state + '/pid-emulator-' + port + '.txt', String(process.pid)); // before the listing: a test that sees it listed reads its pid
-saveEmus({ ...emus(), ['emulator-' + port]: avd });
-fs.rmSync(state + '/ending-emulator-' + port + '.txt', { force: true });
+const list = () => {
+  if (has('hold-listing.txt')) return setTimeout(list, 20);
+  saveEmus({ ...emus(), ['emulator-' + port]: avd });
+  fs.rmSync(state + '/ending-emulator-' + port + '.txt', { force: true });
+};
+list();
 setInterval(endWithTest, 200);
 `);
   // One line per caller, so a test can tell how many dibs processes wait for a port.

@@ -264,8 +264,8 @@ it leased and exits 13. A device that was already running stays on, and its idle
 already ended it to start it again. dibs leaves alone a
 device that another owner has leased since, or that a later call of the same owner took again after a give. The devices
 the call had not started yet are free for the next take. A call whose lease is gone starts nothing more and exits 13, also
-when the lease ends while the last device boots; `run` then does not start its command. A device that stays running after its
-lease ended is shut down after `limits.idle_minutes`, unless a take gets it first.
+when the lease ends while the last device boots; `run` then does not start its command. After `give --keep-booted`, or when the
+owner is gone, the device stays running until a take gets it or `limits.idle_minutes` pass.
 
 Overlapping calls of one owner share a lease: the second call, a `take`, an `adopt` or a `dibs run`, gets the one that the
 first call took. If the first call then fails, gets a signal or is a `dibs run` that ends, it leaves the leases and devices
@@ -293,8 +293,8 @@ After a failed boot the lease stays with its owner until the device is down, and
 
 No daemon watches the clock: `take`, `give`, `doctor` and `reap` shut down idle devices first. When `simctl` or `adb` does not
 answer, the devices of the other platform are still shut down, and `reap` then exits 8. An emulator that `adb` leaves out of one
-answer keeps its record while its console port is in use. A booted device that has neither a lease nor an idle time gets its idle
-time from the next of these calls. An emulator is
+answer keeps its record while its console port is in use. A device dibs booted that has neither a lease nor an idle time gets
+its idle time from the next of these calls. An emulator is
 killed by its recorded serial only when `adb -s <serial> emu avd name` still answers with the AVD dibs started.
 
 The cap and the memory budget count every booted simulator and emulator, whoever booted it. A boot past either is refused
@@ -380,7 +380,7 @@ still works: only the devices it lists can be leased.
 | 10 | `doctor` has findings |
 | 11 | The registry stayed locked for 15 s |
 | 12 | `adopt` of a device that is not booted; `save` of an emulator that dibs did not start or that has not finished booting |
-| 13 | `take --boot`: the device did not boot, or with `--saved` could not be started from its saved state; nothing it started or leased is left, except a device whose lease it had lost by then, or what another call of the same owner uses |
+| 13 | `take --boot`: the device did not boot, its lease ended while dibs booted, or with `--saved` it could not be started from its saved state; nothing it started or leased is left, except a device whose lease it had lost by then, or what another call of the same owner uses |
 | 14 | `take --boot`: the boot would pass `limits.max_booted` or the memory budget |
 | 15 | `save`: the emulator did not save its state |
 | 129, 130, 143 | SIGHUP, SIGINT or SIGTERM ended `take --boot` or `run --boot` before the device was ready; what is left is as for 13 |

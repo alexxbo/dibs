@@ -9,7 +9,8 @@ All notable changes to this project are documented here. The format follows
 ### Fixed
 
 - A `take --boot` or `run --boot` whose lease ends while the device boots, by a `give` or because its owner is gone, now exits 13. Before,
-  it exited 0 and printed a lease that you did not hold, and `run` started its command without its device variables.
+  it exited 0 and printed a lease that you did not hold, and `run` started its command without its device variables. A plain `give`
+  during a boot no longer leaves the device running with nothing to shut it down.
 - One `adb devices` answer that leaves out a running emulator no longer makes dibs forget that it booted it. Before, the emulator then ran
   until someone shut it down by hand, and each take of it exited 6. dibs also keeps the record of a leased device that a probe does not
   list.

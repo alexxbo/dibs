@@ -71,8 +71,8 @@ Rules:
   give you. Do not run `xcrun simctl boot`, `xcrun simctl create` or `emulator -avd`: `dibs take --boot` boots, `dibs give`
   shuts down.
 - Exit 14 means the boot would pass the cap on running devices or the memory budget. Give back what you do not need and
-  try again later; `--wait` does not retry it. Exit 13 means the device did not boot; a failed boot gives back only what
-  that take leased, so a device you already held stays yours.
+  try again later; `--wait` does not retry it. Exit 13 means the device did not boot, or its lease ended while it
+  booted; a failed boot gives back only what that take leased, so a device you already held and still hold stays yours.
 - Busy (exit 2) means someone holds it. Take another class or device, or retry with `--wait <seconds>`. Do not take
   the device by other means and do not `dibs give --force` a lease that is not yours.
 - Exit 6 means a device runs without a lease and may be in use. Leave it alone.
