@@ -136,7 +136,8 @@ test('CLI: run --take port gives the device variables of a lease stored under th
   const m = machine(`devices:\n  - {id: team-sim, platform: ios, type: sim, udid: ${SE}}\n`);
   expectExit(await m.dibs(['take', 'team-sim', '--run', 'a']), 0);
   m.write(pinned);
-  const r = await m.dibs(['run', '--take', 'port', '--run', 'a', '--', '/usr/bin/env']);
+  // Only this variable: a failure prints stdout, and the whole environment may hold keys of whoever runs the tests.
+  const r = await m.dibs(['run', '--take', 'port', '--run', 'a', '--', '/usr/bin/printenv', 'DIBS_DEVICE_SIM']);
   expectExit(r, 0);
-  assert.match(r.stdout, new RegExp(`^DIBS_DEVICE_SIM=${SE}$`, 'm'));
+  assert.equal(r.stdout, `${SE}\n`);
 });
