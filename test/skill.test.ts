@@ -203,7 +203,7 @@ test('the launch commands of the skill reach each tool with the leased device an
   ]);
 });
 
-// Source: the audit finding release-11: after an upgrade the agents keep reading the old skill, so doctor says so.
+// Source: after an upgrade the agents keep reading the old skill, so doctor says so.
 test('doctor reports an installed skill that differs from the shipped one, until it is installed again', async () => {
   const [home, h] = [scratch(), scratch('dibs fake home ')];
   const env = { ...stubTools({}).env, HOME: h };

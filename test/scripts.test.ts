@@ -382,7 +382,7 @@ test('workflows: every job has a time limit, and a newer push to a pull request 
   assert.ok(workflow('ci').concurrency?.['cancel-in-progress']);
 });
 
-// Source: the audit finding security-9: an action named by a tag can be moved by its owner, and checkout leaves the job's
+// Source: an action named by a tag can be moved by its owner, and checkout leaves the job's
 // token in .git/config unless told not to.
 test('workflows: every action is pinned to a commit and no checkout keeps the token on disk', () => {
   const dir = join(root, '.github/workflows');

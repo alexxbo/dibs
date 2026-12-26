@@ -110,7 +110,9 @@ All notable changes to this project are documented here. The format follows
   spelling and `give` with the other exited 4. A lease an earlier version stored under another spelling is no longer yours:
   `dibs give <resource> --force` frees it.
 - `npm install` from the git repository builds and installs the `dibs` command; before, it reported success and installed
-  none. A global install needs `--install-links`: without it npm leaves a link to a temporary folder that it deletes.
+  none. A global install needs `--install-links`, and stops with that advice without it: npm would leave a link to a
+  temporary folder that it deletes. npm 12 and later also need `--allow-git=all` for git and `--allow-remote=all` for the
+  release tarball URL.
 - On a Node.js older than 24, dibs says that it needs Node.js 24 and exits 1. Before, it failed with an error of Node
   itself. Node.js 22, on which most commands happened to work, is now refused too.
 - A new dibs home folder is created for your account only (0700), with `leases.db` and the emulator logs 0600. An existing

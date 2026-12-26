@@ -34,7 +34,8 @@ const USAGE = `dibs — leases and pools of this machine
   dibs devices                 discovered devices, each with class, boot state, serial and its lease or null
   dibs doctor [--fix] [--delete-unavailable] [--delete-stale-runtimes]
                                sweep dead owners; flag old leases and pool slots, leases of a killed run, devices booted
-                               without a lease, unavailable simulators and unusable runtime images (deleted only with their flag)
+                               without a lease, unavailable simulators and unusable runtime images (deleted only with their flag), and an installed agent
+                               skill that differs from the shipped one
   dibs prune
   dibs disk [--path <dir>]
   dibs skill install|remove [--dry-run]   write or delete the agent skill in ~/.agents/skills/dibs and ~/.claude/skills/dibs

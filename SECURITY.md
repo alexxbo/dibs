@@ -9,7 +9,8 @@ Only the latest release receives fixes.
 Please report privately through GitHub: open the repository's **Security** tab, choose **Report a vulnerability**
 and describe the problem. Do not open a public issue for it.
 
-Include the dibs version (`dibs --version`; a build from source says `0.0.0-dev`, so add the commit), your macOS and Node.js versions and the steps to
+Include the dibs version (`dibs --version`, or `brew info dibs` or `npm ls -g dibs-cli` for 0.3.0 and older; a build from source says
+`0.0.0-dev`, so add the commit), your macOS and Node.js versions and the steps to
 reproduce. You can expect a first answer within a week. Fixes ship in a new release and are credited in
 `CHANGELOG.md` unless you prefer otherwise.
 

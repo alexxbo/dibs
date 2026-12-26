@@ -6,7 +6,7 @@ import { openRegistry } from '../src/registry.ts';
 import { realBootIo } from '../src/boot.ts';
 import { cli, expectExit, scratch } from './helpers.ts';
 
-// Source: the audit findings security-4 and leases-15: what dibs creates is for this account only, whatever the umask.
+// Source: what dibs creates is for this account only, whatever the umask.
 process.umask(0);
 const mode = (p: string) => (statSync(p).mode & 0o777).toString(8);
 

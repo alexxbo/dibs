@@ -58,8 +58,10 @@ The second command writes a skill, a short instruction file that Claude Code, Co
 dibs is not on npm yet, and the npm package named `dibs` is a different tool: the package of this one is `dibs-cli`, and it installs the command `dibs`. This project has not published `dibs-cli` to npm, so do not install it by that name. To install without Homebrew, use the tarball of a [release](https://github.com/alexxbo/dibs/releases):
 
 ```sh
-npm install -g https://github.com/alexxbo/dibs/releases/download/v<version>/dibs-cli-<version>.tgz
+npm install -g --allow-remote=all https://github.com/alexxbo/dibs/releases/download/v<version>/dibs-cli-<version>.tgz
 ```
+
+npm 12 and later refuse a package from a URL without `--allow-remote=all`.
 
 ### Requirements
 
@@ -181,7 +183,7 @@ dibs give --keep-booted                   # give back, leave what dibs booted ru
 dibs reap                                 # shut down what dibs booted and nobody held for limits.idle_minutes
 dibs prune                                # drop the leases of dead owners now (take, list and doctor do it too)
 dibs run --take ios:iphone --boot -- npm run e2e   # leases and boots for the command, ends them after it
-dibs doctor [--fix]                       # sweep dead owners, flag old leases and pool slots, unleased devices, unavailable simulators, unusable runtime images
+dibs doctor [--fix]                       # sweep dead owners, flag old leases and pool slots, unleased devices, unavailable simulators, unusable runtime images, an old agent skill
 dibs doctor --delete-unavailable --delete-stale-runtimes   # delete what doctor flagged (each flag deletes one kind)
 dibs list                                 # leases and pool holders
 dibs devices                              # discovered devices with class, boot state, serial and lease
@@ -555,11 +557,11 @@ npm run typecheck
 npm run build    # compiles src to dist/; the command is dist/bin.js
 ```
 
-To install the latest source without a release, pass `--install-links`: without it npm leaves the global command as a
-link to a temporary folder that it deletes.
+To install the latest source without a release, pass `--install-links`: without it the install stops, because npm would
+leave the global command as a link to a temporary folder that it deletes. npm 12 and later also need `--allow-git=all`.
 
 ```sh
-npm install -g --install-links git+https://github.com/alexxbo/dibs.git
+npm install -g --install-links --allow-git=all git+https://github.com/alexxbo/dibs.git
 ```
 
 ## Support
