@@ -14,11 +14,11 @@ const SE = '7DFC7024-088F-46B6-80D2-15216D206FA6';
 const listed = `devices:\n  - {id: sim, platform: ios, type: sim, udid: ${SE}}\n`;
 const pinned = `${listed}pin: {team-sim: ${SE}}\n`;
 
-function machine(yaml: string) {
+function machine(yaml: string, avds: string[] = []) {
   const home = scratch();
   const write = (text: string) => writeFileSync(join(home, 'inventory.yaml'), text);
   write(yaml);
-  const tools = stubDiscovery({ simctl: JSON.parse(fixture('simctl-list.json')), capabilities: JSON.parse(fixture('capabilities.json')), xctrace: fixture('xctrace-devices.txt'), avds: [] });
+  const tools = stubDiscovery({ simctl: JSON.parse(fixture('simctl-list.json')), capabilities: JSON.parse(fixture('capabilities.json')), xctrace: fixture('xctrace-devices.txt'), avds });
   const dibs = (args: string[]) => cli(home, args, { env: tools.env });
   const calls = () => (existsSync(tools.log) ? readFileSync(tools.log, 'utf8') : '');
   return { home, write, dibs, calls };
@@ -66,7 +66,9 @@ for (const [what, raw, message] of [
   ['one udid under two ids', { devices: [ios('a', SE), ios('b', SE.toLowerCase())] }, /devices a and b share the udid/],
   ['one avd under two ids', { devices: [avd('a', 'Pixel_10'), avd('b', 'Pixel_10')] }, /share the avd/],
   ['one serial under two ids', { devices: [cabled('a'), cabled('b')] }, /share the serial/],
-  ['two pins of one device', { pin: { a: SE, b: SE } }, /pin b: .* already has a pin/],
+  ['an unquoted serial', { devices: [{ ...cabled('a'), serial: 123 }] }, /serial must be text: put 123 in quotes/],
+  ['an unquoted runtime', { devices: [{ ...ios('a', SE), runtime: 27.3 }] }, /runtime must be text/],
+  ['device tags that are not a list', { devices: [{ ...ios('a', SE), tags: 'big' }] }, /tags must be a list/],
   ['a misspelt top key', { exlude: [] }, /unknown key "exlude", did you mean "exclude"\?/],
   ['a misspelt limit', { limits: { max_boted: 2 } }, /limits: unknown key "max_boted", did you mean "max_booted"\?/],
   ['a misspelt cost', { limits: { cost_gb: { andriod: 2 } } }, /did you mean "android"\?/],
@@ -106,9 +108,35 @@ test('CLI: udid: all is refused before any tool runs', async () => {
 });
 
 for (const name of ['constructor', 'toString', '__proto__']) {
-  test(`CLI: ${name} is no pool and no tag unless inventory.yaml names it`, async () => {
+  test(`CLI: ${name} is no pool unless inventory.yaml names it`, async () => {
     const m = machine(listed);
     expectExit(await m.dibs(['run', '--pool', name, '--run', 'a', '--', '/usr/bin/true']), 3);
-    expectExit(await m.dibs(['take', `tag:${name}`, '--run', 'a']), 3);
   });
 }
+
+test('CLI: devices gives an emulator named like a built-in property no tags', async () => {
+  const m = machine('', ['constructor']);
+  const r = await m.dibs(['devices']);
+  expectExit(r, 0);
+  assert.equal(json(r).devices.find((d: { id: string }) => d.id === 'constructor').tags, undefined);
+});
+
+// Two names of one device under different keys, or a pin of a pin: only one would reach it.
+for (const [what, pin] of [['one key', `{a: ${SE}, b: ${SE}}`], ['two keys', `{a: sim, b: ${SE}}`], ['a pin', `{a: ${SE}, b: a}`]]) {
+  test(`two pins of one device, by ${what}, are refused`, async () => {
+    const m = machine(`${listed}pin: ${pin}\n`);
+    const r = await m.dibs(['take', 'sim', '--run', 'a']);
+    expectExit(r, 1);
+    assert.match(errorJson(r).message, /pins "a" and "b" name one device/);
+  });
+}
+
+// An installed dibs stored a take under the pin; a call that names only ports must still read it through the overrides.
+test('CLI: run --take port gives the device variables of a lease stored under the pin', async () => {
+  const m = machine(`devices:\n  - {id: team-sim, platform: ios, type: sim, udid: ${SE}}\n`);
+  expectExit(await m.dibs(['take', 'team-sim', '--run', 'a']), 0);
+  m.write(pinned);
+  const r = await m.dibs(['run', '--take', 'port', '--run', 'a', '--', '/usr/bin/env']);
+  expectExit(r, 0);
+  assert.match(r.stdout, new RegExp(`^DIBS_DEVICE_SIM=${SE}$`, 'm'));
+});

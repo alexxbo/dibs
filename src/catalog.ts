@@ -59,9 +59,13 @@ export function buildCatalog(inv: Inventory, found: Device[]): Device[] {
     // A listed device that discovery did not find still has every field `dibs devices` prints.
     base = inv.devices.map((l) => ({ ...(byKey.get(keyOf(l) ?? l.id) ?? { class: null, name: l.id, state: 'unknown' as const }), ...l }));
   }
-  const pinnedKeys = new Map(Object.entries(inv.pin).map(([alias, key]) => [key, alias]));
+  const pins = Object.entries(inv.pin);
   const out = base.flatMap((d) => {
-    const alias = deviceKeys(d).map((k) => pinnedKeys.get(k)).find(Boolean);
+    const own = deviceKeys(d);
+    // A pin of another pin of this device counts too: that name would reach nothing.
+    const [alias, second] = pins.filter(([, key]) => own.includes(key) || (Object.hasOwn(inv.pin, key) && own.includes(inv.pin[key]!))).map(([a]) => a);
+    // Only one of the two names would reach the device.
+    if (second) throw new Error(`pins "${alias}" and "${second}" name one device: keep one in inventory.yaml`);
     const keys = alias ? [...deviceKeys(d), alias] : deviceKeys(d);
     if (keys.some((k) => excluded.has(k))) return [];
     const tags = [...new Set(keys.flatMap((k) => (Object.hasOwn(inv.tag, k) ? inv.tag[k]! : [])))];

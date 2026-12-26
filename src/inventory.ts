@@ -49,7 +49,7 @@ const SIMCTL_WORDS = /^(all|booted)$/i;
 export const DEFAULT_PORTS = { from: 19000, to: 19999 };
 export const DEFAULT_DISK = { dispatch_min_gb: 40, run_min_gb: 15 };
 
-// Every key the file may hold. Device entries also keep what `dibs devices` prints about a device.
+// Every key the file may hold. A device entry may also set what discovery would fill in.
 const KEYS = {
   top: ['devices', 'exclude', 'pin', 'tag', 'ports', 'pools', 'disk', 'limits'],
   device: ['id', 'platform', 'type', 'udid', 'avd', 'serial', 'name', 'class', 'runtime', 'state', 'tags'],
@@ -69,6 +69,8 @@ function distance(a: string, b: string): number {
   }
   return row[b.length]!;
 }
+
+const names = (v: unknown): boolean => Array.isArray(v) && v.every((t) => typeof t === 'string' && t);
 
 // A missing file means the defaults; a broken file is an error, never an empty inventory.
 export function loadInventory(path: string): Inventory {
@@ -119,6 +121,11 @@ export function validateInventory(raw: unknown, where = 'inventory'): Inventory 
     if (d.type !== 'sim' && d.type !== 'physical') fail(`device ${id}: type must be sim or physical`);
     if (d.platform === 'ios' && typeof d.udid !== 'string') fail(`device ${id}: ios needs udid`);
     if (d.platform === 'android' && d.type === 'sim' && typeof d.avd !== 'string') fail(`device ${id}: android emulator needs avd`);
+    // YAML reads an unquoted 0123 or 27.0 as a number, which matches no name and drops digits.
+    for (const key of ['serial', 'runtime']) {
+      if (d[key] !== undefined && (typeof d[key] !== 'string' || !d[key])) fail(`device ${id}: ${key} must be text: put ${d[key]} in quotes`);
+    }
+    if (d.tags !== undefined && !names(d.tags)) fail(`device ${id}: tags must be a list of names`);
     // These reach simctl and adb as arguments and name the emulator log file.
     for (const [key, form] of [['udid', /^[0-9a-f][0-9a-f-]*$/i], ['avd', /^[\w.-]+$/]] as const) {
       const v = d[key];
@@ -148,17 +155,13 @@ export function validateInventory(raw: unknown, where = 'inventory'): Inventory 
   const exclude = r.exclude ?? [];
   if (!Array.isArray(exclude) || !exclude.every((x) => typeof x === 'string')) fail('exclude must be a list of ids, udids, avd names or serials');
   const pin = map(r.pin ?? {}, 'pin');
-  const pinned = new Set<string>();
   for (const [alias, key] of Object.entries(pin)) {
     if (typeof key !== 'string' || !key) fail(`pin ${alias}: needs the udid, avd name or serial of a device`);
     if (alias === 'port' || alias.startsWith('port:') || /[|:@]/.test(alias)) fail(`pin id "${alias}" is reserved or has a character of a selector (| : @)`);
-    // Only one of the two names would reach the device.
-    if (pinned.has(key as string)) fail(`pin ${alias}: "${key}" already has a pin`);
-    pinned.add(key as string);
   }
   const tag = map(r.tag ?? {}, 'tag');
   for (const [key, tags] of Object.entries(tag)) {
-    if (!Array.isArray(tags) || !tags.every((t) => typeof t === 'string' && t)) fail(`tag ${key}: must be a list of names`);
+    if (!names(tags)) fail(`tag ${key}: must be a list of names`);
   }
 
   const lim = map(r.limits ?? {}, 'limits', KEYS.limits);
