@@ -11,6 +11,9 @@ All notable changes to this project are documented here. The format follows
 - `dibs doctor` flags the lease of a `dibs run` or `take --boot` that was killed before it could give the lease back
   (`dead-run-lease`), and a checkout lease older than 24 h (`old-checkout-lease`). `doctor` exits 10 while it flags one.
   `--fix` drops neither, because the device can still be in use.
+- `dibs --version`. A build from source says `0.0.0-dev`; a release says its tag.
+- `dibs doctor` reports `stale-skill`, and exits 10, when an installed agent skill differs from the one dibs ships, as
+  after an upgrade. `dibs skill install` refreshes it.
 
 ### Fixed
 
@@ -106,6 +109,13 @@ All notable changes to this project are documented here. The format follows
 - `--checkout` with a path in another letter case names the same owner, under the name the folder has on disk. `take` with one
   spelling and `give` with the other exited 4. A lease an earlier version stored under another spelling is no longer yours:
   `dibs give <resource> --force` frees it.
+- `npm install` from the git repository builds and installs the `dibs` command; before, it reported success and installed
+  none. A global install needs `--install-links`: without it npm leaves a link to a temporary folder that it deletes.
+- On a Node.js older than 24, dibs says that it needs Node.js 24 and exits 1. Before, it failed with an error of Node
+  itself. Node.js 22, on which most commands happened to work, is now refused too.
+- A new dibs home folder is created for your account only (0700), with `leases.db` and the emulator logs 0600. An existing
+  folder keeps its mode: `chmod -R go= ~/.machine` closes it.
+- `SECURITY.md` states the trust model: every caller of one registry can name any owner.
 - For contributors: `npm run test:real` no longer boots and shuts down a simulator or emulator that somebody else holds. It now
   uses your own dibs registry, so it leases each device before it boots it, keeps the limits of your `inventory.yaml`, and skips a
   device that dibs refuses.
@@ -140,6 +150,9 @@ All notable changes to this project are documented here. The format follows
   - A `dibs run --pool` without `--take` holds no lease and is not stopped by the last two.
 - The project script in the README takes, reads and gives back under one `--run` id, so it also gets its simulator id
   outside git. The README and the agent skill say that there a `dibs` call inside `$(...)` needs `--run`.
+- The release tarball carries its `yaml` dependency, so its checksum covers all the code that runs and an install fetches
+  nothing else.
+- The command is now `dist/bin.js` in the installed package (was `dist/cli.js`).
 - The agent skill and the README say that agents in one git worktree are one owner: they get the same device and port, and a
   bare `dibs give` is for the whole worktree. An agent that may share its worktree now passes its own `--run <id>`, and checks
   the list that `give` prints: from another folder or with another id it acts for that other owner, and the list is empty, with

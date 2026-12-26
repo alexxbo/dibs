@@ -335,8 +335,8 @@ test('release: the notes say once that Homebrew lacks the version, and stop sayi
 // Homebrew's inreplace stops the install when the text it replaces is not in the file.
 test('formula: the first line it rewrites is the first line of the CLI', () => {
   const [, expected] = /"(#![^"]*)",/.exec(readFileSync(join(root, 'packaging/dibs.rb'), 'utf8'))!;
-  const line = readFileSync(join(root, 'src/cli.ts'), 'utf8').split('\n')[0];
-  assert.ok(line.startsWith(expected), `packaging/dibs.rb replaces "${expected}", src/cli.ts starts with "${line}"`);
+  const line = readFileSync(join(root, 'src/bin.ts'), 'utf8').split('\n')[0];
+  assert.ok(line.startsWith(expected), `packaging/dibs.rb replaces "${expected}", src/bin.ts starts with "${line}"`);
 });
 
 function checkFormula(failing: string, env: NodeJS.ProcessEnv = { GITHUB_ACTIONS: 'true' }) {
@@ -380,4 +380,18 @@ test('workflows: every job has a time limit, and a newer push to a pull request 
       assert.ok(job['timeout-minutes'], `${name}: ${id} has no timeout-minutes`);
   }
   assert.ok(workflow('ci').concurrency?.['cancel-in-progress']);
+});
+
+// Source: the audit finding security-9: an action named by a tag can be moved by its owner, and checkout leaves the job's
+// token in .git/config unless told not to.
+test('workflows: every action is pinned to a commit and no checkout keeps the token on disk', () => {
+  const dir = join(root, '.github/workflows');
+  const steps = readdirSync(dir).flatMap((f) =>
+    Object.values(parse(readFileSync(join(dir, f), 'utf8')).jobs as Record<string, { steps: { uses?: string; with?: Record<string, unknown> }[] }>).flatMap((j) => j.steps),
+  ).filter((s) => s.uses);
+  assert.ok(steps.length > 0);
+  for (const s of steps) {
+    assert.match(s.uses!, /@[0-9a-f]{40}$/);
+    if (s.uses!.startsWith('actions/checkout@')) assert.equal(s.with?.['persist-credentials'], false, s.uses);
+  }
 });

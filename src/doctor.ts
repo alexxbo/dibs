@@ -15,7 +15,7 @@ export const HUMAN_MAX_HOURS = 24;
 export const SLOT_MAX_HOURS = 24;
 export const CHECKOUT_MAX_HOURS = 24;
 
-export type Finding = { kind: 'old-run-lease' | 'old-human-lease' | 'old-checkout-lease' | 'dead-run-lease' | 'old-pool-slot' | 'booted-without-lease' | 'probe-failed' | 'unavailable-simulator' | 'stale-runtime-volume'; resource?: string; message: string; detail?: unknown };
+export type Finding = { kind: 'old-run-lease' | 'old-human-lease' | 'old-checkout-lease' | 'dead-run-lease' | 'old-pool-slot' | 'booted-without-lease' | 'probe-failed' | 'unavailable-simulator' | 'stale-runtime-volume' | 'stale-skill'; resource?: string; message: string; detail?: unknown };
 export type Report = { swept: Lease[]; fixed: Lease[]; findings: Finding[]; freed_slots?: Slot[]; deleted?: { kind: string; id: string }[] };
 
 export function doctor(db: DatabaseSync, inv: Inventory, deps: Deps, fix: boolean): Report {

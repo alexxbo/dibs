@@ -1,8 +1,7 @@
-#!/usr/bin/env -S node --disable-warning=ExperimentalWarning
 import { parseArgs } from 'node:util';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { loadInventory, type Inventory } from './inventory.ts';
 import { buildCatalog, deviceSelectors, isClassSelector, isGroupSelector, namesOf, platformsOf, resolve } from './catalog.ts';
 import { discover, realIo } from './discover.ts';
@@ -19,7 +18,7 @@ import { processOwnerId, processStart, resolveOwner, type Owner } from './owner.
 import { doctor } from './doctor.ts';
 import { envSh, envVars, missesDevices, ownerEnv, sharedNames, type OwnerEnv } from './env.ts';
 import { disk, runInPool, slots } from './pools.ts';
-import { skill } from './skill.ts';
+import { skill, staleSkills } from './skill.ts';
 import { hasState, noteRestored, restoresAs, save, startMode } from './saved.ts';
 
 const USAGE = `dibs — leases and pools of this machine
@@ -39,6 +38,7 @@ const USAGE = `dibs — leases and pools of this machine
   dibs prune
   dibs disk [--path <dir>]
   dibs skill install|remove [--dry-run]   write or delete the agent skill in ~/.agents/skills/dibs and ~/.claude/skills/dibs
+  dibs --version
 
 owner is --run <id>, --checkout <path> or --human. With none, the owner is the root of the git worktree you are in
 (in a submodule, of the checkout around it), and outside git the process that called dibs (pid plus start time). A human needs --human.
@@ -143,9 +143,15 @@ async function main(argv: string[]): Promise<number> {
       'delete-unavailable': { type: 'boolean', default: false },
       'delete-stale-runtimes': { type: 'boolean', default: false },
       help: { type: 'boolean', short: 'h', default: false },
+      version: { type: 'boolean', default: false },
     },
   });
   const [cmd, ...rest] = positionals;
+  if (values.version) {
+    // src/ and dist/ both sit one folder below package.json.
+    console.log(JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version);
+    return 0;
+  }
   if (values.help || !cmd) {
     console.log(USAGE);
     return values.help ? 0 : 1;
@@ -559,6 +565,9 @@ async function main(argv: string[]): Promise<number> {
           if ((e.detail as { kind?: string } | undefined)?.kind !== 'missing') report.findings.push({ kind: 'probe-failed', message: e.message, detail: e.detail });
         }
         if (discovery) report.findings.push({ kind: 'probe-failed', message: discovery.message, detail: discovery.detail });
+        report.findings.push(...staleSkills().map((target) => ({
+          kind: 'stale-skill' as const, message: `the agent skill in ${target} differs from the one this dibs ships; dibs skill install refreshes it`, detail: { target },
+        })));
         out(report);
         return report.findings.length ? EXIT['doctor-findings'] : 0;
       }

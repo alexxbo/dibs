@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { mkdirSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Device, Inventory, Limits } from './inventory.ts';
 import { probeDeadline, runningEmulators, simKey, type Platform } from './devices.ts';
@@ -157,11 +157,23 @@ function migrateTo3(db: DatabaseSync, from: number): void {
   }
 }
 
+// SQLite gives leases.db-wal and -shm the mode of leases.db. Only a file that does not exist is opened here: closing any
+// descriptor of an open database drops the process's locks on it.
+function createPrivate(file: string): void {
+  try {
+    closeSync(openSync(file, 'wx', 0o600));
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+  }
+}
+
 export function openRegistry(home: string): DatabaseSync {
   let db: DatabaseSync | undefined;
   try {
-    mkdirSync(home, { recursive: true });
-    db = new DatabaseSync(join(home, 'leases.db'), { timeout: 15_000 });
+    mkdirSync(home, { recursive: true, mode: 0o700 });
+    const file = join(home, 'leases.db');
+    createPrivate(file);
+    db = new DatabaseSync(file, { timeout: 15_000 });
     enableWal(db);
     const version = userVersion(db);
     if (version > SCHEMA_VERSION) throw new Error(`leases.db schema ${version} is newer than this version of dibs (${SCHEMA_VERSION})`);

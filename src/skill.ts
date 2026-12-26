@@ -50,6 +50,18 @@ const matches = (target: string, shipped: string): boolean => {
   }
 };
 
+// The installed folders that lack something of the shipped skill, as after an upgrade. A folder that does not exist was
+// never installed. Extra files, such as Finder's .DS_Store, make no skill old.
+export const staleSkills = (): string[] => targets().map((t) => t.dir).filter((dir) => {
+  if (!present(dir)) return false;
+  try {
+    const installed = tree(dir);
+    return [...tree(shippedSkill)].some(([file, text]) => installed.get(file) !== text);
+  } catch {
+    return true;
+  }
+});
+
 // Backups live beside the registry, not in a skills folder: an agent would load a second skill named dibs from there.
 const backupPath = (backups: string, label: string, stamp: string): string => join(backups, `${stamp}-${label}`);
 
@@ -70,7 +82,7 @@ export function skill(
       const keep = !isLink && !matches(dir, shipped) ? backup() : null;
       if (!o.dryRun) {
         if (keep) {
-          mkdirSync(dirname(keep), { recursive: true });
+          mkdirSync(dirname(keep), { recursive: true, mode: 0o700 }); // may create the registry folder
           renameSync(dir, keep);
         } else if (isLink) unlinkSync(dir);
         else rmSync(dir, { recursive: true });
@@ -81,7 +93,7 @@ export function skill(
     const keep = exists ? backup() : null;
     if (!o.dryRun) {
       if (keep) {
-        mkdirSync(dirname(keep), { recursive: true });
+        mkdirSync(dirname(keep), { recursive: true, mode: 0o700 }); // may create the registry folder
         renameSync(dir, keep);
       }
       mkdirSync(dirname(dir), { recursive: true });
