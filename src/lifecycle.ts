@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { totalmem } from 'node:os';
 import { join } from 'node:path';
 import type { Limits } from './inventory.ts';
-import { ENDING_MS, type Platform } from './devices.ts';
+import { ENDING_MS, probeDeadline, type Platform } from './devices.ts';
 import { MachineError } from './errors.ts';
 import { holds, sweep, tx, type Deps, type Lease } from './registry.ts';
 import { processOwnerId, processStart } from './owner.ts';
@@ -51,6 +51,23 @@ export function checkCapacity(l: Limits, running: Running, adding: Running, tota
   const detail = { running, adding, max_booted: l.max_booted, memory_gb: gb, memory_budget_gb: budget };
   if (count > l.max_booted) throw new MachineError('capacity', `booting would run ${count} simulators and emulators; the cap is ${l.max_booted}`, detail);
   if (gb > budget) throw new MachineError('capacity', `booting would count ${gb} GB of devices; the memory budget is ${budget} GB`, detail);
+}
+
+// One `adb devices` answer can leave out a running emulator, and a record dropped for that leaves the emulator running for good. So adb is
+// asked again, and then the console port: a running emulator holds it and its adb port, unless adb names another emulator there now.
+// A probe that cannot answer is not a proof that the device is gone. simctl lists every simulator, so its answer needs no second one.
+export function stillRuns(r: BootRow, deps: Pick<Deps, 'listening' | 'emulators'>, deadline: number): boolean {
+  if (r.platform !== 'android' || r.port === null) return false;
+  try {
+    const emulators = deps.emulators?.(deadline);
+    if (emulators?.has(r.key)) return true;
+    if (emulators && [...emulators.values()].includes(r.serial!)) return false;
+    const ports = deps.listening(deadline);
+    return ports.has(r.port) || ports.has(r.port + 1);
+  } catch (e) {
+    if (e instanceof MachineError && e.code === 'probe-failed') return true;
+    throw e;
+  }
 }
 
 export const markIdle = (db: DatabaseSync, resources: string[], now: string): void => {
@@ -177,20 +194,24 @@ export async function endLeftRunning(db: DatabaseSync, t: BootTarget, own: Lease
 // Shuts down what dibs booted and nobody has held for idle_minutes; drops rows of devices that no longer run.
 // `running` is the set of keys the platform tools report; a platform not in `probed` is not judged.
 export function reap(
-  db: DatabaseSync, l: Limits, running: Set<string>, probed: Set<Platform>, io: BootIo, now: string, deps: Pick<Deps, 'pathExists' | 'processStart'>,
+  db: DatabaseSync, l: Limits, running: Set<string>, probed: Set<Platform>, io: BootIo, now: string, deps: Pick<Deps, 'pathExists' | 'processStart' | 'listening' | 'emulators'>,
 ): ShutdownResult[] {
   const claimed = tx(db, () => {
     sweep(db, { ...deps, now: () => now }); // a dead owner's device starts its idle time here, for callers that never take
     const out: BootRow[] = [];
+    const deadline = probeDeadline(); // one budget for all second looks: they run under the lock
+    // Nobody holds it and no idle time runs: whatever should have started one did not get there, and nothing else would ever end it.
+    db.prepare('UPDATE booted SET idle_since = ? WHERE idle_since IS NULL AND resource NOT IN (SELECT resource FROM leases)').run(now);
     const lease = db.prepare('SELECT 1 FROM leases WHERE resource = ?');
     for (const r of bootRows(db)) {
       if (!probed.has(r.platform)) continue;
       const age = Date.parse(now) - Date.parse(r.booted_at);
-      const gone = !running.has(r.key) && age > BOOT_GRACE_MS;
       const idle = r.idle_since !== null && ((l.idle_minutes > 0 && Date.parse(now) - Date.parse(r.idle_since) >= l.idle_minutes * 60_000) || r.due === 1);
       if (lease.get(r.resource)) continue;
-      if (gone) db.prepare('DELETE FROM booted WHERE key = ?').run(r.key);
-      else if (idle) {
+      if (!running.has(r.key) && age > BOOT_GRACE_MS) {
+        // One that runs although adb does not list it cannot be killed by its serial now: a later pass gets it.
+        if (!stillRuns(r, deps, deadline)) db.prepare('DELETE FROM booted WHERE key = ?').run(r.key);
+      } else if (idle) {
         claimForShutdown(db, r, now);
         out.push(r);
       }

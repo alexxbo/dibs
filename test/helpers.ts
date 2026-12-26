@@ -21,14 +21,14 @@ export const inv = validateInventory({
 });
 
 // Sweeping deps that never find an owner dead, for tests that only list.
-export const alive = { pathExists: () => true, processStart: () => 'Mon Jan 1 00:00:00 2026' };
+export const alive = { pathExists: () => true, processStart: () => 'Mon Jan 1 00:00:00 2026', listening: () => new Set<number>() };
 
 // Every path of the tests goes through a scratch folder: never the real ~/.machine.
 export const scratch = (name = 'dibs ') => mkdtempSync(join(tmpdir(), name));
 
 export function setup(over: Partial<Deps> = {}) {
   const home = scratch();
-  const deps: Deps = { booted: () => new Set(), listening: () => new Set(), ...alive, now: () => '2026-11-16T00:00:00Z', ...over };
+  const deps: Deps = { booted: () => new Set(), ...alive, now: () => '2026-11-16T00:00:00Z', ...over };
   return { home, db: openRegistry(home), deps };
 }
 
@@ -159,7 +159,7 @@ export function stubDiscovery(o: { simctl: unknown; capabilities: Record<string,
 // ios-booted.txt (udids), emus.json (serial -> avd name), listening.txt (ports), session.txt (launchctl managername),
 // and the switches fail-boot.txt, hang-bootstatus.txt, still-booting.txt (empty, or the one serial that does not finish booting), name-of-<serial>.txt, slow-end.txt (ms an emulator stays
 // listed after a kill, silent on its console, as a real one does for about 1500, and longer while its process runs on), slow-exit.txt
-// (ms its process runs on after a SIGTERM or a kill; a real one takes about 2000 after a kill), fail-load.txt and silent-load.txt (a saved state that exists does not load, or the emulator
+// (ms its process runs on after a SIGTERM or a kill; a real one takes about 2000 after a kill), fail-adb.txt (adb exits 1), fail-load.txt and silent-load.txt (a saved state that exists does not load, or the emulator
 // starts without saying it loaded one), refuse-save.txt (what the console answers to a save), hold-shutdown.txt (while it exists, a
 // shutdown or a kill does not answer and the device runs on) and hold.txt (xcrun commands, one per line, that do not answer until their
 // line is gone). Every call is appended to calls.log before it is held.
@@ -199,6 +199,7 @@ else { console.error('stand-in xcrun: unexpected ' + cmd); process.exit(2); }
 `);
   node('adb', `
 log('adb ' + args.join(' '));
+if (has('fail-adb.txt')) { console.error('adb: cannot connect to daemon'); process.exit(1); }
 const e = emus();
 const ended = (s) => { const pid = read('pid-' + s + '.txt'); return !pid || has('ended-' + pid + '.txt'); };
 for (const s of Object.keys(e)) if (Date.now() > Number(read('ending-' + s + '.txt', 'Infinity')) && ended(s)) delete e[s];
