@@ -69,9 +69,10 @@ const BOOTED = `(
   due        INTEGER NOT NULL DEFAULT 0 -- 1: a shutdown began and has not succeeded, the next reap ends it; 2 and 3: RESTART_DUE and START_DUE in lifecycle.ts
 )`;
 
-// The takes and adopts of a lease that commands of a `dibs run` made. Only the end of a run tells whether the lease goes with it: a mark that no
-// run deletes at its end keeps the lease. The table does not raise SCHEMA_VERSION, which would lock older versions of dibs out of the
-// file: they can ignore it, since a row goes with its lease whoever deletes that (node:sqlite enforces foreign keys).
+// The takes and adopts of a lease that commands of a `dibs run` made, and '' for those outside any run. Only the end of a run tells whether the
+// lease goes with it: a mark that no run deletes at its end keeps the lease. See sweep for what a mark does while its run goes on. The table
+// does not raise SCHEMA_VERSION, which would lock older versions of dibs out of the file: they can ignore it, since a row goes with its lease
+// whoever deletes that (node:sqlite enforces foreign keys).
 const TAKEN_IN_RUNS = `(
   resource TEXT NOT NULL REFERENCES leases (resource) ON DELETE CASCADE,
   run      TEXT NOT NULL, -- the runs around the call, outermost first, as in DIBS_RUNS
@@ -330,8 +331,8 @@ export function runOwner(deps: Pick<Deps, 'processStart' | 'runs'>): Owner | nul
 
 // The leases whose owner is gone.
 // A checkout owner dies with its path, but not while its volume is detached; a process owner with its process. A lease outlives that process while a dibs call uses it: a run that
-// named it in --take, a run whose command took it, or a boot. The command of a run counts too: it goes on when its dibs is killed. Run and
-// human leases never die by themselves.
+// named it in --take, a run whose command was answered with it, or a boot. The command of a run that is named in --take counts too: it goes on
+// when its dibs is killed. Run and human leases never die by themselves.
 // A dibs killed while it shut a device down leaves its lease and a due row. Without that lease a take or an adopt could hand out a device
 // that is still shutting down, so it goes only on the platforms in `ends`: there the caller claims each due device again, or drops its row, in this transaction.
 export function deadLeases(db: DatabaseSync, deps: Pick<Deps, 'pathExists' | 'processStart'>, ends: Set<Platform>): Lease[] {
@@ -477,17 +478,19 @@ function noteCall(db: DatabaseSync, leases: Lease[], plan: BootPlan | undefined,
 
 // A call has its answer: the lease stands, with what the open calls have booted under it and what they boot later. The calls stay noted, so
 // that each still sees that another one waits for the device. An answer to the command of a run changes nothing while the lease goes with that
-// run, which ends after everything its command started. Otherwise it leaves a mark, unless the lease stands without it.
+// run, which ends after everything its command started. Otherwise it leaves a mark.
 function answer(db: DatabaseSync, resource: string, deps: Pick<Deps, 'processStart' | 'runs'>): void {
   const runs = deps.runs ?? [];
   const giving = otherCalls(db, resource, undefined, deps).filter((c) => c.gives);
   db.prepare("UPDATE open_calls SET since = 'never' WHERE resource = ? AND since <> 'run'").run(resource);
   if (giving.some((c) => !boots(c) && runs.includes(c.call))) return;
-  const marked = marks(db, resource).length > 0;
   db.prepare('UPDATE open_calls SET gives = 0 WHERE resource = ?').run(resource);
-  // While calls still give the lease back, a mark is only of a call that has no answer yet.
-  if (giving.length || !runs.length) db.prepare('DELETE FROM taken_in_runs WHERE resource = ?').run(resource);
-  if (runs.length && (giving.length || marked)) db.prepare('INSERT OR IGNORE INTO taken_in_runs (resource, run) VALUES (?, ?)').run(resource, runs.join());
+  const mark = (run: string) => db.prepare('INSERT OR IGNORE INTO taken_in_runs (resource, run) VALUES (?, ?)').run(resource, run);
+  // While calls still give the lease back, a mark is only of a call that has no answer yet. A lease that no call gives back and that has no
+  // mark stands already, and must still stand when this run ends.
+  if (giving.length) db.prepare('DELETE FROM taken_in_runs WHERE resource = ?').run(resource);
+  else if (!marks(db, resource).length) mark('');
+  mark(runs.join());
 }
 
 // What a call that fails now may undo under a lease. Null: nothing, the lease is gone. `last`: no other call boots under it any more.

@@ -288,6 +288,17 @@ for (const how of ['take', 'takeBoot', 'adopt'] as const) {
   });
 }
 
+// Source: README, dibs run gives back what its --take leased. An adopted device was leased before, by a call that leaves no mark.
+test('the end of a dibs run leaves a device adopted before it, also when its command took that device again', () => {
+  const s = shells();
+  s.on();
+  s.adopt();
+  const end = s.run('1:');
+  s.take(['1:']);
+  assert.deepEqual(end(), []);
+  assert.deepEqual(s.held(), [s.sim]);
+});
+
 test('a dibs run leaves the device another shell got while the run itself still booted', () => {
   const s = shells();
   const leases = s.noted('1:', [s.sim, 'port'], true, []);

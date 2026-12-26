@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { sweep, take } from '../src/registry.ts';
+import { sweep, take, type BootPlan } from '../src/registry.ts';
 import { cli, cliHome, cliPath, errorJson, expectExit, inv, json, scratch, setup, stubLifecycle } from './helpers.ts';
 
 const SIM = '7DFC7024-088F-46B6-80D2-15216D206FA6'; // a simulator of the recorded list
@@ -185,17 +185,43 @@ test('dibs calls made by the command of a dibs run', { concurrency: true }, asyn
   ]);
 });
 
-// The run's own process keeps the lease, not a note that it once ran: a dibs that was killed must not hold a device for ever.
-test('a process lease whose owner has ended lives until the last run that uses it has ended', () => {
+// Calls of one script outside git and of the runs it started. `end` ends the script (10) or a run (20, 21).
+function script() {
   const START = 'Tue Dec 22 10:00:00 2026';
   const live = new Set([10, 20, 21]);
   const { db, deps } = setup({ processStart: (pid) => (live.has(pid) ? START : null) });
-  const script = { type: 'process', id: `10:${START}` } as const;
-  for (const run of [20, 21]) take(db, inv, script, ['iphone-real'], null, deps, { limits: inv.limits, boot: false, call: `${run}:${START}`, targets: [], created: [], rows: [] });
-  const swept = () => sweep(db, deps).map((l) => l.resource);
-  live.delete(10);
-  live.delete(20);
-  assert.deepEqual(swept(), []);
-  live.delete(21);
-  assert.deepEqual(swept(), ['iphone-real']);
+  const phone = (runs: string[], plan?: BootPlan) => take(db, inv, { type: 'process', id: `10:${START}` }, ['iphone-real'], null, { ...deps, runs }, plan);
+  return {
+    take: () => phone([]),
+    commandTakes: (run: number) => phone([`${run}:${START}`]),
+    run: (run: number) => phone([], { limits: inv.limits, boot: false, call: `${run}:${START}`, targets: [], created: [], rows: [] }),
+    end: (pid: number) => live.delete(pid),
+    swept: () => sweep(db, deps).map((l) => l.resource),
+  };
+}
+
+// The run's own process keeps the lease, not a note that it once ran: a dibs that was killed must not hold a device for ever.
+test('a process lease whose owner has ended lives until the last run that uses it has ended', () => {
+  const s = script();
+  s.run(20);
+  s.run(21);
+  s.end(10);
+  s.end(20);
+  assert.deepEqual(s.swept(), []);
+  s.end(21);
+  assert.deepEqual(s.swept(), ['iphone-real']);
 });
+
+// The command was told that the device is its own: it must not lose it without a word.
+for (const first of ['script', 'command']) {
+  test(`a lease that both the script and the command of its run took lives until the run has ended, when the ${first} was first`, () => {
+    const s = script();
+    if (first === 'script') s.take();
+    s.commandTakes(20);
+    if (first === 'command') s.take();
+    s.end(10);
+    assert.deepEqual(s.swept(), []);
+    s.end(20);
+    assert.deepEqual(s.swept(), ['iphone-real']);
+  });
+}

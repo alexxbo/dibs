@@ -284,8 +284,8 @@ belong to a short-lived subshell: it sees none of the script's leases, and a lea
 same `--run <id>` to every `take`, `env` and `give`.
 
 `dibs run --take` needs no `--run` there: `dibs run --take phone -- npm test &` keeps the phone until its command ends, also when
-the script that started it ended before. What the command takes itself stays at least as long. The script's other leases end with the
-script, also one that the command took again: name that one in `--take` too. Outside git, a `dibs` call that the command makes
+the script that started it ended before. What the command takes itself stays at least as long, also when the script
+held it already. The script's other leases end with the script. Outside git, a `dibs` call that the command makes
 without an owner flag has the owner of the run: `dibs env` shows the run's leases, and a bare `dibs give` gives back all that this
 owner holds. Only a run with `--human` does not pass its owner on. Inside a git worktree the owner of a call is that worktree, as always.
 
