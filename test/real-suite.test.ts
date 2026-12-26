@@ -86,8 +86,8 @@ fi`);
 
 test('real suite: a give that fails does not hide why the test failed', () => {
   const m = machine();
-  // simctl says it booted and did not; the shutdown of the give then fails as well.
-  m.front(`[ "$2" = boot ] && exit 0\n[ "$2" = shutdown ] && { echo "stand-in: shutdown refused" >&2; exit 1; }`);
+  // simctl says it booted and did not: `bootstatus -b` would boot it too. The shutdown of the give then fails as well.
+  m.front(`[ "$2" = boot ] && exit 0\n[ "$2" = bootstatus ] && exit 0\n[ "$2" = shutdown ] && { echo "stand-in: shutdown refused" >&2; exit 1; }`);
   const r = m.runSuite(SIMULATOR);
   assert.equal(r.code, 1, r.out);
   assert.match(r.out, /error: \|-\n +the simulator is not booted after take --boot\n/, r.out);

@@ -523,6 +523,9 @@ test('a simulator dibs booted earlier, shut down by hand and then only recorded 
   writeFileSync(join(m.home, 'inventory.yaml'), withBudget('limits: {idle_minutes: 0.0001}\n')); // any idle time is over now
   assert.deepEqual(json(await m.dibs(['reap'])).shutdown, []);
   assert.deepEqual(m.tools.booted(), [SE]);
+  ageIdle(m.home, 11); // a record left with neither a lease nor an idle time would have got one from that reap
+  assert.deepEqual(json(await m.dibs(['reap'])).shutdown, []);
+  assert.deepEqual(m.tools.booted(), [SE]);
 });
 
 test('a shutdown that fails is retried by the next reap with no idle time left to wait', async () => {
@@ -953,3 +956,176 @@ test('a take --boot that fails after another call of its holder claimed the rest
   assert.deepEqual(json(await m.dibs(['list'])).leases.map((l: { resource: string }) => l.resource), ['Pixel_10']);
   assert.deepEqual(emulatorSteps(m), ['start', 'kill']);
 });
+
+// Source: README, a call whose lease is gone exits 13. The lease ended while the last device booted, and the call printed it all the same.
+for (const [call, args] of [
+  ['take', ['take', SE, '--boot', '--run', 'a']],
+  ['run', ['run', '--take', SE, '--boot', '--run', 'a', '--', 'sh', '-c', ': > "$HOME_OF_TEST/ran"']],
+] as const) {
+  test(`a ${call} --boot whose lease is given back while the device boots exits 13 and answers with no lease`, async () => {
+    const m = machine();
+    m.tools.set('hold.txt', 'simctl bootstatus');
+    const booting = m.dibs([...args], { HOME_OF_TEST: m.home });
+    await until('the boot', () => calls(m, /simctl bootstatus/).length === 1);
+    expectExit(await m.dibs(['give', '--run', 'a', '--keep-booted']), 0);
+    m.tools.set('hold.txt');
+    const r = await booting;
+    expectExit(r, 13);
+    assert.equal(r.stdout, '');
+    assert.match(errorJson(r).message, /its lease ended/);
+    assert.equal(existsSync(join(m.home, 'ran')), false);
+    assert.deepEqual(await holders(m), []);
+    assert.notEqual(idleSince(m.home), null); // the give's --keep-booted stands
+  });
+}
+
+// An emulator that adb leaves out of an answer while it runs: its console and adb ports stay taken. Its record is older than any boot.
+const missed = (m: ReturnType<typeof machine>, minutes = 11) => {
+  const listed = readFileSync(join(m.tools.state, 'emus.json'), 'utf8');
+  m.tools.set('listening.txt', '5554\n5555\n');
+  m.tools.set('emus.json', '{}');
+  const db = openRegistry(m.home);
+  db.prepare('UPDATE booted SET booted_at = ?').run(new Date(Date.now() - minutes * 60_000).toISOString());
+  db.close();
+  return () => {
+    m.tools.set('emus.json', listed);
+    m.tools.set('listening.txt');
+  };
+};
+
+// Source: README, give shuts down what dibs booted. One `adb devices` answer without a running emulator deleted its record, and it ran for good.
+test('a take that misses a leased emulator in adb keeps its record: env keeps the serial, no second one starts, and give ends it', async () => {
+  const m = machine();
+  expectExit(await m.dibs(['take', 'Pixel_10', '--boot', '--run', 'a']), 0);
+  const back = missed(m);
+  expectExit(await m.dibs(['take', 'Medium_Tablet', '--run', 'b']), 0);
+  expectExit(await m.dibs(['take', 'Pixel_10', '--boot', '--run', 'a']), 0);
+  assert.equal(calls(m, /^emulator -avd/).length, 1);
+  back();
+  assert.match((await m.dibs(['env', '--run', 'a', '--format', 'sh'])).stdout, /export DIBS_SERIAL_PIXEL_10='emulator-5554'/);
+  assert.deepEqual(json(await m.dibs(['give', '--run', 'a'])).shutdown, [{ resource: 'Pixel_10', ok: true }]);
+  assert.deepEqual(m.tools.emus(), {});
+});
+
+test('a reap that misses an idle emulator in adb keeps its record, and a later take gets the emulator', async () => {
+  const m = machine();
+  expectExit(await m.dibs(['take', 'Pixel_10', '--boot', '--run', 'a']), 0);
+  expectExit(await m.dibs(['give', '--run', 'a', '--keep-booted']), 0);
+  const back = missed(m);
+  expectExit(await m.dibs(['reap']), 0);
+  back();
+  expectExit(await m.dibs(['take', 'Pixel_10', '--run', 'c']), 0); // without a record it is booted without a lease, exit 6
+});
+
+// A registry write that fails at the second step stands for dibs being killed, or the registry locked, between the two.
+const failIdleWrite = "CREATE TRIGGER fail_idle BEFORE UPDATE ON booted BEGIN SELECT RAISE(ABORT, 'the registry failed'); END";
+for (const call of ['give', 'run'] as const) {
+  // Source: a give that stopped between freeing the lease and starting the idle time left a device that nothing ever shut down.
+  test(`the end of a ${call} frees the lease and starts the idle time of its device together or not at all`, async () => {
+    const m = machine();
+    const break_ = `new (require('node:sqlite').DatabaseSync)(${JSON.stringify(join(m.home, 'leases.db'))}).exec(${JSON.stringify(failIdleWrite)})`;
+    if (call === 'give') {
+      expectExit(await m.dibs(['take', SE, '--boot', '--run', 'a']), 0);
+      const db = openRegistry(m.home);
+      db.exec(failIdleWrite);
+      db.close();
+      expectExit(await m.dibs(['give', '--run', 'a', '--keep-booted']), 1);
+    } else {
+      expectExit(await m.dibs(['run', '--take', SE, '--boot', '--keep-booted', '--run', 'a', '--', process.execPath, '--disable-warning=ExperimentalWarning', '-e', break_]), 1);
+    }
+    assert.deepEqual(await holders(m), [`${SE} a`]);
+  });
+}
+
+// Source: a failed take --boot gave a running device back and started its idle time only after its shutdowns; a kill in between left it for good.
+test('a failed take --boot starts the idle time of a running device as it gives it back, before it shuts anything down', async (t) => {
+  const m = machine();
+  expectExit(await m.dibs(['take', SE, '--boot', '--run', 'a']), 0);
+  expectExit(await m.dibs(['give', '--run', 'a', '--keep-booted']), 0);
+  m.tools.set('fail-emulator.txt');
+  m.tools.set('hold-shutdown.txt');
+  const release = () => rmSync(join(m.tools.state, 'hold-shutdown.txt'), { force: true });
+  t.after(release);
+  const failed = m.dibs(['take', SE, PRO_MAX, 'Pixel_10', '--boot', '--run', 'b']);
+  await until('the shutdown of the simulator this call booted', () => calls(m, /simctl shutdown/).length === 1);
+  const db = openRegistry(m.home);
+  const row = db.prepare('SELECT idle_since, (SELECT count(*) FROM leases WHERE leases.resource = booted.resource) AS leases FROM booted WHERE key = ?').get(SE) as { idle_since: string | null; leases: number };
+  db.close();
+  assert.equal(row.leases, 0);
+  assert.notEqual(row.idle_since, null);
+  release();
+  expectExit(await failed, 13);
+});
+
+// Source: README, idle devices are shut down after limits.idle_minutes. One failing Android probe stopped that for simulators too.
+test('reap shuts down an idle simulator although adb does not answer, and still exits 8', async () => {
+  const m = machine('limits: {idle_minutes: 10}\n');
+  expectExit(await m.dibs(['take', 'Pixel_10', '--boot', '--run', 'e']), 0);
+  expectExit(await m.dibs(['take', SE, '--boot', '--run', 'a']), 0);
+  expectExit(await m.dibs(['give', '--run', 'a', '--keep-booted']), 0);
+  ageIdle(m.home, 11);
+  m.tools.set('fail-adb.txt');
+  const r = await m.dibs(['reap']);
+  expectExit(r, 8);
+  assert.equal(errorJson(r).detail.tool, 'adb');
+  assert.deepEqual(m.tools.booted(), []);
+});
+
+// Source: the same missed answer, for a record past limits.boot_timeout_sec but not yet old enough to be dropped.
+test('a take --boot that misses in adb an emulator booted two minutes ago does not start a second one', async () => {
+  const m = machine('limits: {boot_timeout_sec: 60}\n');
+  expectExit(await m.dibs(['take', 'Pixel_10', '--boot', '--run', 'a']), 0);
+  missed(m, 2);
+  expectExit(await m.dibs(['take', 'Pixel_10', '--boot', '--run', 'a']), 0);
+  assert.equal(calls(m, /^emulator -avd/).length, 1);
+});
+
+// Source: README, a failed boot shuts down what the call started. A plain give during the boot drops the record before the boot is over:
+// `simctl bootstatus -b` then boots the simulator again, and an emulator adb does not know yet goes on starting.
+test('a take --boot whose simulator is given back while it boots leaves nothing running', async () => {
+  const m = machine();
+  m.tools.set('hold.txt', 'simctl bootstatus');
+  const booting = m.dibs(['take', SE, '--boot', '--run', 'a']);
+  await until('the boot', () => calls(m, /simctl bootstatus/).length === 1);
+  expectExit(await m.dibs(['give', '--run', 'a']), 0);
+  m.tools.set('hold.txt');
+  expectExit(await booting, 13);
+  assert.deepEqual(m.tools.booted(), []);
+  assert.deepEqual(await holders(m), []);
+});
+
+test('a take --boot whose emulator is given back before adb knows it leaves nothing running', async () => {
+  const m = machine();
+  m.tools.set('hold-listing.txt');
+  const booting = m.dibs(['take', 'Pixel_10', '--boot', '--run', 'a']);
+  await until('the emulator starts', () => existsSync(join(m.tools.state, 'pid-emulator-5554.txt')));
+  const pid = Number(readFileSync(join(m.tools.state, 'pid-emulator-5554.txt'), 'utf8'));
+  expectExit(await m.dibs(['give', '--run', 'a']), 0);
+  rmSync(join(m.tools.state, 'hold-listing.txt'));
+  expectExit(await booting, 13);
+  assert.equal(existsSync(join(m.tools.state, `ended-${pid}.txt`)), true);
+  assert.deepEqual(await holders(m), []);
+});
+
+// Source: README, a failed boot gives back what it leased. A write that fails stands for a registry that stayed locked at the check
+// after the boots: a real lock would have to be let go between two waits whose length SQLite does not measure by the clock.
+for (const [call, args] of [
+  ['take', ['take', SE, '--boot', '--run', 'a']],
+  ['run', ['run', '--take', SE, '--boot', '--run', 'a', '--', 'true']],
+] as const) {
+  test(`a ${call} --boot whose closing check fails in the registry shuts the device down and gives it back`, async () => {
+    const m = machine();
+    m.tools.set('hold.txt', 'simctl bootstatus');
+    const booting = m.dibs([...args]);
+    await until('the boot', () => calls(m, /simctl bootstatus/).length === 1);
+    const db = openRegistry(m.home);
+    db.exec("CREATE TRIGGER fail_answer BEFORE UPDATE ON open_calls BEGIN SELECT RAISE(ABORT, 'the registry failed'); END");
+    db.close();
+    m.tools.set('hold.txt');
+    const r = await booting;
+    expectExit(r, 1);
+    assert.equal(errorJson(r).message, 'the registry failed');
+    assert.deepEqual(m.tools.booted(), []);
+    assert.deepEqual(await holders(m), []);
+  });
+}

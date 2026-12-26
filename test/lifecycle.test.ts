@@ -169,6 +169,43 @@ test('reap drops the row of a device someone shut down, but not while its boot m
   assert.deepEqual(log, []); // nothing was shut down: there was nothing running
 });
 
+// Source: the same bug as the missed `adb devices` answer in lifecycle-cli; a console port tells a missed emulator from an ended one.
+for (const [what, listed, ports, kept] of [
+  ['whose adb port is still listened on', [], [5555], true],
+  ['whose ports another emulator has taken since', [['other_avd', 'emulator-5554']], [5554, 5555], false],
+] as const) {
+  test(`reap ${kept ? 'keeps' : 'drops'} the record of an emulator ${what} and that adb does not list`, () => {
+    const { db, deps } = setup();
+    takeAndStart(db, { type: 'run', id: 'a' }, ['pixel-emu'], deps);
+    db.exec('DELETE FROM leases');
+    idleFor(db, 45, '2026-11-16T00:11:00Z');
+    const log: string[] = [];
+    reap(db, DEFAULT_LIMITS, new Set(), new Set(['android']), io(log), '2026-11-16T00:11:00Z', { ...alive, listening: () => new Set(ports), emulators: () => new Map(listed) });
+    assert.equal(bootRows(db).length, kept ? 1 : 0);
+    assert.deepEqual(log, []); // adb cannot kill by serial what it does not list: nothing is claimed
+  });
+}
+
+// Source: a take deleted the record of an emulator its holder still had leased.
+test('a take never drops the record of a leased device, even one that is not running', () => {
+  const { db, deps } = setup();
+  takeAndStart(db, { type: 'run', id: 'a' }, ['pixel-emu'], deps);
+  take(db, inv, { type: 'run', id: 'b' }, ['pixel-emu-2'], null, { ...deps, now: () => '2026-11-16T00:11:00Z' });
+  assert.deepEqual(bootRows(db).map((r) => r.resource), ['pixel-emu']);
+});
+
+// Source: a record with neither a lease nor an idle time, left by a give that was killed half way, was never shut down.
+test('reap starts the idle time of a running device whose record has neither a lease nor an idle time, and ends it after that', () => {
+  const { db, deps } = setup();
+  takeAndStart(db, { type: 'run', id: 'a' }, ['iphone-16'], deps);
+  db.exec('DELETE FROM leases');
+  const log: string[] = [];
+  const reapAt = (time: string) => reap(db, DEFAULT_LIMITS, new Set(['UDID-1']), new Set(['ios']), io(log), time, alive);
+  assert.deepEqual(reapAt('2026-11-16T02:00:00Z'), []);
+  assert.equal(bootRows(db)[0]!.idle_since, '2026-11-16T02:00:00Z');
+  assert.deepEqual(reapAt('2026-11-16T02:31:00Z'), [{ resource: 'iphone-16', ok: true }]);
+});
+
 // Source: README, a lease of a dead process is dropped; the lease dibs holds while it shuts a device down is one.
 test('a device whose dibs was killed while shutting it down is ended by the next reap, whatever idle_minutes is', () => {
   const { db, deps } = setup();
@@ -516,8 +553,28 @@ test('a boot that times out leaves the emulator process to the caller, who ends 
 test('reap starts the idle time of a device whose owner died, for a caller that never takes', () => {
   const { db, deps } = setup();
   takeAndStart(db, { type: 'checkout', id: '/gone' }, ['iphone-16'], deps);
-  const dead = { pathExists: () => false, processStart: () => null };
+  const dead = { ...alive, pathExists: () => false, processStart: () => null };
   reap(db, DEFAULT_LIMITS, new Set(['UDID-1']), new Set(['ios']), io([]), '2026-11-16T03:00:00Z', dead);
   assert.equal(bootRows(db)[0]!.idle_since, '2026-11-16T03:00:00Z');
   assert.deepEqual(db.prepare('SELECT * FROM leases').all(), []);
+});
+
+// Source: the lease dibs holds while it shuts a device down keeps the device busy. A reap that cannot probe its platform cannot end it.
+test('reap leaves the lease of a killed shutdown alone when it did not probe that platform', () => {
+  const { db, deps } = setup();
+  const a = { type: 'run', id: 'a' } as const;
+  takeAndStart(db, a, ['pixel-emu'], deps);
+  afterGive(db, give(db, a, [], false), false, deps.now()); // and no shutdown follows
+  const dead = { ...alive, processStart: () => null };
+  reap(db, DEFAULT_LIMITS, new Set(), new Set(['ios']), io([]), '2026-11-16T00:01:00Z', dead);
+  assert.equal(code(() => take(db, inv, { type: 'run', id: 'b' }, ['pixel-emu'], null, { ...deps, ...dead }, plan())), 'busy');
+});
+
+// Source: AGENTS.md, a probe that cannot answer is an error.
+test('a take whose second look for a missed emulator cannot answer is a probe error, not a running emulator', () => {
+  const { db, deps } = setup();
+  const a = { type: 'run', id: 'a' } as const;
+  takeAndStart(db, a, ['pixel-emu'], deps);
+  const later = { ...deps, listening: lsofFails, now: () => '2026-11-16T00:11:00Z' };
+  assert.equal(code(() => take(db, inv, a, ['pixel-emu'], null, later, plan())), 'probe-failed');
 });

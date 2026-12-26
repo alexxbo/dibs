@@ -8,6 +8,15 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- A `take --boot` or `run --boot` whose lease ends while the device boots, by a `give` or because its owner is gone, now exits 13. Before,
+  it exited 0 and printed a lease that you did not hold, and `run` started its command without its device variables. A plain `give`
+  during a boot no longer leaves the device running with nothing to shut it down.
+- One `adb devices` answer that leaves out a running emulator no longer makes dibs forget that it booted it. Before, the emulator then ran
+  until someone shut it down by hand, and each take of it exited 6. dibs also keeps the record of a leased device that a probe does not
+  list.
+- A `give`, the end of `dibs run` or a failed `take --boot` that is killed or finds the registry locked part way no longer leaves a device
+  that nothing shuts down. A device already left like that starts its idle time at the next `take`, `give`, `doctor` or `reap`.
+- When `adb` or `simctl` does not answer, the idle devices of the other platform are still shut down.
 - For contributors: `npm run test:real` no longer boots and shuts down a simulator or emulator that somebody else holds. It now
   uses your own dibs registry, so it leases each device before it boots it, keeps the limits of your `inventory.yaml`, and skips a
   device that dibs refuses.

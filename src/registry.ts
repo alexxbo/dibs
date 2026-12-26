@@ -2,10 +2,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Device, Inventory, Limits } from './inventory.ts';
-import { probeDeadline, simKey, type Platform } from './devices.ts';
+import { probeDeadline, runningEmulators, simKey, type Platform } from './devices.ts';
 import { MachineError } from './errors.ts';
 import { isGroupSelector, deviceKeys, resolve } from './catalog.ts';
-import { BOOT_GRACE_MS, RESTART_DUE, START_DUE, markIdle, bootRows, checkCapacity, type BootRow, type Running } from './lifecycle.ts';
+import { BOOT_GRACE_MS, stillRuns, RESTART_DUE, START_DUE, markIdle, bootRows, checkCapacity, type BootRow, type Running } from './lifecycle.ts';
 import { CONSOLE_PORTS, freeConsolePort, type BootTarget } from './boot.ts';
 import { RESTORING, noState, startOf, type Mode } from './saved.ts';
 import { parseProcessOwner, processStart, type Owner, type OwnerType } from './owner.ts';
@@ -158,7 +158,9 @@ export function openRegistry(home: string): DatabaseSync {
   }
 }
 
+// Inside a transaction of the caller, `fn` joins it: steps that must not be seen apart are wrapped in one by whoever combines them.
 export function tx<T>(db: DatabaseSync, fn: () => T): T {
+  if (db.isTransaction) return fn();
   try {
     db.exec('BEGIN IMMEDIATE');
   } catch (e) {
@@ -187,11 +189,13 @@ export type Deps = {
   now: () => string;
   // Ids of devices dibs booted itself; a take also reads the booted table, so this only adds ids (tests).
   toolBooted?: () => Set<string>;
+  emulators?: (deadline?: number) => Map<string, string>; // running: avd name -> adb serial
   runs?: string[]; // ids of RUNS_ENV
 };
 export const realDeps = (booted: Deps['booted'], listening: Deps['listening']): Deps => ({
   booted,
   listening,
+  emulators: runningEmulators,
   pathExists: existsSync,
   processStart,
   now: () => new Date().toISOString(),
@@ -425,11 +429,14 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
     const listening = listened ?? new Set<number>();
     const toolBooted = deps.toolBooted?.() ?? new Set<string>();
     const rows = bootRows(db);
-    // A row of a device that no longer runs is dropped, unless its boot may still be in progress.
+    // A row of a device that no longer runs is dropped, unless its boot may still be in progress or the device is leased. One that runs
+    // although the probe missed it counts as booted, so it is neither started a second time nor taken for shut down.
+    const bootWindow = Math.min(BOOT_GRACE_MS, plan ? plan.limits.boot_timeout_sec * 1000 : BOOT_GRACE_MS);
     for (const r of rows) {
-      if (platforms.has(r.platform) && !booted.has(r.key) && Date.parse(deps.now()) - Date.parse(r.booted_at) > BOOT_GRACE_MS) {
-        db.prepare('DELETE FROM booted WHERE key = ?').run(r.key);
-      }
+      const age = Date.parse(deps.now()) - Date.parse(r.booted_at);
+      if (!platforms.has(r.platform) || booted.has(r.key) || age <= bootWindow) continue;
+      if (stillRuns(r, deps, deadline)) booted.add(r.key);
+      else if (age > BOOT_GRACE_MS && ![r.resource, r.key].some((n) => get.get(n))) db.prepare('DELETE FROM booted WHERE key = ?').run(r.key);
     }
     const toolKeys = new Set(rows.map((r) => r.key));
     // A device dibs booted itself and nobody holds is free although it runs.
