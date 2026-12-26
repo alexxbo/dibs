@@ -207,6 +207,9 @@ A class takes the first free match: your own lease, then a free device dibs boot
 runtime first. A device someone booted without a lease is skipped; `dibs adopt` leases it. A class matches simulators and emulators only; lease a
 cabled phone by its udid or serial. A cabled iOS device gets a class only when its name starts with iPhone or iPad.
 
+Each class, tag or `a|b` of one take gets a device of its own. When they overlap, as `ios:iphone ios:iphone@27` do, dibs shares
+the free devices out so that each gets one, in whatever order you write them. The take is busy only when no such split exists.
+
 `dibs take a b port` takes every resource or none of them. dibs never creates or clones a device, and deletes one only when
 you pass a `doctor` delete flag. It reads the state of the machine with `xcrun simctl`, `plutil`, `xcrun xctrace`, `emulator`, `adb` and `lsof`.
 If a tool that the take needs is missing or does not answer, the take fails with its own error instead of guessing that nothing runs.

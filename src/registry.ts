@@ -436,6 +436,26 @@ const PORT_PLUS = /^port\+(\d+)$/;
 // `saved`: emulators only, each started from its saved state; `has` says whether an AVD has one for `mode`.
 export type BootPlan = { limits: Limits; boot: boolean; saved?: { mode: Mode; has: (avd: string) => boolean }; call?: string; totalBytes?: number; targets: BootTarget[]; created: Lease[]; rows: BootRow[] };
 
+// Gives each group of a take a device of its own; `choices` are the devices it can have, best first. In the order written, a group gets its
+// best device that no other has; when others have them all, one of those moves to another device if it can (augmenting paths: trying every
+// combination would take minutes under the write lock). The devices the owner holds are shared out first, to as many groups as they can
+// serve: a repeated take gets the devices of the first one, whatever became free since. `none` throws for a group that is left without.
+function shareOut(choices: string[][], mine: (id: string) => boolean, none: (group: number, taken: Set<string>) => never): string[] {
+  const holder = new Map<string, number>(); // device -> group
+  const place = (g: number, usable: (id: string) => boolean, tried = new Set<string>()): boolean => {
+    const ids = choices[g]!.filter(usable);
+    const id = ids.find((c) => !holder.has(c)) ?? ids.find((c) => !tried.has(c) && place(holder.get(c)!, usable, tried.add(c)));
+    if (id === undefined) return false;
+    holder.set(id, g);
+    return true;
+  };
+  const left = choices.map((_, g) => g).filter((g) => !place(g, mine));
+  for (const g of left) if (!place(g, () => true)) none(g, new Set(holder.keys()));
+  const out: string[] = [];
+  for (const [id, g] of holder) out[g] = id;
+  return out;
+}
+
 const UUID = /^[0-9A-F]{8}-([0-9A-F]{4}-){3}[0-9A-F]{12}$/i;
 
 export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: string[], note: string | null, deps: Deps, plan?: BootPlan): Lease[] {
@@ -507,26 +527,24 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
     };
     const saved = plan?.saved;
     const emulator = (d: Device) => d.platform === 'android' && d.type === 'sim';
-    const chosen = new Set(single);
-    const named = groups.map((g) => {
-      if (g.single) return g.ids[0]!;
-      let cs = g.ids.filter((c) => !chosen.has(c));
-      // With a saved state asked for, only an emulator that has one can be the answer, busy or not.
-      if (saved) {
-        const emulators = cs.filter((c) => emulator(devices.get(c)!));
-        if (!emulators.length) throw new Error(`--saved is for Android emulators only: "${g.raw}" names none`);
-        cs = emulators.filter((c) => saved.has(devices.get(c)!.avd!));
-        if (!cs.length) throw noState(g.raw, saved.mode, emulators[0]);
-      }
-      // Own lease, then a free device dibs booted, then a shut-down one: a device someone else booted is never free.
-      const pick =
-        cs.find((c) => state(c) === 'mine') ??
-        cs.find((c) => state(c) === 'free' && simKey(devices.get(c)!) !== undefined && ours(devices.get(c)!)) ??
-        cs.find((c) => state(c) === 'free');
-      if (!pick) throw new MachineError('busy', `busy: none of ${g.raw.split('|').join(', ')} is free`, { resource: g.raw });
-      chosen.add(pick);
-      return pick;
+    const several = groups.filter((g) => !g.single);
+    // Own lease, then a free device dibs booted, then a shut-down one: a device someone else booted is never free.
+    const ranks = new Map(several.flatMap((g) => g.ids).map((n) => {
+      const d = devices.get(n)!;
+      const s = state(n);
+      return [n, s === 'mine' ? 0 : s === 'held' ? null : simKey(d) !== undefined && ours(d) ? 1 : 2] as const;
+    }));
+    // With a saved state asked for, only an emulator that has one can be the answer, busy or not.
+    const usable = (d: Device) => !saved || (emulator(d) && saved.has(d.avd!));
+    const choices = several.map((g) => g.ids.filter((n) => !single.includes(n) && ranks.get(n) !== null && usable(devices.get(n)!)).sort((a, b) => ranks.get(a)! - ranks.get(b)!));
+    const shared = shareOut(choices, (n) => ranks.get(n) === 0, (i, taken) => {
+      const { raw, ids } = several[i]!;
+      const rest = ids.filter((n) => !single.includes(n) && !taken.has(n)).map((n) => devices.get(n)!);
+      if (saved && !rest.some(emulator)) throw new Error(`--saved is for Android emulators only: "${raw}" names none`);
+      if (saved && !rest.some(usable)) throw noState(raw, saved.mode, rest.find(emulator)!.id);
+      throw new MachineError('busy', `busy: none of ${raw.split('|').join(', ')} is free`, { resource: raw });
     });
+    const named = groups.map((g) => (g.single ? g.ids[0]! : shared[several.indexOf(g)]!));
     // The devices to boot and to record, each under the name of its lease. A lease keeps the name it was taken under, and give, reap and
     // env look the record up by that name: under a name pinned since, a give would find no device to shut down.
     const sims = named.map((n) => devices.get(n)!).filter((d) => simKey(d)).map((d) => ({ ...d, id: leaseOf(d.id)?.resource ?? d.id }));

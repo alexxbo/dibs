@@ -6,6 +6,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseListening } from '../src/devices.ts';
+import type { Device } from '../src/inventory.ts';
 import { MachineError, adopt, answerCall, devices, endCall, endRun, give, list, openRegistry, startRun, take, tx, type BootPlan, type Deps, type Owner } from '../src/registry.ts';
 import { alive, cli, cliHome, code, errorJson, inv, json, scratch, setup, stubTools } from './helpers.ts';
 
@@ -78,6 +79,45 @@ test('a|b takes the first free of them: leased or booted without a lease is skip
   // Two alternatives that share a device take two different ones.
   assert.deepEqual(take(db, inv, run1, [any, any], null, deps).map((l) => l.resource), ['pixel-emu', 'pixel-emu-2']);
   assert.equal(code(() => take(db, inv, run1, ['pixel-emu|my-phone'], null, deps)), 'unknown-resource');
+});
+
+// Source: audit finding leases-11: with one iOS 27 and one iOS 26 iPhone free, `ios:iphone ios:iphone@27` was busy, the other order was not.
+const phones = {
+  ...inv,
+  devices: [['new-27', '27.0'], ['old-26', '26.2'], ['third-26', '26.2']].map(([id, runtime]): Device => ({ id: id!, platform: 'ios', type: 'sim', udid: `UDID-${id}`, class: 'ios:iphone', runtime: runtime! })),
+};
+const two = { ...phones, devices: phones.devices.slice(0, 2) };
+
+test('overlapping group selectors get a device each in any order, and the same ones again', () => {
+  for (const wanted of [['ios:iphone', 'ios:iphone@27'], ['ios:iphone@27', 'ios:iphone'], ['new-27|old-26', 'ios:iphone@27']]) {
+    const { db, deps } = setup();
+    for (const time of ['first', 'second']) {
+      const got = take(db, two, run1, wanted, null, deps).map((l) => l.resource);
+      assert.deepEqual(got, wanted[0]!.endsWith('@27') ? ['new-27', 'old-26'] : ['old-26', 'new-27'], `${wanted.join(' ')}, ${time} take`);
+    }
+    give(db, run1, [], false);
+    take(db, two, run2, ['old-26'], null, deps);
+    assert.throws(() => take(db, two, run1, wanted, null, deps), { code: 'busy', message: new RegExp(`none of ${wanted[1]!.replace('|', ', ')} is free`) });
+    assert.equal(list(db, alive).length, 1, 'a take that fails leases nothing');
+  }
+});
+
+test('a chain of group selectors moves more than one of them to another device', () => {
+  const { db, deps } = setup();
+  const wanted = ['new-27|old-26', 'old-26|third-26|new-27', 'ios:iphone@27', 'pixel-emu'];
+  const more = { ...phones, devices: [...phones.devices, ...inv.devices] };
+  assert.deepEqual(take(db, more, run1, wanted, null, deps).map((l) => l.resource), ['old-26', 'third-26', 'new-27', 'pixel-emu']);
+});
+
+// Source: README, a class takes "your own lease" first, and a retried take gets what the first one got.
+test('a take repeated after more devices became free keeps the devices it holds and adds none', () => {
+  const { db, deps } = setup();
+  const wanted = ['new-27|old-26', 'new-27|third-26'];
+  take(db, phones, run2, ['third-26'], null, deps);
+  assert.deepEqual(take(db, phones, run1, wanted, null, deps).map((l) => l.resource), ['old-26', 'new-27']);
+  give(db, run2, [], false);
+  assert.deepEqual(take(db, phones, run1, wanted, null, deps).map((l) => l.resource), ['old-26', 'new-27']);
+  assert.equal(list(db, alive).length, 2);
 });
 
 test('ports: first free in range, then no-free-port', () => {
