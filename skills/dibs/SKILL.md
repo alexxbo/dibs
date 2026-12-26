@@ -19,7 +19,8 @@ under the other agent.
 
 If another agent may share your worktree, or you are not sure, pass your own `--run <id>` to every `take`, `env` and
 `give` below, and also to `save`, `adopt` and `run`. Do the same outside git: there the owner is the parent shell of
-`dibs`, which a tool that starts a fresh shell for every command loses at once.
+`dibs`, which a tool that starts a fresh shell for every command loses at once. Only `dibs run --take` keeps its leases there
+without a flag, until its command ends.
 
 ```sh
 dibs take ios:iphone --boot port --run agent-login-fix
@@ -83,7 +84,8 @@ Rules:
   the device by other means and do not `dibs give --force` a lease that is not yours.
 - Exit 6 means a device runs without a lease and may be in use. Leave it alone.
 - Outside git, a `dibs` call inside `$(...)` or in the background can belong to a subshell that ends at once: without
-  `--run` it sees none of your leases, and a lease it takes is dropped.
+  `--run` it sees none of your leases, and a lease it takes is dropped. Inside the command of a
+  `dibs run --take`, a call without a flag has the owner of that run and sees its leases.
 - An empty `--run` or `--checkout` value and a `--checkout` path that does not exist are errors (exit 1). So is a git
   that cannot say whether the folder is in a worktree: the message names the cause.
 - `dibs devices` lists what exists with class, state and holder. `dibs doctor` shows stale leases, among them

@@ -128,6 +128,15 @@ const LEASED_DEVICES = `(
   PRIMARY KEY (resource, key)
 )`;
 
+// The dibs runs with --take that go on, and whom they act for. A process owner lives as long as one of them, although the script that
+// started it has ended: its command still uses the leases. The command's own calls find their owner here. The row of a run whose dibs has
+// ended counts for nothing, and the next run deletes it. No SCHEMA_VERSION is raised, as for taken_in_runs.
+const RUN_OWNERS = `(
+  run        TEXT PRIMARY KEY, -- the dibs process, as in DIBS_RUNS
+  owner_type TEXT NOT NULL,
+  owner_id   TEXT NOT NULL
+)`;
+
 // How dibs started each emulator it booted, see noteStart. No SCHEMA_VERSION is raised, as for taken_in_runs.
 const EMULATOR_STARTS = `(
   key       TEXT PRIMARY KEY,
@@ -196,7 +205,7 @@ export function openRegistry(home: string): DatabaseSync {
     const version = userVersion(db);
     if (version > SCHEMA_VERSION) throw new Error(`leases.db schema ${version} is newer than this version of dibs (${SCHEMA_VERSION})`);
     if (version < SCHEMA_VERSION) migrate(db);
-    db.exec(`CREATE TABLE IF NOT EXISTS taken_in_runs ${TAKEN_IN_RUNS}; CREATE TABLE IF NOT EXISTS open_calls ${OPEN_CALLS}; CREATE TABLE IF NOT EXISTS emulator_starts ${EMULATOR_STARTS}; CREATE TABLE IF NOT EXISTS slot_starts ${SLOT_STARTS}; CREATE TABLE IF NOT EXISTS run_commands ${RUN_COMMANDS}; CREATE TABLE IF NOT EXISTS lease_volumes ${LEASE_VOLUMES}; CREATE TABLE IF NOT EXISTS leased_devices ${LEASED_DEVICES};`);
+    db.exec(`CREATE TABLE IF NOT EXISTS taken_in_runs ${TAKEN_IN_RUNS}; CREATE TABLE IF NOT EXISTS open_calls ${OPEN_CALLS}; CREATE TABLE IF NOT EXISTS emulator_starts ${EMULATOR_STARTS}; CREATE TABLE IF NOT EXISTS slot_starts ${SLOT_STARTS}; CREATE TABLE IF NOT EXISTS run_commands ${RUN_COMMANDS}; CREATE TABLE IF NOT EXISTS run_owners ${RUN_OWNERS}; CREATE TABLE IF NOT EXISTS lease_volumes ${LEASE_VOLUMES}; CREATE TABLE IF NOT EXISTS leased_devices ${LEASED_DEVICES};`);
     return db;
   } catch (e) {
     db?.close();
@@ -263,7 +272,7 @@ export const realDeps = (booted: Deps['booted'], listening: Deps['listening']): 
 // processes on record before its transaction and judges them by that answer: whoever was gone then is gone for good. A process recorded
 // since then has no answer, which counts as alive. macOS gives out process ids in turn, so none is used again within these seconds.
 export function withStarts<D extends Pick<Deps, 'processStart' | 'processStarts'>>(db: DatabaseSync, deps: D): D {
-  const ids = db.prepare("SELECT owner_id AS id FROM leases WHERE owner_type = 'process' UNION SELECT call FROM open_calls UNION SELECT command FROM run_commands").all() as { id: string }[];
+  const ids = db.prepare("SELECT owner_id AS id FROM leases WHERE owner_type = 'process' UNION SELECT call FROM open_calls UNION SELECT command FROM run_commands UNION SELECT run FROM run_owners").all() as { id: string }[];
   const pids = ids.flatMap(({ id }) => parseProcessOwner(id)?.pid ?? []);
   if (deps.processStarts) return { ...deps, processStart: deps.processStarts(pids) };
   const starts = new Map(pids.map((pid) => [pid, settle(() => deps.processStart(pid))]));
@@ -310,21 +319,42 @@ function groupRuns(leader: string, startOf: Deps['processStart']): boolean {
   }
 }
 
+// A dibs run starts to act for `owner`. Called before its take, whose lease must not be swept even if the script ends while the run
+// waits or boots. Not for --human: a call without that flag must never act for the human.
+export function noteRun(db: DatabaseSync, run: string, owner: Owner, deps: Pick<Deps, 'processStart'>): void {
+  // Judged outside the transaction: each run that goes on costs a `ps`, and a dead one never comes back.
+  const dead = (db.prepare('SELECT run FROM run_owners').all() as { run: string }[]).filter((r) => processGone(r.run, deps.processStart));
+  tx(db, () => {
+    for (const r of dead) db.prepare('DELETE FROM run_owners WHERE run = ?').run(r.run);
+    if (owner.type !== 'human') db.prepare('INSERT OR REPLACE INTO run_owners (run, owner_type, owner_id) VALUES (?, ?, ?)').run(run, owner.type, owner.id);
+  });
+}
+
+// Whom the innermost dibs run around this call acts for. Null outside a run, and for a process that outlived its run.
+export function runOwner(db: DatabaseSync, deps: Pick<Deps, 'processStart' | 'runs'>): Owner | null {
+  for (const run of (deps.runs ?? []).toReversed()) {
+    const o = db.prepare('SELECT owner_type AS type, owner_id AS id FROM run_owners WHERE run = ?').get(run) as Owner | undefined;
+    if (o && !processGone(run, deps.processStart)) return { type: o.type, id: o.id };
+  }
+  return null;
+}
+
 // The leases whose owner is gone.
-// A checkout owner dies with its path, but not while its volume is detached. A process owner that ended leaves its lease while the command
-// of a dibs run still runs under it.
-// Run and human leases never die by themselves.
+// A checkout owner dies with its path, but not while its volume is detached; a process owner with its process, the last dibs run that acts for it and the command of each such
+// run. Run and human leases never die by themselves.
 // A dibs killed while it shut a device down leaves its lease and a due row. Without that lease a take or an adopt could hand out a device
 // that is still shutting down, so it goes only on the platforms in `ends`: there the caller claims each due device again, or drops its row, in this transaction.
 export function deadLeases(db: DatabaseSync, deps: Pick<Deps, 'pathExists' | 'processStart'>, ends: Set<Platform>): Lease[] {
   const keep = new Set(bootRows(db).filter((r) => r.due === 1 && !ends.has(r.platform)).map((r) => r.resource));
   const commands = db.prepare('SELECT command FROM run_commands WHERE resource = ?');
   const used = (l: Lease) => (commands.all(l.resource) as { command: string }[]).some((c) => groupRuns(c.command, deps.processStart));
+  const runsOf = db.prepare("SELECT run FROM run_owners WHERE owner_type = 'process' AND owner_id = ?");
+  const runs = (owner: string) => (runsOf.all(owner) as { run: string }[]).some((r) => !processGone(r.run, deps.processStart));
   const volume = db.prepare('SELECT mount FROM lease_volumes WHERE resource = ?');
   const mount = (l: Lease) => (volume.get(l.resource) as { mount: string } | undefined)?.mount;
   return (db.prepare("SELECT * FROM leases WHERE owner_type IN ('checkout', 'process')").all() as Lease[]).filter((l) => {
     if (keep.has(l.resource)) return false;
-    return l.owner_type === 'checkout' ? !deps.pathExists(l.owner_id, mount(l)) : processGone(l.owner_id, deps.processStart) && !used(l);
+    return l.owner_type === 'checkout' ? !deps.pathExists(l.owner_id, mount(l)) : processGone(l.owner_id, deps.processStart) && !runs(l.owner_id) && !used(l);
   });
 }
 
