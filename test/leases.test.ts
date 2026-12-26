@@ -370,7 +370,7 @@ test('devices lists every inventory device with its lease, null when free', () =
 test('concurrent processes: exactly one wins the same device', async () => {
   const home = mkdtempSync(join(tmpdir(), 'dibs '));
   // physical device: no simctl call, so the race is only on the registry
-  writeFileSync(join(home, 'inventory.yaml'), 'ports: {from: 19000, to: 19999}\ndisk: {dispatch_min_gb: 40, run_min_gb: 15}\ndevices:\n  - {id: phone, platform: ios, type: physical, udid: X}\n');
+  writeFileSync(join(home, 'inventory.yaml'), 'ports: {from: 19000, to: 19999}\ndisk: {dispatch_min_gb: 40, run_min_gb: 15}\ndevices:\n  - {id: phone, platform: ios, type: physical, udid: 00008030-000000000000000B}\n');
   const cli = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
   const one = (i: number) =>
     new Promise<number>((res) => {

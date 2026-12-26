@@ -12,7 +12,7 @@ test('every failure cause has its own exit code, and 2 to 5 keep their old meani
 });
 
 test('CLI: each cause exits with its code and an error JSON on stderr', async () => {
-  const one = `ports: {from: 19000, to: 19000}\ndisk: {dispatch_min_gb: 40, run_min_gb: 15}\ndevices:\n  - {id: phone, platform: ios, type: physical, udid: P}\n  - {id: sim, platform: ios, type: sim, udid: 5C1F0A7E-9B2D-4E61-8A34-2D7B90C1E4F5}\n  - {id: emu, platform: android, type: sim, avd: avd_one}\n`;
+  const one = `ports: {from: 19000, to: 19000}\ndisk: {dispatch_min_gb: 40, run_min_gb: 15}\ndevices:\n  - {id: phone, platform: ios, type: physical, udid: 00008030-000000000000000A}\n  - {id: sim, platform: ios, type: sim, udid: 5C1F0A7E-9B2D-4E61-8A34-2D7B90C1E4F5}\n  - {id: emu, platform: android, type: sim, avd: avd_one}\n`;
   const home = cliHome(one);
   const { env } = stubTools({ iosBooted: ['5C1F0A7E-9B2D-4E61-8A34-2D7B90C1E4F5'] });
   const run = (args: string[]) => cli(home, args, { env });
