@@ -29,6 +29,12 @@ const TAG = /^tag:(.+)$/;
 // A selector that names many devices; a lease takes one of them, like `a|b`.
 export const isGroupSelector = (s: string): boolean => s.includes('|') || CLASS.test(s) || TAG.test(s);
 
+// The devices that `word` selects by their tag, under the names inventory.yaml has for them; null when it is no tag.
+export const taggedAs = (inv: Inventory, word: string): string[] | null => {
+  const tag = TAG.exec(word)?.[1];
+  return tag === undefined ? null : Object.keys(inv.tag).filter((name) => inv.tag[name]!.includes(tag));
+};
+
 const PORT = /^port(\+\d+)?$/;
 // A word of a take that leaves the choice to dibs.
 export const isChoice = (s: string): boolean => isGroupSelector(s) || PORT.test(s);

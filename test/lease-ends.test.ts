@@ -137,7 +137,7 @@ test('a pooled dibs run outside git asks ps once for the start time of its comma
   const dir = scratch();
   writeFileSync(join(bin, 'ps'), `#!/bin/sh\necho "$*" >> "${dir}/ps"\nexec /bin/ps "$@"\n`);
   chmodSync(join(bin, 'ps'), 0o755);
-  const run = cli(home, ['run', '--pool', 'build', '--take', 'phone', '--', 'sh', '-c', `echo $$ > "${dir}/command"; while [ ! -e "${dir}/end" ]; do sleep 0.05; done`], { env });
+  const run = cli(home, ['run', '--pool', 'build', '--take', 'phone', '--', 'sh', '-c', `echo $$ > "${dir}/command"; i=0; while [ ! -e "${dir}/end" ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done`], { env });
   const db = openRegistry(home);
   const one = (sql: string) => Object.values(db.prepare(sql).get() ?? {})[0];
   await until('dibs noted the start time of the slot', () => one('SELECT start FROM slot_starts JOIN run_commands ON command = pid || \':\' || start') !== undefined);
@@ -162,9 +162,9 @@ test('doctor shows a checkout lease older than 24 h, and --fix does not drop it'
 });
 
 // Discovery on recorded output, with a pin over a simulator and over an AVD.
-function pinned() {
+function pinned(more = '', adb?: string) {
   const home = scratch();
-  writeFileSync(join(home, 'inventory.yaml'), `pin: {ci-phone: ${SE}, ci-droid: Pixel_10}\n`);
+  writeFileSync(join(home, 'inventory.yaml'), `pin: {ci-phone: ${SE}, ci-droid: Pixel_10}\n${more}`);
   mkdirSync(join(home, 'avd', 'Pixel_10.avd'), { recursive: true });
   writeFileSync(join(home, 'avd', 'Pixel_10.avd', 'config.ini'), fixture('avd/Pixel_10.config.ini'));
   const tools = stubDiscovery({
@@ -172,9 +172,10 @@ function pinned() {
     capabilities: JSON.parse(fixture('capabilities.json')),
     xctrace: fixture('xctrace-devices.txt'),
     avds: ['Pixel_10'],
+    adb,
   });
   const env = { ...tools.env, ANDROID_AVD_HOME: join(home, 'avd') };
-  return { home, env, dibs: (args: string[], more: Record<string, string> = {}) => cli(home, args, { env: { ...env, ...more } }) };
+  return { home, bin: tools.bin, env, dibs: (args: string[], more: Record<string, string> = {}) => cli(home, args, { env: { ...env, ...more } }) };
 }
 
 test('give takes the udid and the AVD name that take took, under a pin', async () => {
@@ -203,18 +204,35 @@ test('give takes the class, a|b, port and port+N that take took, and gives back 
   assert.deepEqual(await resources(home, env), others);
 });
 
+test('give still counts a held phone that is unplugged by now, by a|b and by its tag', async () => {
+  const { home, bin, env, dibs } = pinned('tag: {R58M123ABC: [bench]}\n', 'List of devices attached\nR58M123ABC\tdevice\n');
+  expectExit(await dibs(['take', 'R58M123ABC', 'ci-phone', '--run', 'a']), 0);
+  writeFileSync(join(bin, 'data', 'adb.txt'), 'List of devices attached\n');
+  const vague = await dibs(['give', 'R58M123ABC|ios:iphone', '--run', 'a']);
+  expectExit(vague, 1);
+  assert.match(vague.stderr, /matches 2 leases of yours: R58M123ABC, ci-phone/);
+  expectExit(await dibs(['give', 'tag:bench', '--run', 'a']), 0);
+  assert.deepEqual(await resources(home, env), ['ci-phone']);
+});
+
 test('give refuses a word that more leases of the caller match than it names, and gives nothing back', () => {
   const { db, deps } = setup();
   const a = { type: 'run', id: 'a' } as const;
   take(db, inv, a, ['iphone-16', 'pixel-emu', 'port', 'port'], null, deps);
-  const names = (word: string) => ({ 'tag:ci': ['iphone-16', 'pixel-emu'], 'ios:iphone': ['iphone-16'] })[word] ?? [];
+  const both = ['iphone-16', 'pixel-emu'];
+  const names = (word: string) => ({ 'tag:ci': both, 'iphone-16|pixel-emu': both, 'ios:iphone': ['iphone-16'] })[word] ?? [];
   const held = () => list(db, deps).map((l) => l.resource);
   assert.throws(() => give(db, a, ['ios:iphone', 'port'], false, names), /"port" matches 2 leases .*port:19000, port:19001/);
   assert.throws(() => give(db, a, ['tag:ci'], false, names), /iphone-16, pixel-emu/);
   assert.equal(held().length, 4);
-  // Every match is named: one by a narrower word, or by the word as often as the take had it.
-  give(db, a, ['tag:ci', 'ios:iphone'], false, names);
-  assert.deepEqual(held(), ['port:19000', 'port:19001']);
+  assert.throws(() => give(db, a, ['tag:ci', 'port'], false, names), /leases of yours/); // as many words as devices, but not for them
+  // Every match has a word of its own: the same word again, another one for the same devices, or a narrower one.
+  for (const word of ['tag:ci', 'iphone-16|pixel-emu', 'ios:iphone', 'pixel-emu']) {
+    give(db, a, ['tag:ci', word], false, names);
+    assert.deepEqual(held(), ['port:19000', 'port:19001'], word);
+    take(db, inv, a, both, null, deps);
+  }
+  give(db, a, both, false);
   give(db, a, ['port', 'port'], false, names);
   assert.deepEqual(held(), []);
 });

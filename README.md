@@ -251,8 +251,9 @@ once that process has exited and so has the command of the run.
 `give` takes a resource by the name `dibs list` shows and, for a device, by every name `take` accepts: its id, pinned id,
 udid, AVD name or serial.
 
-`give` also takes the other words of a `take`: a class, `tag:<name>`, `a|b`, `port` and `port+4000`. Such a word means only your own
-leases, also with `--force`. If more of your leases match than you named, `give` exits 1, names them and gives nothing back. After
+`give` also takes the other words of a `take`: a class, `tag:<name>`, `a|b`, `port` and `port+4000`. Such a word means only leases of
+the owner that gives them back. `--force` without `--run`, `--checkout` or `--human` has no owner, so it needs the device or port
+itself. If more of your leases match than you named, `give` exits 1, names them and gives nothing back. After
 `dibs take ios:iphone ios:iphone`, give both back with `dibs give ios:iphone ios:iphone`, or name one by its id.
 
 A process owner is the parent of `dibs`, which is usually a shell. A tool that runs each command in a fresh shell

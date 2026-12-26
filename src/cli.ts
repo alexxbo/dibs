@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { existsSync } from 'node:fs';
 import { loadInventory, type Inventory } from './inventory.ts';
-import { buildCatalog, deviceSelectors, isClassSelector, isGroupSelector, keyOf, namesOf, platformsOf, resolve } from './catalog.ts';
+import { buildCatalog, deviceSelectors, isClassSelector, isGroupSelector, keyOf, namesOf, platformsOf, resolve, taggedAs } from './catalog.ts';
 import { discover, realIo } from './discover.ts';
 import { probeDeadline, type Platform } from './devices.ts';
 import { bootedSims, listeningPorts, runningEmulators } from './devices.ts';
@@ -235,26 +235,27 @@ async function main(argv: string[]): Promise<number> {
     if (bootRows(db).some((r) => r.due === 1)) reapIdle(false);
   };
   // The names each word given to give stands for. An emulator serial is asked of adb first, since it moves to another AVD with the next
-  // start, and a class, a tag or `a|b` needs discovery. Both before the write lock, which a slow tool must not hold.
+  // start, and a class needs discovery. Both before the write lock, which a slow tool must not hold. Only a class asks discovery: a held
+  // device that it misses, such as an unplugged phone, would drop out of the matches unseen.
   const giveNames = (words: string[]): ((word: string) => string[]) => {
+    const inv = inventory();
+    const partsOf = (word: string) => word.split('|').flatMap((part) => taggedAs(inv, part) ?? [part]);
+    const parts = words.flatMap(partsOf);
     let running = new Map<string, string>();
-    if (words.some((w) => /^emulator-\d+$/.test(w))) {
+    if (parts.some((w) => /^emulator-\d+$/.test(w))) {
       try {
         running = runningEmulators(probeDeadline());
       } catch (e) {
         if (!(e instanceof MachineError)) throw e; // no adb: the records of what dibs booted still answer
       }
     }
-    const groups = words.filter(isGroupSelector);
-    const found = groups.length ? withDevices(groups).devices : [];
-    return (word) => {
-      if (isGroupSelector(word)) {
-        const matches = word.split('|').flatMap((part) => resolve(found, part));
-        return matches.flatMap((d) => [d.id, ...namesOf(inventory(), bootRows(db), keyOf(d) ?? d.id)]);
-      }
-      const avd = [...running].find(([, serial]) => serial === word)?.[0];
-      return namesOf(inventory(), avd ? [] : bootRows(db), avd ?? word);
-    };
+    const classes = parts.filter(isClassSelector);
+    const found = classes.length ? withDevices(classes).devices : [];
+    return (word) => partsOf(word).flatMap((part) => {
+      if (isClassSelector(part)) return resolve(found, part).flatMap((d) => [d.id, ...namesOf(inv, bootRows(db), keyOf(d) ?? d.id)]);
+      const avd = [...running].find(([, serial]) => serial === part)?.[0];
+      return namesOf(inv, avd ? [] : bootRows(db), avd ?? part);
+    });
   };
   // Boots what a take planned. A call that fails, or gets a signal before the end, shuts down what it started and gives back what it
   // leased, so a refused take leaves nothing behind. Two things stay: a device whose lease it had lost by then, and whatever another call
@@ -576,7 +577,7 @@ async function main(argv: string[]): Promise<number> {
     }
   } catch (e) {
     // A device may be missing only because its platform's tool is not installed: say so instead of "not found".
-    if (e instanceof MachineError && (e.code === 'unknown-resource' || e.code === 'unknown-lease') && warnings.length) e.message += ` (${warnings.join('; ')})`;
+    if (e instanceof MachineError && e.code === 'unknown-resource' && warnings.length) e.message += ` (${warnings.join('; ')})`;
     throw e;
   } finally {
     db.close();

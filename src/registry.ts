@@ -772,14 +772,25 @@ export function give(db: DatabaseSync, owner: Owner | null, resources: string[],
         const why = !unknown.some(isChoice) ? '' : owner ? ' (a class, tag, a|b or port word means only leases of your own)' : ' (with --force, name the device or port itself)';
         throw new MachineError('unknown-lease', `no lease on: ${unknown.join(', ')}${why}`, { resources: unknown });
       }
-      const named = new Set(found.flatMap((ls, i) => (ls.length === 1 || !isChoice(resources[i]!) ? ls.map((l) => l.resource) : [])));
-      for (const [i, word] of resources.entries()) {
-        const rest = found[i]!.filter((l) => !named.has(l.resource));
-        if (rest.length > resources.filter((r) => r === word).length) {
-          throw new Error(`"${word}" matches ${rest.length} leases of yours: ${rest.map((l) => l.resource).join(', ')}. Name the ones to give back.`);
-        }
-      }
       targets = [...new Map(found.flat().map((l) => [l.resource, l])).values()];
+      // Each lease that is not named itself needs a word of its own among those that match it. A word is passed on when its lease has another.
+      const named = new Set(found.flatMap((ls, i) => (isChoice(resources[i]!) ? [] : ls.map((l) => l.resource))));
+      const wordsFor = (lease: string) => resources.flatMap((r, i) => (isChoice(r) && found[i]!.some((l) => l.resource === lease) ? [i] : []));
+      const leaseOf = new Map<number, string>(); // index of a word -> the lease it stands for
+      const fits = (lease: string, tried: Set<number>): boolean => wordsFor(lease).some((i) => {
+        if (tried.has(i)) return false;
+        tried.add(i);
+        const other = leaseOf.get(i);
+        if (other !== undefined && !fits(other, tried)) return false;
+        leaseOf.set(i, lease);
+        return true;
+      });
+      const extra = targets.find((l) => !named.has(l.resource) && !fits(l.resource, new Set()));
+      if (extra) {
+        const i = wordsFor(extra.resource)[0]!;
+        const open = found[i]!.map((l) => l.resource).filter((r) => !named.has(r));
+        throw new Error(`"${resources[i]}" matches ${open.length} leases of yours: ${open.join(', ')}. Name the ones to give back.`);
+      }
       if (!force) {
         const foreign = targets.filter((l) => !mine(l));
         if (foreign.length) throw new MachineError('not-owner', `not yours: ${foreign.map(holder).join(', ')}`, foreign);
