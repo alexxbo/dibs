@@ -139,8 +139,8 @@ test('rerun: a refused request is an error only when nobody else reran the run',
   assert.equal(rerunStep([unacquired], { rerunExit: 1, viewExit: 1 }).status, 1);
 });
 
-// The tag guards of the release (audit findings release-1 and release-7). The version step runs in a scratch repository
-// whose origin/main is one commit behind a side branch.
+// A pre-release must not reach brew, and a tag off main must publish nothing. The version step runs in a scratch
+// repository whose origin/main is one commit behind a side branch.
 function versionStep(tag: string, { repository = 'alexxbo/dibs', offMain = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'dibs version '));
   const env = { PATH: process.env.PATH, HOME: dir, GIT_CONFIG_NOSYSTEM: '1' };
@@ -291,7 +291,7 @@ test('release: a missing deploy key fails the formula job', () => {
   assert.equal(t.served(), '0.3.0');
 });
 
-// Audit finding release-8: the public release says that Homebrew lacks the version until the formula job succeeds.
+// The public release says that Homebrew lacks the version until the formula job succeeds.
 function note(body: string, result: string) {
   const dir = mkdtempSync(join(tmpdir(), 'dibs note '));
   writeFileSync(join(dir, 'body'), body);
@@ -311,6 +311,18 @@ esac`,
   return readFileSync(join(dir, 'body'), 'utf8');
 }
 
+// A note on a release that did not just succeed could be false: "Re-run all jobs" on a good release fails at Publish. The
+// condition uses only syntax that GitHub and JavaScript read the same way.
+test('release: the notes are touched only after the release job of a Homebrew version succeeded', () => {
+  const condition = workflow('release').jobs['homebrew-note'].if;
+  const runs = (result: string, homebrew: string) =>
+    new Function('always', 'needs', `return ${condition}`)(() => true, { release: { result, outputs: { homebrew } } });
+  assert.deepEqual(
+    [runs('success', 'true'), runs('failure', 'true'), runs('cancelled', 'true'), runs('success', 'false')],
+    [true, false, false, false],
+  );
+});
+
 test('release: the notes say once that Homebrew lacks the version, and stop saying it after a successful retry', () => {
   const notes = '### Fixed\n\n- A thing.\n';
   const failed = note(notes, 'failure');
@@ -320,7 +332,7 @@ test('release: the notes say once that Homebrew lacks the version, and stop sayi
   assert.equal(note(failed, 'success'), notes);
 });
 
-// Audit finding release-3: Homebrew's inreplace stops the install when the text it replaces is not in the file.
+// Homebrew's inreplace stops the install when the text it replaces is not in the file.
 test('formula: the first line it rewrites is the first line of the CLI', () => {
   const [, expected] = /"(#![^"]*)",/.exec(readFileSync(join(root, 'packaging/dibs.rb'), 'utf8'))!;
   const line = readFileSync(join(root, 'src/cli.ts'), 'utf8').split('\n')[0];
@@ -360,7 +372,7 @@ test('formula check: does not touch the Homebrew of a machine that is not a GitH
   assert.deepEqual(r.calls, ['']);
 });
 
-// Audit finding release-10: without a limit a hung job holds a runner for six hours.
+// Without a limit a hung job holds a runner for six hours.
 test('workflows: every job has a time limit, and a newer push to a pull request cancels the older run', () => {
   for (const name of readdirSync(join(root, '.github/workflows'))) {
     const { jobs } = workflow(name.replace(/\.yml$/, ''));

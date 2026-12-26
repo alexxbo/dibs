@@ -120,7 +120,7 @@ jobs:
                 exit 1
               fi
             fi
-            # packaging/dibs.rb is the source of the tap's formula: an edit made only in the tap is overwritten by the next release.
+            # packaging/dibs.rb is the source of the tap's formula: an edit made only in the tap is overwritten by the next stable release.
             mkdir -p Formula
             cp "$RUNNER_TEMP/dibs.rb" Formula/dibs.rb
             git add Formula/dibs.rb
@@ -140,7 +140,8 @@ jobs:
   # Says on the public release that Homebrew does not have it; a later successful re-run takes the line out.
   homebrew-note:
     needs: [release, formula]
-    if: always() && needs.release.outputs.homebrew == 'true'
+    # A failed release job may have published nothing new, and its outputs are still set.
+    if: always() && needs.release.result == 'success' && needs.release.outputs.homebrew == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -156,7 +157,7 @@ jobs:
           gh release view "$GITHUB_REF_NAME" --json body --jq .body > "$RUNNER_TEMP/body.md"
           {
             if [[ "$FORMULA" != success ]]; then
-              echo "$marker Install the tarball below, or wait until the release is repaired."
+              echo "$marker Install the tarball below, or wait for Homebrew to get it or a later version."
             fi
             awk -v marker="$marker" 'index($0, marker) != 1' "$RUNNER_TEMP/body.md"
           } > "$RUNNER_TEMP/notes.md"

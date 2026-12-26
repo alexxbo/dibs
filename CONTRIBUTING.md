@@ -63,7 +63,9 @@ that is not on `main`, attaches the npm tarball to a GitHub release and updates 
 The formula is updated for a stable version only, and only when that version is not lower than the one in the tap. Before
 the push, the workflow runs `brew install`, `brew test` and `brew audit` on the filled-in formula. The workflow *Formula*
 does the same on a pull request that changes the packaging. If the formula job fails, the release notes say that
-Homebrew does not have the version. Repair the cause and select *Re-run failed jobs*: success removes that line.
+Homebrew does not have the version. If the cause is outside the repository (the deploy key, the tap, GitHub), repair it
+and select *Re-run failed jobs*: success removes that line. A re-run uses the tagged commit, so a cause in the repository
+needs a new version.
 
 ## Licence
 
