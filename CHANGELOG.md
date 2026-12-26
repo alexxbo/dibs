@@ -57,14 +57,16 @@ All notable changes to this project are documented here. The format follows
 - A release publishes the Homebrew formula only after it installs and passes its test and audit. When Homebrew does not get a
   version, the release notes say so.
 - A release tag that is not `vX.Y.Z` or `vX.Y.Z-suffix`, or whose commit is not on `main`, publishes nothing.
-- A lease of a checkout stays when dibs may not look at its folder (permission denied), and when its volume under `/Volumes`
-  is not mounted. Before, the next `take`, `list` or `doctor` of anyone dropped it, although the checkout was still there.
+- A lease of a checkout stays when dibs may not look at its folder (permission denied), and when its volume is not mounted, under
+  `/Volumes` or in another place. Before, the next `take`, `list` or `doctor` of anyone dropped it, although the checkout was still there.
 - Outside git, when a `dibs run` is killed with SIGKILL after the script that started it has ended, its lease now stays while its
   command still runs. Before, the next call dropped it and another owner could take the device under the command.
 - A record in `leases.db` of a booted device with the key `all` or `booted` is ignored. Before, dibs could run
   `xcrun simctl shutdown all` for it.
 - `dibs give` takes every name that `take` accepts: the udid, AVD name or serial of a device with a pinned or listed id, and
   the serial of a running emulator. Before, it exited 9.
+- `dibs give` also takes a class, `tag:<name>`, `a|b`, `port` and `port+N`, and gives back your own lease that matches. When more of your
+  leases match than you named, it exits 1, names them and gives nothing back. Before, it exited 9.
 - `eval "$(dibs env --format sh)"` now unsets the `DIBS_DEVICE_*`, `DIBS_SERIAL_*`, `DIBS_PORT` and `DIBS_PORT_PLUS_*`
   variables of leases that you gave back.
 - The command of a `dibs run --take` no longer inherits such variables, and also gets those of the devices its owner holds

@@ -33,6 +33,19 @@ export function pathExists(path: string, volumes = '/Volumes'): boolean {
   return !!name && missing(`${volumes}/${name}`);
 }
 
+// The folder where the volume that holds path is mounted; null when path cannot be read. A volume is told by its device number: one that is
+// detached can leave its folder behind, which is then part of the volume around it.
+export function mountPoint(path: string): string | null {
+  try {
+    const { dev } = statSync(path);
+    let at = path;
+    while (at !== dirname(at) && statSync(dirname(at)).dev === dev) at = dirname(at);
+    return at;
+  } catch {
+    return null;
+  }
+}
+
 // ps prints the start time to the second; with the pid it names one process for good, because a reused pid starts later.
 // null means "no such process", and only kill(pid, 0) saying ESRCH proves that: a ps that cannot see a pid (a sandboxed
 // caller) prints nothing too, and calling that owner dead would delete a live lease. Any other failure throws.

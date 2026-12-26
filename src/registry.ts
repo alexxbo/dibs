@@ -4,11 +4,11 @@ import { join } from 'node:path';
 import type { Device, Inventory, Limits } from './inventory.ts';
 import { probeDeadline, runningEmulators, simKey, type Platform } from './devices.ts';
 import { MachineError } from './errors.ts';
-import { isGroupSelector, deviceKeys, resolve } from './catalog.ts';
+import { isChoice, isGroupSelector, deviceKeys, resolve } from './catalog.ts';
 import { BOOT_GRACE_MS, stillRuns, RESTART_DUE, START_DUE, markIdle, bootRows, checkCapacity, type BootRow, type Running } from './lifecycle.ts';
 import { CONSOLE_PORTS, freeConsolePort, type BootTarget } from './boot.ts';
 import { RESTORING, noState, startOf, type Mode } from './saved.ts';
-import { parseProcessOwner, pathExists, processStart, type Owner, type OwnerType } from './owner.ts';
+import { mountPoint, parseProcessOwner, pathExists, processStart, type Owner, type OwnerType } from './owner.ts';
 
 export { MachineError } from './errors.ts';
 export type { Owner, OwnerType } from './owner.ts';
@@ -110,6 +110,13 @@ const RUN_COMMANDS = `(
   PRIMARY KEY (resource, call)
 )`;
 
+// Where the volume of a checkout was mounted when its lease was taken: once it is detached, nothing at the path tells it from a removed
+// checkout. No row for the startup volume. No SCHEMA_VERSION is raised, as for taken_in_runs.
+const LEASE_VOLUMES = `(
+  resource TEXT PRIMARY KEY REFERENCES leases (resource) ON DELETE CASCADE,
+  mount    TEXT NOT NULL
+)`;
+
 // How dibs started each emulator it booted, see noteStart. No SCHEMA_VERSION is raised, as for taken_in_runs.
 const EMULATOR_STARTS = `(
   key       TEXT PRIMARY KEY,
@@ -166,7 +173,7 @@ export function openRegistry(home: string): DatabaseSync {
     const version = userVersion(db);
     if (version > SCHEMA_VERSION) throw new Error(`leases.db schema ${version} is newer than this version of dibs (${SCHEMA_VERSION})`);
     if (version < SCHEMA_VERSION) migrate(db);
-    db.exec(`CREATE TABLE IF NOT EXISTS taken_in_runs ${TAKEN_IN_RUNS}; CREATE TABLE IF NOT EXISTS open_calls ${OPEN_CALLS}; CREATE TABLE IF NOT EXISTS emulator_starts ${EMULATOR_STARTS}; CREATE TABLE IF NOT EXISTS slot_starts ${SLOT_STARTS}; CREATE TABLE IF NOT EXISTS run_commands ${RUN_COMMANDS};`);
+    db.exec(`CREATE TABLE IF NOT EXISTS taken_in_runs ${TAKEN_IN_RUNS}; CREATE TABLE IF NOT EXISTS open_calls ${OPEN_CALLS}; CREATE TABLE IF NOT EXISTS emulator_starts ${EMULATOR_STARTS}; CREATE TABLE IF NOT EXISTS slot_starts ${SLOT_STARTS}; CREATE TABLE IF NOT EXISTS run_commands ${RUN_COMMANDS}; CREATE TABLE IF NOT EXISTS lease_volumes ${LEASE_VOLUMES};`);
     return db;
   } catch (e) {
     db?.close();
@@ -204,7 +211,8 @@ export const RUNS_ENV = 'DIBS_RUNS';
 export type Deps = {
   booted: (platforms: Set<Platform>, deadline?: number) => Set<string>;
   listening: (deadline?: number) => Set<number>;
-  pathExists: (p: string) => boolean;
+  pathExists: (p: string, mount?: string) => boolean; // mount: of LEASE_VOLUMES
+  mountPoint?: (p: string) => string | null;
   processStart: (pid: number) => string | null;
   now: () => string;
   // Ids of devices dibs booted itself; a take also reads the booted table, so this only adds ids (tests).
@@ -216,7 +224,8 @@ export const realDeps = (booted: Deps['booted'], listening: Deps['listening']): 
   booted,
   listening,
   emulators: runningEmulators,
-  pathExists,
+  pathExists: (p, mount) => pathExists(p) || (mount !== undefined && mountPoint(mount) !== mount),
+  mountPoint,
   processStart,
   now: () => new Date().toISOString(),
   runs: (process.env[RUNS_ENV] ?? '').split(',').filter(Boolean),
@@ -257,7 +266,8 @@ function groupRuns(leader: string, startOf: Deps['processStart']): boolean {
 
 // Deletes the leases whose owner is gone, and returns them. Call it inside the write transaction of the caller, so a
 // lease is never judged dead by one process and handed out by another in between.
-// A checkout owner dies with its path. A process owner that ended leaves its lease while the command of a dibs run still runs under it.
+// A checkout owner dies with its path, but not while its volume is detached. A process owner that ended leaves its lease while the command
+// of a dibs run still runs under it.
 // Run and human leases never die by themselves.
 // A dibs killed while it shut a device down leaves its lease and a due row. Without that lease a take or an adopt could hand out a device
 // that is still shutting down, so it goes only on the platforms in `ends`: there the caller claims each due device again, or drops its row, in this transaction.
@@ -270,9 +280,11 @@ export function sweep(db: DatabaseSync, deps: Pick<Deps, 'pathExists' | 'process
   };
   const commands = db.prepare('SELECT command FROM run_commands WHERE resource = ?');
   const used = (l: Lease) => (commands.all(l.resource) as { command: string }[]).some((c) => groupRuns(c.command, startOf));
+  const volume = db.prepare('SELECT mount FROM lease_volumes WHERE resource = ?');
+  const mount = (l: Lease) => (volume.get(l.resource) as { mount: string } | undefined)?.mount;
   const gone = (db.prepare("SELECT * FROM leases WHERE owner_type IN ('checkout', 'process')").all() as Lease[]).filter((l) => {
     if (keep.has(l.resource)) return false;
-    return l.owner_type === 'checkout' ? !deps.pathExists(l.owner_id) : processGone(l.owner_id, startOf) && !used(l);
+    return l.owner_type === 'checkout' ? !deps.pathExists(l.owner_id, mount(l)) : processGone(l.owner_id, startOf) && !used(l);
   });
   const del = db.prepare('DELETE FROM leases WHERE resource = ?');
   for (const l of gone) del.run(l.resource);
@@ -301,9 +313,12 @@ export const holds = (db: DatabaseSync, names: string[], own: Lease[]): boolean 
     return !!l && sameLease(l, o);
   });
 };
-function insertLease(db: DatabaseSync, l: Lease, runs: string[] = []): Lease {
+function insertLease(db: DatabaseSync, l: Lease, deps: Pick<Deps, 'runs' | 'mountPoint'>): Lease {
+  const runs = deps.runs ?? [];
   db.prepare('INSERT INTO leases (resource, owner_type, owner_id, note, taken_at, base_port) VALUES (?, ?, ?, ?, ?, ?)').run(l.resource, l.owner_type, l.owner_id, l.note, l.taken_at, l.base_port);
   if (runs.length) db.prepare('INSERT INTO taken_in_runs (resource, run) VALUES (?, ?)').run(l.resource, runs.join());
+  const mount = l.owner_type === 'checkout' ? deps.mountPoint?.(l.owner_id) : null;
+  if (mount && mount !== '/') db.prepare('INSERT INTO lease_volumes (resource, mount) VALUES (?, ?)').run(l.resource, mount);
   return l;
 }
 
@@ -554,7 +569,7 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
     if (plan?.boot) planBoots(db, inv, sims, mine, booted, platforms, deadline, deps, plan, () => (listened ??= deps.listening(deadline)), now);
     const out: Lease[] = [];
     const add = (resource: string, base: number | null) => {
-      const l = insertLease(db, { resource, owner_type: owner.type, owner_id: owner.id, note, taken_at: now, base_port: base }, deps.runs);
+      const l = insertLease(db, { resource, owner_type: owner.type, owner_id: owner.id, note, taken_at: now, base_port: base }, deps);
       plan?.created.push(l);
       out.push(l);
     };
@@ -722,7 +737,9 @@ export async function takeWaiting(
 // Owner gives back its own leases; no resources means all of them (the `if: always()` step of a run).
 // `force` is the human releasing a lease of an unknown owner when its owner cannot give it back.
 // An id that holds no lease is an error and nothing is released: a typo must not pass for success.
-// `namesOf`: every name of the devices a word names, since a lease is stored under one of them and take accepts them all.
+// `namesOf`: every name of the devices a word names or matches, since a lease is stored under one of them and take accepts them all.
+// A word that leaves the choice to dibs, such as a class or `port`, means only leases of the owner. When more of them match than the words
+// name, nothing is released: the one that dibs would pick can be the device its owner still works on.
 export function give(db: DatabaseSync, owner: Owner | null, resources: string[], force: boolean, namesOf: (word: string) => string[] = () => []): Lease[] {
   return tx(db, () => {
     const get = db.prepare('SELECT * FROM leases WHERE resource = ?');
@@ -733,15 +750,35 @@ export function give(db: DatabaseSync, owner: Owner | null, resources: string[],
       targets = db.prepare('SELECT * FROM leases WHERE owner_type = ? AND owner_id = ?').all(owner.type, owner.id) as Lease[];
     } else {
       const mine = (l: Lease) => !!owner && same(l, owner);
+      const choose = (word: string): Lease[] => {
+        const own = (db.prepare('SELECT * FROM leases ORDER BY resource').all() as Lease[]).filter(mine);
+        if (isGroupSelector(word)) {
+          const names = namesOf(word);
+          return own.filter((l) => names.includes(l.resource));
+        }
+        const above = PORT_PLUS.exec(word)?.[1];
+        return own.filter((l) => l.resource.startsWith('port:') && l.base_port === (above === undefined ? null : Number(l.resource.slice(5)) - Number(above)));
+      };
       // The stored name first. One device can be leased under two names (a pin added over a listed device): then the caller's own.
       const found = resources.map((r) => {
         const stored = get.get(r) as Lease | undefined;
+        if (!stored && isChoice(r)) return choose(r);
         const all = stored ? [stored] : namesOf(r).flatMap((n) => (get.get(n) as Lease | undefined) ?? []);
         const own = all.filter(mine);
         return own.length ? own : all;
       });
       const unknown = resources.filter((_, i) => !found[i]!.length);
-      if (unknown.length) throw new MachineError('unknown-lease', `no lease on: ${unknown.join(', ')}`, { resources: unknown });
+      if (unknown.length) {
+        const why = !unknown.some(isChoice) ? '' : owner ? ' (a class, tag, a|b or port word means only leases of your own)' : ' (with --force, name the device or port itself)';
+        throw new MachineError('unknown-lease', `no lease on: ${unknown.join(', ')}${why}`, { resources: unknown });
+      }
+      const named = new Set(found.flatMap((ls, i) => (ls.length === 1 || !isChoice(resources[i]!) ? ls.map((l) => l.resource) : [])));
+      for (const [i, word] of resources.entries()) {
+        const rest = found[i]!.filter((l) => !named.has(l.resource));
+        if (rest.length > resources.filter((r) => r === word).length) {
+          throw new Error(`"${word}" matches ${rest.length} leases of yours: ${rest.map((l) => l.resource).join(', ')}. Name the ones to give back.`);
+        }
+      }
       targets = [...new Map(found.flat().map((l) => [l.resource, l])).values()];
       if (!force) {
         const foreign = targets.filter((l) => !mine(l));
@@ -787,7 +824,7 @@ export function adopt(db: DatabaseSync, inv: Inventory, owner: Owner, id: string
       return l;
     }
     if (!deps.booted(new Set([d.platform]), probeDeadline()).has(key)) throw new MachineError('not-booted', `${id} is not booted: take it instead`, { resource: id });
-    const adopted = insertLease(db, { resource: id, owner_type: owner.type, owner_id: owner.id, note: 'adopted', taken_at: deps.now(), base_port: null }, deps.runs);
+    const adopted = insertLease(db, { resource: id, owner_type: owner.type, owner_id: owner.id, note: 'adopted', taken_at: deps.now(), base_port: null }, deps);
     // Adopted as it runs: a restart left due would end the owner's work, and a shutdown left due or an old idle time would cut short
     // the idle time that starts at its give. The record takes the lease's name, or reap finds no lease on a device pinned after its boot.
     db.prepare('UPDATE booted SET idle_since = NULL, due = 0, resource = ? WHERE key = ?').run(id, key);

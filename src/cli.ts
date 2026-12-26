@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { existsSync } from 'node:fs';
 import { loadInventory, type Inventory } from './inventory.ts';
-import { buildCatalog, deviceSelectors, isClassSelector, isGroupSelector, namesOf, platformsOf, resolve } from './catalog.ts';
+import { buildCatalog, deviceSelectors, isClassSelector, isGroupSelector, keyOf, namesOf, platformsOf, resolve } from './catalog.ts';
 import { discover, realIo } from './discover.ts';
 import { probeDeadline, type Platform } from './devices.ts';
 import { bootedSims, listeningPorts, runningEmulators } from './devices.ts';
@@ -44,6 +44,8 @@ owner is --run <id>, --checkout <path> or --human. With none, the owner is the r
 and outside git the process that called dibs (pid plus start time). A human needs --human.
 An empty --run or --checkout is an error. --checkout must exist, except for give and env.
 A device is named by id, udid, avd name or serial, and give takes each of these; a port is given back as port:<number>.
+give also takes the class, tag, a|b, port or port+N of a take and gives back your own lease that matches. When more of your leases
+match than you named, it gives nothing back and names them (exit 1).
 A class is ios:iphone, ios:iphone@27 (runtime major), ios:ipad, android:phone or android:tablet; tag:<name> uses a tag of
 inventory.yaml. A class takes the first free device: your own
 lease, then one dibs booted, then a shut-down one, newest runtime first. dibs never creates, clones or erases a device
@@ -75,7 +77,7 @@ A lease of a dead process or a removed worktree is dropped on the next take, lis
 device down stays until a take, give, doctor or reap has ended the device. doctor flags the lease of a killed dibs run and a
 checkout lease older than 24 h, and --fix drops neither.
 Exit: 0 ok, 1 usage or error, 2 busy, 3 not a known device or a class with no match, 4 not owner, 5 pool timeout, 6 booted without a lease,
-7 no free port, 8 probe failed (simctl, adb or lsof missing, slow or broken), 9 give or save of an id that holds no lease,
+7 no free port, 8 probe failed (simctl, adb or lsof missing, slow or broken), 9 give or save of an id that holds no lease, or give of a class or port of which you hold none,
 10 doctor has findings, 11 registry stayed locked, 12 adopt or save of a device that is not booted, 13 boot failed, 14 over the cap or the memory budget,
 15 the emulator did not save its state.
 \`run\` otherwise exits with the command's code.
@@ -233,7 +235,7 @@ async function main(argv: string[]): Promise<number> {
     if (bootRows(db).some((r) => r.due === 1)) reapIdle(false);
   };
   // The names each word given to give stands for. An emulator serial is asked of adb first, since it moves to another AVD with the next
-  // start; before the write lock, which a slow adb must not hold.
+  // start, and a class, a tag or `a|b` needs discovery. Both before the write lock, which a slow tool must not hold.
   const giveNames = (words: string[]): ((word: string) => string[]) => {
     let running = new Map<string, string>();
     if (words.some((w) => /^emulator-\d+$/.test(w))) {
@@ -243,7 +245,13 @@ async function main(argv: string[]): Promise<number> {
         if (!(e instanceof MachineError)) throw e; // no adb: the records of what dibs booted still answer
       }
     }
+    const groups = words.filter(isGroupSelector);
+    const found = groups.length ? withDevices(groups).devices : [];
     return (word) => {
+      if (isGroupSelector(word)) {
+        const matches = word.split('|').flatMap((part) => resolve(found, part));
+        return matches.flatMap((d) => [d.id, ...namesOf(inventory(), bootRows(db), keyOf(d) ?? d.id)]);
+      }
       const avd = [...running].find(([, serial]) => serial === word)?.[0];
       return namesOf(inventory(), avd ? [] : bootRows(db), avd ?? word);
     };
@@ -493,14 +501,14 @@ async function main(argv: string[]): Promise<number> {
             warnShared(held);
             return { ...Object.fromEntries(envVars(held)), [RUNS_ENV]: [...(deps.runs ?? []), call].join(',') };
           },
-          spawned: (pid: number) => {
+          spawned: (pid: number, startTime: () => string) => {
             // Only the sweep of a process owner reads this, and only after a SIGKILL of this dibs: no reason to end the command over it.
             if (o.type !== 'process') return;
             try {
               // Noted before ps is asked: a dibs killed while ps runs must leave the group on record. A sandbox that blocks ps leaves it
               // known by its id alone.
               noteCommand(db, leases, call, processOwnerId(pid, ''));
-              const start = processStart(pid);
+              const start = startTime();
               if (start) noteCommand(db, leases, call, processOwnerId(pid, start));
             } catch (e) {
               console.error(`dibs: a kill of this dibs could free its lease while the command still runs: ${(e as Error).message}`);
@@ -568,7 +576,7 @@ async function main(argv: string[]): Promise<number> {
     }
   } catch (e) {
     // A device may be missing only because its platform's tool is not installed: say so instead of "not found".
-    if (e instanceof MachineError && e.code === 'unknown-resource' && warnings.length) e.message += ` (${warnings.join('; ')})`;
+    if (e instanceof MachineError && (e.code === 'unknown-resource' || e.code === 'unknown-lease') && warnings.length) e.message += ` (${warnings.join('; ')})`;
     throw e;
   } finally {
     db.close();
