@@ -42,9 +42,9 @@ const USAGE = `dibs — leases and pools of this machine
 
 owner is --run <id>, --checkout <path> or --human. With none, the owner is the root of the git worktree you are in,
 and outside git the process that called dibs (pid plus start time). A human needs --human.
-give also takes each of those names; a port is given back as port:<number>.
-A device is named by id, udid, avd name or serial; a class is ios:iphone, ios:iphone@27 (runtime major), ios:ipad,
-android:phone or android:tablet; tag:<name> uses a tag of inventory.yaml. A class takes the first free device: your own
+A device is named by id, udid, avd name or serial, and give takes each of these; a port is given back as port:<number>.
+A class is ios:iphone, ios:iphone@27 (runtime major), ios:ipad, android:phone or android:tablet; tag:<name> uses a tag of
+inventory.yaml. A class takes the first free device: your own
 lease, then one dibs booted, then a shut-down one, newest runtime first. dibs never creates, clones or erases a device
 on its own; only doctor --delete-unavailable and --delete-stale-runtimes delete, and only what doctor flagged.
 --saved (emulators only) starts each emulator from the state dibs save wrote and DISCARDS everything on it since that
@@ -448,12 +448,8 @@ async function main(argv: string[]): Promise<number> {
               reapDue();
               return take(db, inv, o, takes, values.note ?? null, deps, p);
             };
-            if (values.boot) catchSignals(stop);
-            const taken = await takeUntilStop(attempt, wait);
-            // bootPlanned gives back by itself what a failed boot leased, and only what no other call still uses.
-            leases = taken; // for the teardown, also if the registry stays locked at the check after the boots
-            // The owner can hold devices these selectors did not discover. Discovered here, since the check holds the write lock;
-            // the run goes on without them if that probe fails.
+            // The owner can hold devices these selectors did not discover. Discovered before the take: it lasts seconds, in which a signal
+            // ends dibs, and the check below holds the write lock. The run goes on without them if the probe fails.
             let known = inv;
             if (missesDevices(db, ownerEnv(db, inv, o))) {
               try {
@@ -463,6 +459,10 @@ async function main(argv: string[]): Promise<number> {
                 console.error(`dibs: the command gets no variable for some devices its owner holds: ${e.message}`);
               }
             }
+            if (values.boot) catchSignals(stop);
+            const taken = await takeUntilStop(attempt, wait);
+            // bootPlanned gives back by itself what a failed boot leased, and only what no other call still uses.
+            leases = taken; // for the teardown, also if the registry stays locked at the check after the boots
             const held = await bootPlanned(p, taken, () => {
               own = startRun(db, leases, call);
               return ownerEnv(db, known, o); // read with the check, or a give in between leaves the command without its variables
@@ -471,16 +471,17 @@ async function main(argv: string[]): Promise<number> {
             return { ...Object.fromEntries(envVars(held)), [RUNS_ENV]: [...(deps.runs ?? []), call].join(',') };
           },
           spawned: (pid: number) => {
-            // Noted before ps is asked: a dibs killed while ps runs must leave the group on record. A sandbox that blocks ps leaves it
-            // known by its id alone.
-            noteCommand(db, leases, call, processOwnerId(pid, ''));
-            let start: string | null = null;
+            // Only the sweep of a process owner reads this, and only after a SIGKILL of this dibs: no reason to end the command over it.
+            if (o.type !== 'process') return;
             try {
-              start = processStart(pid);
-            } catch {
-              return;
+              // Noted before ps is asked: a dibs killed while ps runs must leave the group on record. A sandbox that blocks ps leaves it
+              // known by its id alone.
+              noteCommand(db, leases, call, processOwnerId(pid, ''));
+              const start = processStart(pid);
+              if (start) noteCommand(db, leases, call, processOwnerId(pid, start));
+            } catch (e) {
+              console.error(`dibs: a kill of this dibs could free its lease while the command still runs: ${(e as Error).message}`);
             }
-            if (start) noteCommand(db, leases, call, processOwnerId(pid, start));
           },
           // Only a device dibs booted is shut down.
           teardown: async () => {

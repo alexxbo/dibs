@@ -325,7 +325,8 @@ function noteCall(db: DatabaseSync, leases: Lease[], plan: BootPlan | undefined,
       continue;
     }
     const others = otherCalls(db, l.resource, plan.call, deps);
-    if (!others.length) db.prepare('DELETE FROM open_calls WHERE resource = ?').run(l.resource); // killed calls: their leases stand
+    // Killed calls: their leases stand. One that was still to give the lease back stays noted, so that doctor shows the lease once this call ends.
+    if (!others.length) db.prepare('DELETE FROM open_calls WHERE resource = ? AND gives = 0').run(l.resource);
     // `port port port+1` answers with one lease twice, as two objects: hence the comparison by name and OR REPLACE.
     const gives = others[0]?.gives ?? (plan.created.some((c) => c.resource === l.resource) ? 1 : 0);
     db.prepare('INSERT OR REPLACE INTO open_calls (resource, call, since, gives) VALUES (?, ?, ?, ?)').run(l.resource, plan.call, others.find(boots)?.since ?? now, gives);

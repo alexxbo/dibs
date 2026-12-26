@@ -69,6 +69,22 @@ test('doctor shows the lease of a dibs run that was killed, and --fix does not d
   }
 });
 
+test('doctor still shows the lease of a killed dibs run after the same run is repeated', async () => {
+  const home = cliHome();
+  const { env } = stubTools({});
+  const pidFile = join(scratch(), 'pid');
+  let dibs: ChildProcess | undefined;
+  const run = cli(home, ['run', '--take', 'phone', '--run', '1', '--', 'sh', '-c', `echo $$ > "${pidFile}"; exec sleep 60`], { env, spawned: (p) => (dibs = p) });
+  await until('the command started', () => existsSync(pidFile) && readFileSync(pidFile, 'utf8').endsWith('\n'));
+  dibs!.kill('SIGKILL');
+  await run;
+  process.kill(-Number(readFileSync(pidFile, 'utf8')), 'SIGKILL');
+  expectExit(await cli(home, ['run', '--take', 'phone', '--run', '1', '--', 'true'], { env }), 0);
+  const r = await cli(home, ['doctor'], { env });
+  expectExit(r, 10);
+  assert.deepEqual(json(r).findings.map((f: { kind: string; resource: string }) => [f.kind, f.resource]), [['dead-run-lease', 'phone']]);
+});
+
 test('outside git, a killed run whose script has ended keeps its lease while its command runs', async () => {
   const home = cliHome();
   const { env } = stubTools({});
@@ -202,6 +218,26 @@ test('the command of dibs run sees what its owner holds now, on both platforms, 
   assert.deepEqual([vars.DIBS_DEVICE_CI_DROID, vars.DIBS_PORTS], ['Pixel_10', '']);
   assert.equal(Object.keys(vars).filter((k) => k.startsWith('DIBS_DEVICE_')).length, 2);
   assert.deepEqual(Object.keys(stale).filter((k) => k in vars), []);
+});
+
+// The discovery of what else the owner holds lasts seconds: a signal then ends dibs before any handler exists.
+test('dibs run has leased nothing while it looks for the other devices its owner holds', async () => {
+  const home = scratch(); // no devices list: the simulator is one only discovery knows
+  const tools = stubLifecycle({ simctl: JSON.parse(fixture('simctl-list.json')), capabilities: {}, xctrace: '', avds: [] });
+  expectExit(await cli(home, ['take', SE, '--run', 'a'], { env: tools.env }), 0);
+  const listings = () => tools.callLog().split('xcrun simctl list -j').length;
+  const before = listings();
+  writeFileSync(join(tools.bin, 'state', 'hold.txt'), 'simctl list -j\n');
+  let dibs: ChildProcess | undefined;
+  const run = cli(home, ['run', '--take', 'port', '--run', 'a', '--', 'true'], { env: tools.env, spawned: (p) => (dibs = p) });
+  try {
+    await until('the discovery started', () => listings() > before);
+    dibs!.kill('SIGTERM');
+  } finally {
+    rmSync(join(tools.bin, 'state', 'hold.txt'));
+  }
+  await run;
+  assert.deepEqual(await resources(home, tools.env), [SE]);
 });
 
 test('two held ids that would share a variable get none, and dibs says so', async () => {
