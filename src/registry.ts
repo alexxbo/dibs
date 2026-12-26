@@ -90,6 +90,17 @@ const OPEN_CALLS = `(
   PRIMARY KEY (resource, call)
 )`;
 
+// When the process that holds a pool slot started, as processStart reads it: its pid alone may belong to another program by now. A slot
+// without a row is one of dibs 0.3.0 or older, or of a process whose start time could not be read. No SCHEMA_VERSION is raised, as for
+// taken_in_runs.
+const SLOT_STARTS = `(
+  pool  TEXT NOT NULL,
+  pid   INTEGER NOT NULL,
+  start TEXT NOT NULL,
+  PRIMARY KEY (pool, pid),
+  FOREIGN KEY (pool, pid) REFERENCES pool_slots (pool, pid) ON DELETE CASCADE
+)`;
+
 // How dibs started each emulator it booted, see noteStart. No SCHEMA_VERSION is raised, as for taken_in_runs.
 const EMULATOR_STARTS = `(
   key       TEXT PRIMARY KEY,
@@ -146,7 +157,7 @@ export function openRegistry(home: string): DatabaseSync {
     const version = userVersion(db);
     if (version > SCHEMA_VERSION) throw new Error(`leases.db schema ${version} is newer than this version of dibs (${SCHEMA_VERSION})`);
     if (version < SCHEMA_VERSION) migrate(db);
-    db.exec(`CREATE TABLE IF NOT EXISTS taken_in_runs ${TAKEN_IN_RUNS}; CREATE TABLE IF NOT EXISTS open_calls ${OPEN_CALLS}; CREATE TABLE IF NOT EXISTS emulator_starts ${EMULATOR_STARTS};`);
+    db.exec(`CREATE TABLE IF NOT EXISTS taken_in_runs ${TAKEN_IN_RUNS}; CREATE TABLE IF NOT EXISTS open_calls ${OPEN_CALLS}; CREATE TABLE IF NOT EXISTS emulator_starts ${EMULATOR_STARTS}; CREATE TABLE IF NOT EXISTS slot_starts ${SLOT_STARTS};`);
     return db;
   } catch (e) {
     db?.close();
@@ -204,7 +215,7 @@ export const realDeps = (booted: Deps['booted'], listening: Deps['listening']): 
 
 // A process owner is dead when its pid is gone or the pid now runs a process that started at another time; a pid whose
 // start time cannot be read, now or when the id was written (stored empty), counts as alive.
-function processGone(id: string, startOf: Deps['processStart']): boolean {
+export function processGone(id: string, startOf: Deps['processStart']): boolean {
   const o = parseProcessOwner(id);
   if (!o) return true;
   try {

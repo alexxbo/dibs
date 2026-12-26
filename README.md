@@ -181,7 +181,7 @@ dibs give --keep-booted                   # give back, leave what dibs booted ru
 dibs reap                                 # shut down what dibs booted and nobody held for limits.idle_minutes
 dibs prune                                # drop the leases of dead owners now (take, list and doctor do it too)
 dibs run --take ios:iphone --boot -- npm run e2e   # leases and boots for the command, ends them after it
-dibs doctor [--fix]                       # sweep dead owners, flag old leases, unleased devices, unavailable simulators, unusable runtime images
+dibs doctor [--fix]                       # sweep dead owners, flag old leases and pool slots, unleased devices, unavailable simulators, unusable runtime images
 dibs doctor --delete-unavailable --delete-stale-runtimes   # delete what doctor flagged (each flag deletes one kind)
 dibs list                                 # leases and pool holders
 dibs devices                              # discovered devices with class, boot state, serial and lease
@@ -246,7 +246,15 @@ keeps its leases.
 Leases never wait unless you pass `--wait`: a busy resource fails at once with the holder named, so an agent can pick another
 device. `--wait <sec>` retries the same take for you, with no queue. `dibs run` waits for a free pool slot up to `--timeout` seconds (default 1800) and exits with the
 command's own code. A nested `dibs run` of a pool the process tree already holds runs at once. A slot of a dead holder
-is freed.
+is freed, also when another program has the holder's process id by now.
+
+Nest different pools in one fixed order everywhere, for example always `build` outside and `test` inside. Two runs that nest them in
+opposite order wait for each other: each holds the slot that the other one needs. dibs does not detect this. The first inner run whose
+`--timeout` passes exits 5, by default after 30 minutes.
+
+A slot has no time limit. `doctor` flags one held for 24 hours or more (`old-pool-slot`), and it is free when the process it names ends.
+dibs 0.3.0 and older did not record when that process started, so such a slot can stand on a process id that another program has now.
+`doctor --fix` frees a slot like that after 24 hours, also when its command still runs.
 
 `dibs run [--take <selector>] [--pool <name>] -- <command>` holds the leases and the pool slot for as long as the command runs,
 then kills the command's whole process group, so a build tool's leftover children cannot keep a device or port busy.
@@ -266,13 +274,16 @@ To stop a command early, send SIGTERM to `dibs`. It passes the signal to the com
 seconds. Then it ends what is left of the group with SIGKILL and waits up to 5 seconds until that is gone. After that it
 gives back its leases and frees the slot. A command that cleans up in time keeps its exit code; a command that SIGKILL
 ended gives 137. What a finished command leaves behind gets the same 10 seconds. A nested `dibs run` waits half as long
-as the run around it, so it ends its own command first. SIGINT and SIGHUP are passed on with no time limit.
+as the run around it, so it ends its own command first. SIGINT, SIGHUP and SIGQUIT (`Ctrl-\`) are passed on with no time limit.
+
+No program can act on SIGKILL. If `dibs run` itself gets it, the command runs on. Its pool slot is freed when it ends, but the leases
+from `--take` stay: give them back with `dibs give`, with the same `--run <id>` if you passed one.
 
 If the registry stays locked for 15 seconds while `dibs run` records the command it just started in the pool, it ends the
 command in the same way, gives back its leases and exits 11, whatever the command's own code is.
 
-SIGTERM, SIGINT (Ctrl-C) or SIGHUP while `take --boot` or `run --boot` waits for a device or boots it stops the call. dibs
-shuts down what the call started, gives back what it leased and exits 143, 130 or 129; `run` does not start its command. A
+SIGTERM, SIGINT (Ctrl-C), SIGHUP or SIGQUIT while `take --boot` or `run --boot` waits for a device or boots it stops the call. dibs
+shuts down what the call started, gives back what it leased and exits 143, 130, 129 or 131; `run` does not start its command. A
 device that another owner has leased since, or that a later call of the same owner took again after a give, stays with that
 holder. A device or port that another call of the same owner uses stays too (see "Overlapping calls" below). This takes a few
 seconds, so a caller that also sends SIGKILL should wait 15 seconds first.
@@ -411,7 +422,7 @@ still works: only the devices it lists can be leased.
 | 13 | `take --boot`: the device did not boot, its lease ended while dibs booted, or with `--saved` it could not be started from its saved state; nothing it started or leased is left, except a device whose lease it had lost by then, or what another call of the same owner uses |
 | 14 | `take --boot`: the boot would pass `limits.max_booted` or the memory budget |
 | 15 | `save`: the emulator did not save its state |
-| 129, 130, 143 | SIGHUP, SIGINT or SIGTERM ended `take --boot` or `run --boot` before the device was ready; what is left is as for 13 |
+| 129, 130, 131, 143 | SIGHUP, SIGINT, SIGQUIT or SIGTERM ended `take --boot` or `run --boot` before the device was ready; what is left is as for 13 |
 
 `dibs run` otherwise exits with the command's code, or 128 plus the signal number when a signal ended it.
 
@@ -433,7 +444,7 @@ Success prints JSON on stdout:
 - `save` prints `{ "resource", "state", "serial" }`; `state` is `dibs_headless` or `dibs_window`.
 - `env` prints `{ "owner", "devices": [ { "id", "platform", "type", "udid"?, "avd"?, "serial"?, "booted_serial"? } ], "ports": [ { "port", "derived_from" } ] }`; with `--format sh` it prints `export` lines.
 - `reap` prints `{ "shutdown": [ { "resource", "ok", "error"? } ] }`.
-- `doctor` prints `{ "swept": [...], "fixed": [...], "deleted"?: [ { "kind", "id" } ], "findings": [ { "kind", "resource"?, "message", "detail"? } ] }` and exits 10 while there are findings.
+- `doctor` prints `{ "swept": [...], "fixed": [...], "freed_slots"?: [<pool slot, as in list>], "deleted"?: [ { "kind", "id" } ], "findings": [ { "kind", "resource"?, "message", "detail"? } ] }` and exits 10 while there are findings.
 - `prune` prints `{ "leases": [...] }` with the leases of dead owners it dropped.
 - `skill install|remove` prints `{ "dry_run": <true with --dry-run, else false>, "skill": [ { "target", "action", "backup" } ] }`; `action` is `install`, `update`, `remove`, `unchanged` or `absent`, and `backup` is the moved folder or null.
 - `disk` prints `{ "path", "free_gb", "dispatch_min_gb", "run_min_gb", "dispatch_ok", "run_ok" }`.

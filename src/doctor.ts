@@ -4,26 +4,30 @@ import { MachineError } from './errors.ts';
 import { probeDeadline, simKey, type Platform } from './devices.ts';
 import { deviceKeys } from './catalog.ts';
 import { bootRows, markIdle } from './lifecycle.ts';
+import { slots, type Slot } from './pools.ts';
 import { sweep, tx, type Deps, type Lease } from './registry.ts';
 
 // A run lease should end with its run's `give --run`; a human lease with the human's give. Neither has a timeout,
 // so doctor only points at the old ones.
 export const RUN_MAX_HOURS = 24;
 export const HUMAN_MAX_HOURS = 24;
+// A slot ends with its command. An older one is a command that hangs, or stands on a pid that another program has now.
+export const SLOT_MAX_HOURS = 24;
 
-export type Finding = { kind: 'old-run-lease' | 'old-human-lease' | 'booted-without-lease' | 'probe-failed' | 'unavailable-simulator' | 'stale-runtime-volume'; resource?: string; message: string; detail?: unknown };
-export type Report = { swept: Lease[]; fixed: Lease[]; findings: Finding[]; deleted?: { kind: string; id: string }[] };
+export type Finding = { kind: 'old-run-lease' | 'old-human-lease' | 'old-pool-slot' | 'booted-without-lease' | 'probe-failed' | 'unavailable-simulator' | 'stale-runtime-volume'; resource?: string; message: string; detail?: unknown };
+export type Report = { swept: Lease[]; fixed: Lease[]; findings: Finding[]; freed_slots?: Slot[]; deleted?: { kind: string; id: string }[] };
 
 export function doctor(db: DatabaseSync, inv: Inventory, deps: Deps, fix: boolean): Report {
+  const held = slots(db, deps.processStart); // before the lock: it asks ps
   return tx(db, () => {
     const swept = sweep(db, deps);
     const now = Date.parse(deps.now());
     const findings: Finding[] = [];
     const fixed: Lease[] = [];
-    const hours = (l: Lease) => (now - Date.parse(l.taken_at)) / 3_600_000;
+    const hours = (since: string) => Math.floor((now - Date.parse(since)) / 3_600_000);
     const del = db.prepare('DELETE FROM leases WHERE resource = ?');
     for (const l of db.prepare('SELECT * FROM leases ORDER BY resource').all() as Lease[]) {
-      const h = Math.floor(hours(l));
+      const h = hours(l.taken_at);
       if (l.owner_type === 'run' && h >= RUN_MAX_HOURS) {
         if (fix) {
           del.run(l.resource);
@@ -33,6 +37,19 @@ export function doctor(db: DatabaseSync, inv: Inventory, deps: Deps, fix: boolea
       } else if (l.owner_type === 'human' && h >= HUMAN_MAX_HOURS) {
         // Never removed by --fix: a person's lease may be a long manual session.
         findings.push({ kind: 'old-human-lease', resource: l.resource, message: `${l.resource} is held by a human for ${h} h; give it back with dibs give`, detail: l });
+      }
+    }
+    const freed: Slot[] = [];
+    for (const s of held) {
+      const h = hours(s.started_at);
+      if (h < SLOT_MAX_HOURS) continue;
+      const known = db.prepare('SELECT 1 FROM slot_starts WHERE pool = ? AND pid = ?').get(s.pool, s.pid);
+      if (!known && fix) {
+        db.prepare('DELETE FROM pool_slots WHERE pool = ? AND pid = ? AND started_at = ?').run(s.pool, s.pid, s.started_at);
+        freed.push(s);
+      } else {
+        const next = known ? 'it is free when that process ends' : 'dibs cannot tell whether that process is still its command: if it is not, doctor --fix frees the slot';
+        findings.push({ kind: 'old-pool-slot', message: `a slot of pool ${s.pool} is held by process ${s.pid} for ${h} h; ${next}`, detail: s });
       }
     }
     const sims = inv.devices.filter((d) => simKey(d));
@@ -52,6 +69,6 @@ export function doctor(db: DatabaseSync, inv: Inventory, deps: Deps, fix: boolea
         findings.push({ kind: 'probe-failed', message: e.message, detail: e.detail });
       }
     }
-    return { swept, fixed, findings };
+    return { swept, fixed, findings, ...(freed.length && { freed_slots: freed }) };
   });
 }

@@ -4,7 +4,8 @@ import { statfsSync } from 'node:fs';
 import { constants } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Inventory } from './inventory.ts';
-import { tx, type Owner } from './registry.ts';
+import { processGone, tx, type Deps, type Owner } from './registry.ts';
+import { exists, processOwnerId, processStart } from './owner.ts';
 import { MachineError } from './errors.ts';
 import { SIGNALS } from './interrupt.ts';
 
@@ -22,42 +23,68 @@ const GRACE_MS = 10_000;
 
 export type Slot = { pool: string; pid: number; owner_type: string; owner_id: string; command: string; started_at: string };
 
-const alive = (pid: number): boolean => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (e) {
-    return (e as NodeJS.ErrnoException).code === 'EPERM';
-  }
-};
+type StartOf = Deps['processStart'];
 
-// shortcut: a holder is identified by pid only; pid reuse after a crash could keep a slot busy until that pid dies,
-// or fail the INSERT (exit 1) if the reused pid is the new dibs process itself. Add a start-time check if it ever happens.
-function pruneDead(db: DatabaseSync, isAlive: (pid: number) => boolean): void {
-  const del = db.prepare('DELETE FROM pool_slots WHERE pool = ? AND pid = ?');
-  for (const s of db.prepare('SELECT pool, pid FROM pool_slots').all() as { pool: string; pid: number }[]) {
-    if (!isAlive(s.pid)) del.run(s.pool, s.pid);
-  }
+// Answers a function that deletes the slots whose holder is gone. The holders are judged here, before the caller's write
+// transaction: on a loaded Mac `ps` can take seconds, and every other dibs call would wait for the lock. started_at tells a slot
+// from a later one of the same pid.
+function pruneDead(db: DatabaseSync, startOf: StartOf): () => void {
+  const all = db.prepare("SELECT s.*, coalesce(t.start, '') AS start FROM pool_slots s LEFT JOIN slot_starts t USING (pool, pid)").all() as (Slot & { start: string })[];
+  const gone = all.filter((s) => processGone(processOwnerId(s.pid, s.start), startOf));
+  return () => {
+    const del = db.prepare('DELETE FROM pool_slots WHERE pool = ? AND pid = ? AND started_at = ?');
+    for (const s of gone) del.run(s.pool, s.pid, s.started_at);
+  };
 }
 
-export function slots(db: DatabaseSync, isAlive = alive): Slot[] {
+export function slots(db: DatabaseSync, startOf: StartOf = processStart): Slot[] {
+  const prune = pruneDead(db, startOf);
   return tx(db, () => {
-    pruneDead(db, isAlive);
+    prune();
     return db.prepare('SELECT * FROM pool_slots ORDER BY pool, started_at').all() as Slot[];
   });
 }
 
+// '' for a start time that ps cannot tell, as in a sandbox. Such a slot stands for as long as any process has its pid.
+const startOrNone = (pid: number, startOf: StartOf): string => {
+  try {
+    return startOf(pid) ?? '';
+  } catch {
+    return '';
+  }
+};
+
+const noteSlotStart = (db: DatabaseSync, pool: string, pid: number, start: string): void => {
+  if (start) db.prepare('INSERT INTO slot_starts (pool, pid, start) SELECT pool, pid, ? FROM pool_slots WHERE pool = ? AND pid = ?').run(start, pool, pid);
+};
+
+// A waiter polls, and `ps` runs once per holder, not on every poll: a pid that stays in use between two polls keeps its start time.
+function rememberStarts(): StartOf {
+  const seen = new Map<number, string>();
+  return (pid) => {
+    const known = seen.get(pid);
+    if (known && exists(pid)) return known;
+    const start = processStart(pid);
+    if (start) seen.set(pid, start);
+    return start;
+  };
+}
+
 // One try: true if a slot was taken for pid.
-export function tryAcquire(db: DatabaseSync, inv: Inventory, pool: string, owner: Owner, pid: number, command: string, isAlive = alive): boolean {
+export function tryAcquire(db: DatabaseSync, inv: Inventory, pool: string, owner: Owner, pid: number, command: string, startOf: StartOf = processStart): boolean {
   const size = inv.pools[pool];
   if (!size) throw new MachineError('unknown-resource', `pool "${pool}" is not in the inventory`, { pool });
+  const prune = pruneDead(db, startOf);
+  const start = startOrNone(pid, startOf);
   return tx(db, () => {
-    pruneDead(db, isAlive);
+    prune();
+    db.prepare('DELETE FROM pool_slots WHERE pool = ? AND pid = ?').run(pool, pid); // left by an earlier process with this pid
     const used = (db.prepare('SELECT count(*) AS n FROM pool_slots WHERE pool = ?').get(pool) as { n: number }).n;
     if (used >= size) return false;
     db.prepare('INSERT INTO pool_slots (pool, pid, owner_type, owner_id, command, started_at) VALUES (?, ?, ?, ?, ?, ?)').run(
       pool, pid, owner.type, owner.id, command, new Date().toISOString(),
     );
+    noteSlotStart(db, pool, pid, start);
     return true;
   });
 }
@@ -112,8 +139,9 @@ export async function runInPool(
   if (!nested) {
     const deadline = Date.now() + timeoutSec * 1000;
     const started = Date.now();
+    const startOf = rememberStarts();
     // shortcut: waiters poll, no FIFO, so a waiter can starve under steady load; add a queue table if waits ever look unfair.
-    while (!tryAcquire(db, inv, pool, owner, process.pid, cmd.join(' '))) {
+    while (!tryAcquire(db, inv, pool, owner, process.pid, cmd.join(' '), startOf)) {
       if (Date.now() >= deadline) {
         throw new MachineError('pool-timeout', `pool ${pool}: no free slot within ${timeoutSec}s`, { pool, holders: slots(db).filter((s) => s.pool === pool) });
       }
@@ -156,11 +184,23 @@ export async function runInPool(
       });
       if (!nested && child.pid) {
         try {
-          tx(db, () => db.prepare('UPDATE pool_slots SET pid = ? WHERE pool = ? AND pid = ?').run(child.pid!, pool, holder));
+          tx(db, () => {
+            db.prepare('DELETE FROM slot_starts WHERE pool = ? AND pid = ?').run(pool, holder);
+            db.prepare('UPDATE pool_slots SET pid = ? WHERE pool = ? AND pid = ?').run(child.pid!, pool, holder);
+          });
           holder = child.pid;
         } catch (e) {
           failed = e; // rejecting here would give the leases back while the command still uses them
           forward('SIGTERM');
+        }
+      }
+      if (holder === child.pid) {
+        // After the move, not with it: ps can take seconds on a loaded Mac, and a dibs killed before the move takes the slot along.
+        const start = startOrNone(holder, processStart);
+        try {
+          tx(db, () => noteSlotStart(db, pool!, holder, start));
+        } catch {
+          // Without its start time the slot still stands for as long as the command runs: no reason to end the command.
         }
       }
       child.on('error', reject);

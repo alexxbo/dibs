@@ -1,8 +1,9 @@
 // Intent: a caller that ends `dibs run` with SIGTERM gets the slot and the leases back within a grace time, whatever the
 // command does with the signal. Source: a build past its caller's timeout ignored SIGTERM and held its pool slot.
+// Intent: SIGQUIT reaches the command too, and never ends dibs alone. Source: audit finding cli-17.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -10,7 +11,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import type { DatabaseSync } from 'node:sqlite';
 import { DEPTH_ENV, HELD_ENV } from '../src/pools.ts';
 import { openRegistry } from '../src/registry.ts';
-import { cli, cliHome, cliPath, expectExit, json, stubTools } from './helpers.ts';
+import { cli, cliHome, cliPath, expectExit, json, stubTools, until } from './helpers.ts';
 
 const DIBS = `"${process.execPath}" --disable-warning=ExperimentalWarning "${cliPath}"`;
 // An ignored signal stays ignored across exec, so this is one process and its pid is the one in the file.
@@ -60,9 +61,9 @@ async function start(flags: string[], script: string, launched?: (db: DatabaseSy
   return {
     home,
     db,
-    term: () => {
+    send: (sig: NodeJS.Signals) => {
       sent = Date.now();
-      p.kill('SIGTERM');
+      p.kill(sig);
     },
     // How dibs ended, or the text below after LIMIT_MS, and the time since the last signal (since the start with none).
     // A failing test leaves no process behind.
@@ -97,7 +98,7 @@ test('SIGTERM to dibs run', { concurrency: true }, async (t) => {
           db.exec('BEGIN IMMEDIATE');
           recorded = (slot.get() as { pid: number }).pid !== dibs; // too late for the lock to matter: start again
         });
-        r.term();
+        r.send('SIGTERM');
         r.db.exec('COMMIT');
         const { code, survived } = await r.end();
         assert.deepEqual({ code, survived }, { code: 137, survived: false });
@@ -106,7 +107,7 @@ test('SIGTERM to dibs run', { concurrency: true }, async (t) => {
 
     t.test('ends a command that ignores it, and frees the slot and the lease', async () => {
       const r = await start(['--pool', 'build', '--take', 'port'], STUBBORN);
-      r.term();
+      r.send('SIGTERM');
       const { code, survived } = await r.end();
       assert.deepEqual({ code, survived }, { code: 137, survived: false });
       assert.deepEqual(await held(r.home), { leases: [], pools: [] });
@@ -117,7 +118,7 @@ test('SIGTERM to dibs run', { concurrency: true }, async (t) => {
       const child = 'sh -c "echo > \\"$DIBS_HOME/child\\"; exec sleep 300" & while [ ! -s "$DIBS_HOME/child" ]; do sleep 0.05; done';
       const cleanUp = `sleep 4; ${child}; exit 7`;
       const r = await start(['--pool', 'build'], `trap '${cleanUp}' TERM; echo $$ > "$DIBS_HOME/pid"; while :; do sleep 0.1; done`);
-      r.term();
+      r.send('SIGTERM');
       const { code, survived, ms } = await r.end();
       assert.deepEqual({ code, survived }, { code: 7, survived: false });
       assert.ok(existsSync(join(r.home, 'child')));
@@ -126,7 +127,7 @@ test('SIGTERM to dibs run', { concurrency: true }, async (t) => {
 
     t.test('ends the command of a nested dibs run before the outer run would kill the inner dibs', async () => {
       const r = await start(['--pool', 'build'], `${NESTED}; exit $?`);
-      r.term();
+      r.send('SIGTERM');
       const { survived, ms } = await r.end();
       assert.equal(survived, false);
       // An inner run that needs as long as the outer one wins or loses that race by chance.
@@ -135,9 +136,9 @@ test('SIGTERM to dibs run', { concurrency: true }, async (t) => {
 
     t.test('sent twice still ends a child that outlives the command, and gives the lease back', async () => {
       const r = await start(['--take', 'port'], `echo $$ > "$DIBS_HOME/shell"; sh -c '${STUBBORN}' & wait`);
-      r.term();
+      r.send('SIGTERM');
       assert.ok(await gone(Number(readFileSync(join(r.home, 'shell'), 'utf8')), 5000), 'the command itself ends on the first signal');
-      r.term();
+      r.send('SIGTERM');
       assert.equal((await r.end()).survived, false);
       assert.deepEqual((await held(r.home)).leases, []);
     }),
@@ -147,6 +148,36 @@ test('SIGTERM to dibs run', { concurrency: true }, async (t) => {
       const r = await start(['--pool', 'build'], `${NESTED} & while [ ! -s "$DIBS_HOME/pid" ]; do sleep 0.05; done; exit 3`);
       const { code, survived } = await r.end();
       assert.deepEqual({ code, survived }, { code: 3, survived: false });
+    }),
+  ]);
+});
+
+test('SIGQUIT to dibs run', { concurrency: true }, async (t) => {
+  await Promise.all([
+    t.test('ends the command, and frees the slot and the lease', async () => {
+      const r = await start(['--pool', 'build', '--take', 'port'], 'echo $$ > "$DIBS_HOME/pid"; exec sleep 300');
+      r.send('SIGQUIT');
+      const { code, survived } = await r.end();
+      assert.deepEqual({ code, survived }, { code: 131, survived: false });
+      assert.deepEqual(await held(r.home), { leases: [], pools: [] });
+    }),
+
+    // A JVM, so also a Gradle build, prints its threads on SIGQUIT and goes on.
+    t.test('leaves a command that goes on after it with its slot and lease until it ends', async () => {
+      const r = await start(['--pool', 'build', '--take', 'port'], `trap 'echo > "$DIBS_HOME/quit"' QUIT; echo $$ > "$DIBS_HOME/pid"; until [ -e "$DIBS_HOME/end" ]; do sleep 0.1; done; exit 7`);
+      let during;
+      let end;
+      try {
+        r.send('SIGQUIT');
+        await until('the command gets SIGQUIT', () => existsSync(join(r.home, 'quit')));
+        during = await held(r.home);
+      } finally {
+        writeFileSync(join(r.home, 'end'), ''); // before the wait: a command that a failing dibs left alone ends only on this
+        end = await r.end();
+      }
+      assert.deepEqual([during.leases.length, during.pools.length], [1, 1]);
+      assert.deepEqual({ code: end.code, survived: end.survived }, { code: 7, survived: false });
+      assert.deepEqual(await held(r.home), { leases: [], pools: [] });
     }),
   ]);
 });

@@ -1,4 +1,4 @@
-// Intent: a dibs that gets SIGTERM, SIGINT or SIGHUP while it boots a device gives back what it leased and shuts down what it started.
+// Intent: a dibs that gets SIGTERM, SIGINT, SIGHUP or SIGQUIT while it boots a device gives back what it leased and shuts down what it started.
 // Source: a caller whose timeout fired during a slow `dibs run --take ... --boot` left the lease and the simulator behind.
 // What another call of the same owner uses stays: the second group.
 // The tools are stateful stand-ins (stubLifecycle): no test boots a real simulator or emulator.
@@ -142,6 +142,17 @@ test('a signal while dibs boots a device', { concurrency: true }, async (t) => {
       rmSync(join(m.tools.state, 'still-booting.txt'));
       expectExit(await m.dibs('take', 'emu2', '--boot', '--run', 'b'), 0);
       assert.deepEqual(Object.values(m.tools.emus()), ['Pixel_10a']);
+    }),
+
+    // Source: audit finding cli-17. SIGQUIT is Ctrl-\ in a terminal.
+    t.test('SIGQUIT gives the lease back and shuts the simulator down', async () => {
+      const m = machine();
+      m.tools.set('hang-bootstatus.txt');
+      const take = m.start('take', 'sim', '--boot', '--run', 'a');
+      await until('simctl waits', () => m.tools.callLog().includes('bootstatus'));
+      interrupted(await take.signal('SIGQUIT'), 131);
+      assert.deepEqual(await m.leases(), []);
+      assert.deepEqual(m.tools.booted(), []);
     }),
 
     t.test('SIGHUP, as from a closed terminal, ends an emulator that adb cannot end', async () => {
