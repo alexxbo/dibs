@@ -64,7 +64,8 @@ got or still waits for.
 SIGTERM to run ends the group early: what still runs 10 s later gets SIGKILL. A signal while take --boot or run --boot boots a
 device shuts down what the call started and gives its leases back, except what another call of the same owner uses (exit 128
 plus the signal number).
-A command refuses a flag that its line above does not list, and a flag other than --take given twice with a value (exit 1).
+A command refuses a flag or a word that its line above does not list, and a flag other than --take given twice with a value (exit 1).
+run also refuses --timeout without --pool, and --wait, --note, --boot or --keep-booted without --take: they would do nothing.
 Output is JSON on stdout. A resource a|b takes the first free of a and b; busy when none is. port+N is the port N above
 the port taken in the same call. Leases never wait unless you pass --wait; pools wait up to --timeout (default 1800 s).
 A lease of a dead process or a removed worktree is dropped on the next take, list or doctor.
@@ -95,6 +96,12 @@ const FLAGS = {
   disk: ['path'],
   skill: ['dry-run'],
 } satisfies Record<string, string[]>;
+
+// The commands that read no word after their name. The others judge their words themselves.
+const WORDLESS = new Set(['env', 'reap', 'list', 'devices', 'doctor', 'prune', 'disk']);
+
+// These flags of run act only on the slot of --pool or on the leases of --take.
+const RUN_NEEDS = [['timeout', 'pool'], ['wait', 'take'], ['note', 'take'], ['boot', 'take'], ['keep-booted', 'take']] as const;
 
 const isCommand = (cmd: string): cmd is keyof typeof FLAGS => Object.hasOwn(FLAGS, cmd);
 
@@ -141,8 +148,9 @@ async function main(argv: string[]): Promise<number> {
   if (!isCommand(cmd)) throw new Error(`unknown command "${cmd}": dibs --help lists the commands`);
   const given = tokens.flatMap((t) => (t.kind === 'option' ? [t.name] : []));
   const read: string[] = FLAGS[cmd];
-  const unread = [...new Set(given)].filter((f) => !read.includes(f));
-  if (unread.length) throw new Error(`${cmd} does not use ${unread.map((f) => `--${f}`).join(', ')}`);
+  const unread = [...new Set(given)].filter((f) => !read.includes(f)).map((f) => `--${f}`);
+  if (WORDLESS.has(cmd)) unread.push(...rest.map((w) => `"${w}"`));
+  if (unread.length) throw new Error(`${cmd} does not use ${unread.join(', ')}`);
   // A flag that may repeat has a list as its value, one without a value has true.
   const twice = given.find((f, i) => given.indexOf(f) < i && typeof values[f as keyof typeof values] === 'string');
   if (twice) throw new Error(`--${twice} takes one value and is given twice`);
@@ -171,6 +179,9 @@ async function main(argv: string[]): Promise<number> {
   const deps = realDeps(bootedSims, listeningPorts);
   if (values.headless && !values.boot) throw new Error('--headless needs --boot');
   if (values.saved && !values.boot) throw new Error('--saved needs --boot');
+  for (const [flag, needs] of cmd === 'run' ? RUN_NEEDS : []) {
+    if (given.includes(flag) && !given.includes(needs)) throw new Error(`run --${flag} needs --${needs}`);
+  }
   const wait = values.wait === undefined ? 0 : seconds(values.wait, '--wait');
   const timeout = seconds(values.timeout, '--timeout');
   const stop = new AbortController();

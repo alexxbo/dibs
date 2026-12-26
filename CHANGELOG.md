@@ -43,6 +43,13 @@ All notable changes to this project are documented here. The format follows
   wait (the wait of a take is `--wait`), and `dibs list --run x` listed the leases of everybody. A flag other than `--take` given
   twice with a value is refused too; before, the last value won. `--wait` and `--timeout` take only a plain number such as `30` or
   `0.5`; before, an empty `--wait` was 0. If a script of yours now exits 1, the message names the flag to remove.
+- **`dibs env`, `reap`, `list`, `devices`, `doctor`, `prune` and `disk` refuse a word that they do not read, with exit 1.** Before, they
+  ignored it: `dibs disk /tmp` answered for your home folder (the folder goes in `--path`), and `dibs prune phone` dropped the leases of all
+  dead owners.
+- **`dibs run` refuses a flag that would do nothing, with exit 1**: `--timeout` without `--pool`, and `--wait`, `--note`, `--boot` or
+  `--keep-booted` without `--take`. Before, it ignored the flag: `dibs run --pool build --wait 30` waited for its slot up to 30 minutes,
+  not 30 seconds, and `dibs run --take port --timeout 30` did not end its command after 30 seconds. Remove the flag, or use
+  `--timeout` for the wait of a pool.
 - `dibs take` with nothing to take or with one device named twice, and `dibs give --force` without a resource, exit 1, as other usage
   errors do. Before, they exited 3, the code for an unknown device.
 - The agent skill and the README say that agents in one git worktree are one owner: they get the same device and port, and a
