@@ -15,7 +15,7 @@ import { bootDevice, endEmulator, endableBySerial, realBootIo, type BootIo, type
 import { RESTART_DUE, START_DUE, afterGive, bootRows, claimBoot, claimForShutdown, emulatorLog, endLeftRunning, reap, rowOf, shutdownRows, thisProcess, type BootRow } from './lifecycle.ts';
 import { simulatorHygiene } from './hygiene.ts';
 import { run as runTool } from './devices.ts';
-import { processOwnerId, processStart, resolveOwner, type Owner } from './owner.ts';
+import { processOwnerId, resolveOwner, type Owner } from './owner.ts';
 import { doctor } from './doctor.ts';
 import { envSh, envVars, missesDevices, ownerEnv, sharedNames, type OwnerEnv } from './env.ts';
 import { disk, runInPool, slots } from './pools.ts';
