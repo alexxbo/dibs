@@ -90,7 +90,7 @@ All notable changes to this project are documented here. The format follows
   - Outside git, a call whose parent process has already ended, such as one a script started in the background. The lease
     was owned by launchd, never ended and was shared by every such call. A launchd job that runs `dibs` directly outside git now needs `--run`.
   - A call in a folder where git fails for another reason than not finding a repository: git refuses it (`safe.directory`),
-    is not on `PATH`, does not answer in 5 s, or the folder is inside `.git` or a bare repository (also a project folder
+    is not on `PATH`, does not answer in 30 s, or the folder is inside `.git` or a bare repository (also a project folder
     whose `.git` points at one). dibs silently used the calling process as owner.
     The error names the cause; `--run` and `--checkout` work without git.
   - A `dibs run --pool` without `--take` holds no lease and is not stopped by the last two.

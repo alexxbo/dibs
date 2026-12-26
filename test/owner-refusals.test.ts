@@ -111,9 +111,12 @@ test('a git that is slow, missing or points at a removed git folder is an error 
   try {
     process.env.PATH = bin;
     assert.throws(() => gitRoot(plain), /git is not on PATH/);
-    writeFileSync(join(bin, 'git'), '#!/bin/sh\nexec /bin/sleep 8\n');
+    // A loaded machine's git took over 5 s: a slow answer is still the answer.
+    writeFileSync(join(bin, 'git'), `#!/bin/sh\n/bin/sleep 6\necho '${plain}'\n`);
     chmodSync(join(bin, 'git'), 0o755);
-    assert.throws(() => gitRoot(plain), /did not answer in 5 s/);
+    assert.equal(gitRoot(plain), realpathSync(plain));
+    writeFileSync(join(bin, 'git'), '#!/bin/sh\nexec /bin/sleep 40\n');
+    assert.throws(() => gitRoot(plain), /did not answer in 30 s/);
   } finally {
     process.env.PATH = before;
   }

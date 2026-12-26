@@ -72,7 +72,8 @@ export function gitRoot(dir: string): string | null {
       cwd: dir,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
-      timeout: 5_000,
+      // No answer refuses the call, so the limit is only for a hung git: a loaded machine's git has taken over 5 s.
+      timeout: 30_000,
       env: { ...process.env, LC_ALL: 'C' }, // the message is read below
     }).trim();
     return top ? realpathSync(top) : null;
@@ -82,7 +83,7 @@ export function gitRoot(dir: string): string | null {
     // "not a git repository: <path>" without "(or any" is a worktree whose git folder is gone: a failure, not a plain folder.
     // On any line: git may print traces and warnings before it.
     if (said && /^fatal: not a git repository \(or any /m.test(said)) return null;
-    const cause = err.code === 'ETIMEDOUT' ? 'git did not answer in 5 s' : err.code === 'ENOENT' ? 'git is not on PATH' : said || err.message;
+    const cause = err.code === 'ETIMEDOUT' ? 'git did not answer in 30 s' : err.code === 'ENOENT' ? 'git is not on PATH' : said || err.message;
     throw new Error(`cannot tell whether ${dir} is in a git worktree: ${cause}. Pass --run <id> or --checkout <path>.`);
   }
 }

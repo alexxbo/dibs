@@ -257,7 +257,7 @@ same `--run <id>` to every `take`, `env` and `give`.
 
 dibs exits 1 rather than act for an owner you did not mean: when `--run` or `--checkout` is empty, and when `--checkout`
 names a path that does not exist (`give` and `env` accept a removed worktree). Without an owner flag it also exits 1 when
-git cannot say whether the folder is in a worktree (it refuses the repository, is not on `PATH`, does not answer in 5 s, or
+git cannot say whether the folder is in a worktree (it refuses the repository, is not on `PATH`, does not answer in 30 s, or
 the folder is inside `.git` or a bare repository), and, outside git, when the process that called it has already ended. A
 launchd job that runs `dibs` directly outside git therefore needs `--run`. A `dibs run --pool` without `--take` holds no
 lease, so the default owner never stops it. Registry and inventory live in `$DIBS_HOME`, else
