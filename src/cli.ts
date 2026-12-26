@@ -9,7 +9,7 @@ import { probeDeadline, type Platform } from './devices.ts';
 import { bootedSims, listeningPorts, runningEmulators } from './devices.ts';
 import { EXIT, MachineError } from './errors.ts';
 import { Interrupted, catchSignals, pause, signalsSeen } from './interrupt.ts';
-import { RUNS_ENV, adopt, answerCall, devices, endCall, endRun, give, heldByOther, holdings, holds, leasedSince, list, noteCommand, noteRun, openCall, openRegistry, prune, realDeps, recordedDevices, runOwner, startRun, take, takeWaiting, tx, withStarts, type BootPlan, type Deps, type Lease } from './registry.ts';
+import { adopt, answerCall, devices, endCall, endRun, give, heldByOther, holdings, holds, leasedSince, list, noteCommand, openCall, openRegistry, prune, realDeps, recordedDevices, runEnv, runOwner, startRun, take, takeWaiting, tx, withStarts, type BootPlan, type Deps, type Lease } from './registry.ts';
 import { bootDevice, endEmulator, endableBySerial, realBootIo, type BootIo, type BootTarget, type EmulatorProcess } from './boot.ts';
 import { RESTART_DUE, START_DUE, afterGive, bootRows, capWarnings, claimBoot, claimForShutdown, emulatorLog, endLeftRunning, reap, rowOf, shutdownRows, thisProcess, type BootRow } from './lifecycle.ts';
 import { simulatorHygiene } from './hygiene.ts';
@@ -182,7 +182,7 @@ async function main(argv: string[]): Promise<number> {
   const twice = given.find((f, i) => given.indexOf(f) < i && typeof values[f as keyof typeof values] === 'string');
   if (twice) throw new Error(`--${twice} takes one value and is given twice`);
   // Resolved on demand: reading commands must not fail for lack of an owner.
-  const owner = (mayBeGone = false) => resolveOwner(values, process.cwd(), process.ppid, mayBeGone, () => runOwner(db, deps));
+  const owner = (mayBeGone = false) => resolveOwner(values, process.cwd(), process.ppid, mayBeGone, () => runOwner(deps));
 
   const home = process.env.DIBS_HOME ?? process.env.MACHINE_HOME ?? join(homedir(), '.machine');
   const inventory = () => loadInventory(join(home, 'inventory.yaml'));
@@ -560,7 +560,7 @@ async function main(argv: string[]): Promise<number> {
         // Without --take there is no lease, and the owner only labels the pool slot, which lives by its pid. Such a run does
         // not stop for want of a default owner; a bad --run or --checkout still does.
         const labelOnly = takes.length === 0 && values.run === undefined && values.checkout === undefined && !values.human;
-        // A run whose script has ended owns its leases itself: it gives them back at its end, and no other call has that owner.
+        // A run whose script has ended owns its leases itself: it gives them back at its end, and only its command's own calls share that owner.
         let o: Owner;
         try {
           o = owner();
@@ -579,7 +579,6 @@ async function main(argv: string[]): Promise<number> {
               reapDue();
               return take(db, inv, o, takes, values.note ?? null, deps, p);
             };
-            noteRun(db, call, o, deps);
             // The devices of the owner that would get no variable for the command, since `known` does not have them. Each is looked up
             // once: a platform that failed, or a phone that was unplugged, is not asked about it again.
             let known = inv;
@@ -616,7 +615,7 @@ async function main(argv: string[]): Promise<number> {
               for (await signalsSeen(); !stop.signal.aborted && unknown().length; await signalsSeen()) look();
             });
             warnShared(held, inv);
-            return { ...Object.fromEntries(envVars(held)), [RUNS_ENV]: [...(deps.runs ?? []), call].join(',') };
+            return { ...Object.fromEntries(envVars(held)), ...runEnv(call, o, deps.runs) };
           },
           spawned: (pid: number, startTime: () => string) => {
             // Only the sweep of a process owner reads this, and only after a SIGKILL of this dibs: no reason to end the command over it.

@@ -9,8 +9,8 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { noteRun, openRegistry, sweep, take } from '../src/registry.ts';
-import { cli, cliHome, cliPath, errorJson, expectExit, inv, json, scratch, setup, stubLifecycle, until } from './helpers.ts';
+import { sweep, take } from '../src/registry.ts';
+import { cli, cliHome, cliPath, errorJson, expectExit, inv, json, scratch, setup, stubLifecycle } from './helpers.ts';
 
 const SIM = '7DFC7024-088F-46B6-80D2-15216D206FA6'; // a simulator of the recorded list
 const INVENTORY = `ports: {from: 19000, to: 19999}
@@ -18,6 +18,7 @@ limits: {memory_budget_gb: 18}
 devices:
   - {id: phone, platform: ios, type: physical, udid: PHONE-UDID}
   - {id: phone2, platform: ios, type: physical, udid: PHONE2-UDID}
+  - {id: phone3, platform: ios, type: physical, udid: PHONE3-UDID}
   - {id: sim, platform: ios, type: sim, udid: ${SIM}}
 `;
 
@@ -47,7 +48,7 @@ function machine() {
     // Runs a script of its own shell outside git and answers with its pid once it has ended. `$DIBS_HOME/run` is to get the pid of the
     // dibs run it leaves behind.
     script: async (body: string, cwd = plain): Promise<number> => {
-      const p = spawn('/bin/sh', ['-c', body], { cwd, stdio: 'ignore', env: { ...process.env, ...tools.env, DIBS_HOME: home, MACHINE_HOME: home, HOLD } });
+      const p = spawn('/bin/sh', ['-c', body], { cwd, stdio: 'ignore', env: { ...process.env, ...tools.env, DIBS_RUNS: '', DIBS_HOME: home, MACHINE_HOME: home, HOLD } });
       await once(p, 'exit');
       return p.pid!;
     },
@@ -70,9 +71,9 @@ const started = (m: ReturnType<typeof machine>) => m.until('the command starts',
 
 test('a dibs run outside git that outlives its script', { concurrency: true }, async (t) => {
   await Promise.all([
-    t.test('keeps its lease and what its command took until the command ends, and not longer', async () => {
+    t.test('keeps its lease and what its command took until the command ends, and no other lease of the script', async () => {
       const m = machine();
-      const pid = await m.script(`dibs run --take phone -- sh -c 'dibs take phone2 && eval "$HOLD"' ${LEAVE}; while [ ! -e "$DIBS_HOME/started" ] && kill -0 $!; do sleep 0.1; done`);
+      const pid = await m.script(`dibs take phone3; dibs run --take phone -- sh -c 'dibs take phone2 && eval "$HOLD"' ${LEAVE}; while [ ! -e "$DIBS_HOME/started" ] && kill -0 $!; do sleep 0.1; done`);
       await started(m);
       assert.equal(alive(pid), false);
       assert.deepEqual(await m.leases(), [['phone', 'process', pid], ['phone2', 'process', pid]]);
@@ -99,18 +100,17 @@ test('a dibs run outside git that outlives its script', { concurrency: true }, a
 
     t.test('while it waited for a busy device: it gets the device and keeps it', async () => {
       const m = machine();
-      expectExit(await m.dibs('take', 'phone', '--run', 'other'), 0);
-      const script = m.script(`dibs run --take phone --wait 60 -- sh -c "$HOLD" ${LEAVE}; while [ ! -e "$DIBS_HOME/go" ]; do sleep 0.1; done`);
-      const db = openRegistry(m.home);
-      await until('the run is noted and waits', () => !!db.prepare('SELECT 1 FROM run_owners').get());
-      db.close();
+      expectExit(await m.dibs('take', 'phone', 'phone2', '--run', 'other'), 0);
+      // dibs asks for a choice of devices only after it has looked at the ports: that look tells that it waits, and knows its script.
+      const script = m.script(`dibs run --take 'phone|phone2' --take port --wait 60 -- sh -c "$HOLD" ${LEAVE}; while [ ! -e "$DIBS_HOME/go" ]; do sleep 0.1; done`);
+      await m.until('the run waits', () => existsSync(join(m.tools.state, 'lsof-callers.txt')));
       writeFileSync(join(m.home, 'go'), '');
       const pid = await script;
-      assert.deepEqual(await m.leases(), [['phone', 'run', 'other']]);
+      assert.deepEqual(await m.leases(), [['phone', 'run', 'other'], ['phone2', 'run', 'other']]);
       expectExit(await m.dibs('give', '--run', 'other'), 0);
       await started(m);
       assert.equal(alive(pid), false);
-      assert.deepEqual(await m.leases(), [['phone', 'process', pid]]);
+      assert.deepEqual(await m.leases(), [['phone', 'process', pid], ['port:19000', 'process', pid]]);
       await m.end();
       assert.deepEqual(await m.leases(), []);
     }),
@@ -185,17 +185,15 @@ test('dibs calls made by the command of a dibs run', { concurrency: true }, asyn
   ]);
 });
 
-// The pid that keeps the owner is the run's: a dibs that was killed must not hold a device for ever.
-test('a process lease whose owner has ended lives as long as a run that acts for it', () => {
+// The run's own process keeps the lease, not a note that it once ran: a dibs that was killed must not hold a device for ever.
+test('a process lease whose owner has ended lives until the last run that uses it has ended', () => {
   const START = 'Tue Dec 22 10:00:00 2026';
-  const live = new Set([20, 21]);
+  const live = new Set([10, 20, 21]);
   const { db, deps } = setup({ processStart: (pid) => (live.has(pid) ? START : null) });
-  const owner = { type: 'process', id: `10:${START}` } as const;
-  noteRun(db, `20:${START}`, owner, deps);
-  noteRun(db, `21:${START}`, owner, deps);
-  take(db, inv, owner, ['iphone-real'], null, deps);
+  const script = { type: 'process', id: `10:${START}` } as const;
+  for (const run of [20, 21]) take(db, inv, script, ['iphone-real'], null, deps, { limits: inv.limits, boot: false, call: `${run}:${START}`, targets: [], created: [], rows: [] });
   const swept = () => sweep(db, deps).map((l) => l.resource);
-  assert.deepEqual(swept(), []);
+  live.delete(10);
   live.delete(20);
   assert.deepEqual(swept(), []);
   live.delete(21);
