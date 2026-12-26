@@ -33,7 +33,7 @@ before(() => {
 });
 
 const dibs = (args: string[], env: Record<string, string> = {}, nodeArgs: string[] = []) =>
-  spawnSync(process.execPath, [...nodeArgs, installed, ...args], { encoding: 'utf8', env: { ...process.env, ...env } });
+  spawnSync(process.execPath, [...nodeArgs, installed, ...args], { encoding: 'utf8', env: { ...process.env, ...stubTools({}).env, ...env } });
 
 // Source: the installed command says which version it is.
 test('the installed package says the version it was packed with', () => {
@@ -51,7 +51,7 @@ test('the installed package reads inventory.yaml with the yaml it carries, and k
   const home = cliHome('ports: {from: 19500, to: 19500}\n');
   // Node 24.0 warns that node:sqlite is experimental, newer 24.x releases do not: a preload warns the same way here.
   const warns = `data:text/javascript,process.once('beforeExit', () => process.emitWarning('SQLite is experimental', 'ExperimentalWarning'))`;
-  const r = dibs(['take', 'port', '--run', 'x'], { ...stubTools({}).env, DIBS_HOME: home, MACHINE_HOME: home }, ['--import', warns]);
+  const r = dibs(['take', 'port', '--run', 'x'], { DIBS_HOME: home, MACHINE_HOME: home }, ['--import', warns]);
   assert.equal(r.stderr, '');
   assert.equal(JSON.parse(r.stdout).leases[0].resource, 'port:19500');
 });
