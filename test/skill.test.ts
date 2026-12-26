@@ -1,12 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cli, cliHome, cliPath, errorJson, expectExit, json, scratch, stubLifecycle, stubTools } from './helpers.ts';
 
 const shipped = fileURLToPath(new URL('../skills/dibs/SKILL.md', import.meta.url));
+const fixture = (name: string) => readFileSync(fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url)), 'utf8');
 const run = (home: string, fakeHome: string, args: string[]) => cli(home, ['skill', ...args], { env: { HOME: fakeHome } });
 const agents = (h: string) => join(h, '.agents', 'skills', 'dibs');
 const claude = (h: string) => join(h, '.claude', 'skills', 'dibs');
@@ -27,6 +28,40 @@ test('the skill carries each rule the goal names', () => {
   const t = readFileSync(shipped, 'utf8');
   for (const needle of ['dibs take', 'dibs env', 'dibs give', '--run <id>', 'Never boot, create', 'take ios:iphone --boot', '`xcrun simctl boot`', 'command -v dibs', 'brew install alexxbo/tap/dibs'])
     assert.ok(t.includes(needle), `missing: ${needle}`);
+});
+
+// Source: the audit's shared-worktree finding and the approved wording: agents in one worktree are one owner, so each passes its
+// own --run id to take, env and give, and reads the list that give prints, which is empty with exit 0 for another id.
+test("the skill's shared-worktree commands keep two agents of one worktree apart", async () => {
+  const text = readFileSync(shipped, 'utf8');
+  const section = text.split('### Can another agent share your worktree?')[1]?.split('\n1. ')[0] ?? '';
+  const commands = [...section.matchAll(/```sh\n([\s\S]*?)```/g)]
+    .flatMap((block) => block[1]!.split('\n'))
+    .map((line) => line.replace(/#.*/, '').trim())
+    .filter(Boolean);
+  assert.deepEqual(commands.map((c) => c.split(' ', 2).join(' ')), ['dibs take', 'dibs env', 'dibs give']);
+  const [take, env, give] = commands as [string, string, string];
+
+  const m = stubLifecycle({ simctl: JSON.parse(fixture('simctl-list.json')), capabilities: JSON.parse(fixture('capabilities.json')), xctrace: fixture('xctrace-devices.txt'), avds: [] });
+  const [home, worktree] = [scratch(), scratch()];
+  execFileSync('git', ['init', '-q', worktree]);
+  const agent = async (command: string, id: string) => {
+    const r = await cli(home, command.replace('agent-login-fix', id).split(/\s+/).slice(1), { env: m.env, cwd: worktree });
+    expectExit(r, 0);
+    return json(r);
+  };
+  const holds = async (id: string) => {
+    const e = await agent(env, id);
+    return [...e.devices.map((d: { udid: string }) => d.udid), ...e.ports.map((p: { port: number }) => p.port)];
+  };
+  await agent(take, 'agent-a');
+  await agent(take, 'agent-b');
+  const [a, b] = [await holds('agent-a'), await holds('agent-b')];
+  assert.equal(a.length + b.length, 4, 'a device and a port each');
+  assert.equal(new Set([...a, ...b]).size, 4, 'nothing is shared');
+  assert.deepEqual((await agent(give, 'agent-never-took')).leases, []);
+  assert.equal((await agent(give, 'agent-a')).leases.length, 2);
+  assert.deepEqual(await holds('agent-b'), b);
 });
 
 // Source: the task goal, "skill install writes the folder to ~/.agents/skills/<name> and ~/.claude/skills/<name>".
