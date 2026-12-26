@@ -159,7 +159,7 @@ test('give takes the udid and the AVD name that take took, under a pin', async (
 
 // The name a pin adds to a listed device: the lease keeps the listed id.
 test('give takes the pinned name of a listed device', async () => {
-  const home = cliHome(INVENTORY_YAML + 'pin: {team-sim: SIM-UDID}\n');
+  const home = cliHome(INVENTORY_YAML + 'pin: {team-sim: 5C1F0A7E-9B2D-4E61-8A34-2D7B90C1E4F5}\n');
   const { env } = stubTools({});
   expectExit(await cli(home, ['take', 'sim', '--run', 'a'], { env }), 0);
   expectExit(await cli(home, ['give', 'team-sim', '--run', 'a'], { env }), 0);
@@ -200,7 +200,7 @@ test('eval of env --format sh unsets the variables of leases given back and leav
   };
   expectExit(await cli(home, ['take', 'phone', 'port', 'port+4000', '--run', 'a'], { env }), 0);
   const held = await evalEnv({ DIBS_HOME: home, DIBS_RUNS: '1:x' });
-  assert.deepEqual([held.DIBS_DEVICE_PHONE, held.DIBS_PORT, held.DIBS_PORT_PLUS_4000], ['PHONE-UDID', '19000', '23000']);
+  assert.deepEqual([held.DIBS_DEVICE_PHONE, held.DIBS_PORT, held.DIBS_PORT_PLUS_4000], ['00008030-001A2B3C4D5E802E', '19000', '23000']);
   expectExit(await cli(home, ['give', '--run', 'a'], { env }), 0);
   const after = await evalEnv({ ...held, DIBS_SERIAL_EMU: 'emulator-5554' });
   assert.deepEqual(after, { DIBS_HOME: home, DIBS_RUNS: '1:x', DIBS_OWNER: 'run:a', DIBS_PORTS: '' });
@@ -241,10 +241,10 @@ test('dibs run has leased nothing while it looks for the other devices its owner
 });
 
 test('two held ids that would share a variable get none, and dibs says so', async () => {
-  const home = cliHome(INVENTORY_YAML + '  - {id: a.b, platform: ios, type: physical, udid: ONE}\n  - {id: a_b, platform: ios, type: physical, udid: TWO}\n');
+  const home = cliHome(INVENTORY_YAML + '  - {id: a.b, platform: ios, type: physical, udid: 00008030-0000000000000001}\n  - {id: a_b, platform: ios, type: physical, udid: 00008030-0000000000000002}\n');
   const { env } = stubTools({});
   const r = await cli(home, ['run', '--take', 'a.b', '--take', 'a_b', '--take', 'phone', '--run', 'a', '--', 'env'], { env });
   expectExit(r, 0);
-  assert.deepEqual(holdings(r.stdout), { DIBS_DEVICE_PHONE: 'PHONE-UDID', DIBS_PORTS: '' });
+  assert.deepEqual(holdings(r.stdout), { DIBS_DEVICE_PHONE: '00008030-001A2B3C4D5E802E', DIBS_PORTS: '' });
   assert.match(r.stderr, /a\.b and a_b would share/);
 });
