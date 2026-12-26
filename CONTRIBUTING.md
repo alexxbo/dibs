@@ -23,14 +23,15 @@ npm run build
 ```
 
 `npm run test:real` is the marked suite of real devices: it boots one real simulator and one real emulator and shuts each down
-again. It runs only when you ask for it; `npm test` never selects it.
+again. It runs on real devices only when you ask for it: `npm test` runs it only on stand-in tools.
 
 It is the one exception to the scratch home below: it uses your dibs registry (`DIBS_HOME`, `MACHINE_HOME`, else
 `~/.machine`), so it leaves alone what others hold there and keeps the limits of your `inventory.yaml`. It leases each
-device under a run id `real-suite-…` that it prints, skips a device that dibs refuses, and gives the lease back. As any `take`
-there, it also shuts down devices dibs booted that are past `limits.idle_minutes`. If you
-kill it, give that lease back with `dibs give --run <id>`. It runs the dibs of your source tree on that registry, so a
-branch that changes the registry schema upgrades it.
+device under a run id `real-suite-…`, skips a device that dibs refuses, and gives the lease back. As any `take` there, it
+also shuts down devices dibs booted that are past `limits.idle_minutes`. If you kill it, find the `real-suite-…` run in
+`dibs list` and give it back with `dibs give --run <id>`. It runs the dibs of your source tree on that registry, so a
+branch that changes the registry schema upgrades it, and every older installed dibs on the Mac then refuses that registry
+until you update it.
 
 Tests run the TypeScript sources directly. A test states the intent it protects and fails on a describable bug.
 Tests never touch real simulators, emulators or devices: they inject booted devices or use physical-device entries in

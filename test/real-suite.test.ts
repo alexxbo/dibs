@@ -1,4 +1,4 @@
-// Intent (task DIBS-129, finding tests-4, and the standing rule to claim a device through dibs before using it): `npm run test:real`
+// Intent: `npm run test:real`
 // never boots or shuts down a device that somebody else holds in the registry this Mac's agents share, keeps that registry's limits,
 // gives back what it took, and reports the first failure of a test. Here the suite runs as it is, on stand-in tools and a scratch registry.
 import assert from 'node:assert/strict';

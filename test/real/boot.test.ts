@@ -1,6 +1,7 @@
 // Real-device suite, run only on request: `npm run test:real` (sets DIBS_REAL_DEVICES=1). It boots one real simulator and
 // one real emulator of this Mac through dibs and shuts each down again. Intent: `take --boot` leaves a
-// device ready, `give` shuts down what dibs booted and nothing else. Never part of `npm test`, whose glob is test/*.test.ts.
+// device ready, `give` shuts down what dibs booted and nothing else. `npm test` never runs it on real devices: there
+// test/real-suite.test.ts runs it on stand-in tools.
 //
 // The only tests that use the registry of the person who runs them (DIBS_HOME, MACHINE_HOME, else ~/.machine) and no scratch home:
 // the devices are real and shared, and only that registry knows who holds them, which boots are under way and what the limits are.
@@ -41,8 +42,6 @@ function held(t: TestContext, id: string, flags: string[], body: (booted: { seri
     return false;
   }
   assert.equal(taken.code, 0, taken.err);
-  // A suite that is killed leaves its lease, which only `dibs give --run <this id>` ends.
-  t.diagnostic(`leased ${id} as --run ${run}`);
   let given: ReturnType<typeof dibs> | undefined;
   try {
     body(taken.out.booted[0]);
