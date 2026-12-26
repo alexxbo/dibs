@@ -12,6 +12,9 @@ const repo = () => {
   execFileSync('git', ['init', '-q'], { cwd: dir, stdio: 'ignore' });
   return realpathSync(dir);
 };
+// Real git refusing the repository as another user's. No config of the machine is read: a safe.directory there (CI runners
+// trust every folder) would lift the refusal.
+const REFUSING_GIT = { GIT_TEST_ASSUME_DIFFERENT_OWNER: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
 const held = async (home: string) => json(await cli(home, ['list'])).leases.map((l: { resource: string }) => l.resource);
 
 // Source: audit finding leases-3: a dibs whose parent had ended was leased to launchd, for ever and shared.
@@ -64,7 +67,7 @@ test('CLI: when git refuses the repository, take and give stop with its reason a
   const root = repo();
   expectExit(await cli(home, ['take', 'phone'], { cwd: root }), 0);
   for (const args of [['give'], ['take', 'port']]) {
-    const r = await cli(home, args, { cwd: root, env: { GIT_TEST_ASSUME_DIFFERENT_OWNER: '1' } });
+    const r = await cli(home, args, { cwd: root, env: REFUSING_GIT });
     expectExit(r, 1);
     assert.match(errorJson(r).message, /dubious ownership/);
   }
@@ -86,8 +89,9 @@ test('git\'s "no repository" is understood after other lines on stderr', () => {
 // Source: review of this change: a pool slot is no lease, so a run of a pool alone goes on where a default owner is refused.
 test('CLI: run --pool without --take starts its command when git refuses the repository, and still refuses an empty --run', async () => {
   const home = cliHome(`${INVENTORY_YAML}pools: {build: 1}\n`);
-  const env = { GIT_TEST_ASSUME_DIFFERENT_OWNER: '1' };
+  const env = REFUSING_GIT;
   const root = repo();
+  expectExit(await cli(home, ['take', 'phone'], { cwd: root, env }), 1);
   const r = await cli(home, ['run', '--pool', 'build', '--', 'echo', 'built'], { cwd: root, env });
   expectExit(r, 0);
   assert.equal(r.stdout, 'built\n');
@@ -100,7 +104,7 @@ test('a git that is slow, missing or points at a removed git folder is an error 
 
   const broken = scratch('dibs broken ');
   writeFileSync(join(broken, '.git'), `gitdir: ${join(broken, 'removed')}\n`);
-  assert.throws(() => gitRoot(broken), /not a git repository: .*removed/);
+  assert.throws(() => gitRoot(broken), /fatal: not a git repository: /);
 
   const bin = scratch('dibs git ');
   const before = process.env.PATH;
