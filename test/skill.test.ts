@@ -4,11 +4,13 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { cli, cliHome, cliPath, errorJson, expectExit, json, scratch, stubLifecycle, stubTools } from './helpers.ts';
+import { INVENTORY_YAML, cli, cliHome, cliPath, errorJson, expectExit, json, scratch, stubLifecycle, stubTools } from './helpers.ts';
 
 const shipped = fileURLToPath(new URL('../skills/dibs/SKILL.md', import.meta.url));
 const fixture = (name: string) => readFileSync(fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url)), 'utf8');
 const run = (home: string, fakeHome: string, args: string[]) => cli(home, ['skill', ...args], { env: { HOME: fakeHome } });
+// The default memory budget is half of the machine's memory, too little on a small CI runner for the two devices a test boots.
+const BUDGET = 'limits: {memory_budget_gb: 18}\n';
 const agents = (h: string) => join(h, '.agents', 'skills', 'dibs');
 const claude = (h: string) => join(h, '.claude', 'skills', 'dibs');
 
@@ -31,7 +33,7 @@ test('the skill carries each rule the goal names', () => {
 });
 
 // Source: the audit's shared-worktree finding and the approved wording: agents in one worktree are one owner, so each passes its
-// own --run id to take, env and give, and reads the list that give prints, which is empty with exit 0 for another id.
+// own --run id to take, env and give, and reads the list that give prints, which is empty with exit 0 when the owner it resolves holds nothing.
 test("the skill's shared-worktree commands keep two agents of one worktree apart", async () => {
   const text = readFileSync(shipped, 'utf8');
   const section = text.split('### Can another agent share your worktree?')[1]?.split('\n1. ')[0] ?? '';
@@ -43,7 +45,7 @@ test("the skill's shared-worktree commands keep two agents of one worktree apart
   const [take, env, give] = commands as [string, string, string];
 
   const m = stubLifecycle({ simctl: JSON.parse(fixture('simctl-list.json')), capabilities: JSON.parse(fixture('capabilities.json')), xctrace: fixture('xctrace-devices.txt'), avds: [] });
-  const [home, worktree] = [scratch(), scratch()];
+  const [home, worktree] = [cliHome(BUDGET), scratch()];
   execFileSync('git', ['init', '-q', worktree]);
   const agent = async (command: string, id: string) => {
     const r = await cli(home, command.replace('agent-login-fix', id).split(/\s+/).slice(1), { env: m.env, cwd: worktree });
@@ -168,7 +170,7 @@ test('the launch commands of the skill reach each tool with the leased device an
     writeFileSync(join(m.bin, name), `#!/bin/sh\n${body}\n`);
     chmodSync(join(m.bin, name), 0o755);
   };
-  const home = cliHome();
+  const home = cliHome(INVENTORY_YAML + BUDGET);
   const env = { ...m.env, DIBS_HOME: home, MACHINE_HOME: home, ANDROID_AVD_HOME: join(home, 'avd') };
   expectExit(await cli(home, ['take', 'sim', 'emu', 'port', 'port+4000', '--boot', '--headless', '--run', 'a'], { env }), 0);
   const section = readFileSync(shipped, 'utf8').split('## Launch an Expo or React Native app')[1]!.split('\n## ')[0]!;

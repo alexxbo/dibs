@@ -56,7 +56,8 @@ const reason =
   `dibs boots and shuts down the simulators and emulators of this Mac, so do not run ${found.map((b) => b.what).join(', ')} yourself. ` +
   'Run `dibs take ios:iphone --boot` (or android:phone --boot, add --headless for an emulator without a window, or a device id) ' +
   'and then `dibs env` for the udid, serial and ports; use only those. If you already hold the device and it is shut down, run the same take again. ' +
-  'Never create a device. Outside a git worktree pass the same literal --run <id> to take, env and give. Give back with `dibs give`.';
+  'Never create a device. If another agent may share your git worktree, or outside one, pass your own literal --run <id> to take, env and give. ' +
+  'Give back with `dibs give`, with the same --run <id> if you took with one.';
 process.stdout.write(
   JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } }) + '\n',
 );

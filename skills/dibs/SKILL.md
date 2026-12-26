@@ -47,8 +47,8 @@ never be given back. A `--run` lease lasts until you give it back.
 
 3. Work on the leased device. Pass its udid to `xcrun simctl`, Xcode and Maestro, and the serial of an emulator dibs
    booted (`$DIBS_SERIAL_<ID>`, `booted_serial` in `dibs env`) to `adb -s`; `adb` rejects the AVD name. `--boot` has already booted it and waited until it is ready; if you hold it shut down, run the same
-   `dibs take ... --boot` again. Never boot it by hand. Outside git, load the variables first, so the command names the
-   device by `$DIBS_DEVICE_<ID>` or `$DIBS_SERIAL_<ID>`: `eval "$(dibs env --run <id> --format sh)"`.
+   `dibs take ... --boot` again. Never boot it by hand. Outside git, or if you took with `--run`, load the variables first,
+   so the command names the device by `$DIBS_DEVICE_<ID>` or `$DIBS_SERIAL_<ID>`: `eval "$(dibs env --run <id> --format sh)"`.
 4. A clean emulator, only when the task needs one: `dibs take android:phone --boot --headless --saved` starts an
    Android emulator from the state that `dibs save <emulator>` wrote, and **discards** every app, file and setting that
    came after that save, on every such call. Exit 2 means another of your own runs or boots uses it. Exit 13 says there is no usable state: take it without `--saved`, or set it up and save it
@@ -61,9 +61,9 @@ never be given back. A `--run` lease lasts until you give it back.
    dibs give --run <id>               # instead, if you took with --run
    ```
 
-   Check the list that `give` prints: it names the leases given back. An empty list, still with exit 0, means that this
-   call gave back nothing. If you still held something, you ran `give` from another folder (a nested repository, a folder
-   outside git) or with another `--run` id than the take. Run it again the way you ran the take.
+   Check the list that `give` prints: it names the leases given back. From another folder (a nested repository, a folder
+   outside git) or with another `--run` id than the take, `give` acts for that other owner and yours stay. When that owner
+   holds nothing, the list is empty, still with exit 0. Run `give` the way you ran the take.
 
 Rules:
 

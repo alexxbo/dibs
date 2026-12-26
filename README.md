@@ -206,8 +206,8 @@ dibs booted. An agent that may share its worktree passes its own literal `--run 
 and also to `save`, `adopt` and `run`.
 
 `dibs give` prints the leases that it gave back. From another folder (a nested repository, a folder outside git) or with
-another `--run` id than the take, it prints an empty list, `{ "leases": [] }`, exits 0 and gives nothing back. Check the
-list.
+another `--run` id than the take, it acts for that other owner: your leases stay. If that owner holds nothing, it prints an
+empty list, `{ "leases": [] }`, and exits 0. Check the list.
 
 Every `take`, `list` and `doctor` first drops the leases of dead owners, inside the same write transaction. There is
 no timeout and no queue. `doctor --fix` frees old run leases; it never frees a human lease.
