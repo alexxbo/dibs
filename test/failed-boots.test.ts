@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { openRegistry } from '../src/registry.ts';
 import { errorJson, expectExit, isRunning, json, until } from './helpers.ts';
-import { PRO_MAX, SE, ageIdle, calls, holders, idleSince, machine, withBudget } from './machine.ts';
+import { LONG_BOOTS, PRO_MAX, SE, ageIdle, calls, holders, idleSince, machine, strangerOn, withBudget } from './machine.ts';
 
 test('an emulator whose serial answers with another AVD name fails the take with exit 13, leaves no lease and is not killed by serial', async () => {
   const m = machine();
@@ -111,12 +111,19 @@ test('a simulator dibs booted earlier, shut down by hand and then only recorded 
 });
 
 test('a retried take --boot of a held emulator that is still booting does not start a second emulator', async () => {
-  const m = machine('limits: {boot_timeout_sec: 10}\n');
+  const m = machine(LONG_BOOTS);
   expectExit(await m.dibs(['take', 'Pixel_10', '--boot', '--run', 'a']), 0);
-  m.tools.set('emus.json', '{}'); // adb does not list it again: as if it were still starting
-  const second = await m.dibs(['take', 'Pixel_10', '--boot', '--run', 'a']);
+  const listed = JSON.stringify(m.tools.emus());
+  m.tools.set('hold-listing.txt'); // a second emulator, if dibs starts one, lists itself only after the test has listed the first one again
+  m.tools.set('emus.json', '{}'); // as if the first one were still starting
+  const asked = () => calls(m, /getprop sys\.boot_completed/).length;
+  const before = asked();
+  const second = m.dibs(['take', 'Pixel_10', '--boot', '--run', 'a']);
+  await until('the retry waits for an emulator', () => asked() > before);
+  m.tools.set('emus.json', listed);
+  rmSync(join(m.tools.state, 'hold-listing.txt'));
+  expectExit(await second, 0);
   assert.equal(calls(m, /^emulator -avd/).length, 1);
-  expectExit(second, 13); // the stand-in emulator never registers again: the wait ends in a boot failure, not a second process
 });
 
 // Source: a take of a simulator and an emulator failed on the simulator; the next take of the emulator started nothing, waited the whole
@@ -134,15 +141,16 @@ test('after a take --boot fails on its first device, the next take --boot of the
 
 // Source: the same failure, when the next take is of the same owner and comes while the first still boots its first device.
 test('a take --boot of a device another call of its holder has not started yet boots it, and keeps it when that call fails', async () => {
-  const m = machine('limits: {boot_timeout_sec: 30}\n');
+  const m = machine(LONG_BOOTS);
   m.tools.set('still-booting.txt');
   const first = m.dibs(['run', '--take', 'Medium_Tablet', '--take', 'Pixel_10', '--boot', '--run', 'b', '--', 'true']);
   await until('the first call boots the tablet', () => m.tools.emus()['emulator-5554'] === 'Medium_Tablet');
+  strangerOn(m, 5556); // the port the first call has recorded for the phone
   const second = m.dibs(['take', 'Pixel_10', '--boot', '--run', 'b']);
-  await until('the second call starts the phone', () => calls(m, /^emulator -avd Pixel_10/).length === 1);
-  m.tools.set('name-of-emulator-5554.txt', 'Someone_Elses_AVD'); // the first call fails on the tablet
-  rmSync(join(m.tools.state, 'still-booting.txt'));
+  await Promise.race([until('the second call starts the phone', () => Object.values(m.tools.emus()).includes('Pixel_10')), second]);
+  process.kill(Number(readFileSync(join(m.tools.state, 'pid-emulator-5554.txt'), 'utf8'))); // the first call fails on the tablet
   expectExit(await first, 13);
+  rmSync(join(m.tools.state, 'still-booting.txt')); // only now, so the phone was still booting when that call failed
   expectExit(await second, 0);
   assert.equal(calls(m, /^emulator -avd Pixel_10/).length, 1);
   assert.ok(Object.values(m.tools.emus()).includes('Pixel_10'));
