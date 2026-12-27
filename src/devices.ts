@@ -49,7 +49,10 @@ function answerOf(tool: string, cmd: string, args: string[], okStatuses: number[
   if (r.error) fail('failed', r.error.message);
   // /usr/bin/xcrun exists on every Mac, so without Xcode it answers 72 "unable to find utility" instead of ENOENT.
   if (cmd === 'xcrun' && r.status === 72) fail('missing', `${cmd} ${args.join(' ')}: ${r.stderr.trim().slice(0, 200)}`);
-  if (!okStatuses.includes(r.status ?? -1)) fail('failed', `${cmd} exited ${r.status}: ${r.stderr.trim().slice(0, 200)}`);
+  // lsof exits 1 after any error, but also when it found nothing. With -V it then names on stdout what it did not find; after an error
+  // stdout is empty. Stderr cannot tell the two apart: macOS writes there too, as it does with MallocStackLogging set.
+  const lsofFailed = cmd === 'lsof' && r.status === 1 && !r.stdout.trim();
+  if (lsofFailed || !okStatuses.includes(r.status ?? -1)) fail('failed', `${cmd} exited ${r.status}: ${r.stderr.trim().slice(0, 200)}`);
   return r.stdout;
 }
 
@@ -57,9 +60,9 @@ function answerOf(tool: string, cmd: string, args: string[], okStatuses: number[
 // Not netstat: started by node it lists no TCP socket at all (2026-11-23).
 // shortcut: lsof without root sees only this user's processes; the person and the agents are one user on a typical Mac.
 // Upgrade to a bind probe when a runner runs as another user.
-export const LISTENING_ARGS = ['-nP', '-iTCP', '-sTCP:LISTEN', '-Fn'];
+export const LISTENING_ARGS = ['-V', '-nP', '-iTCP', '-sTCP:LISTEN', '-Fn'];
 export function listeningPorts(deadline?: number): Set<number> {
-  return parseListening(run('lsof', 'lsof', LISTENING_ARGS, [0, 1], TIMEOUT_MS, deadline)); // exit 1 when none: empty
+  return parseListening(run('lsof', 'lsof', LISTENING_ARGS, [0, 1], TIMEOUT_MS, deadline)); // 1: none, see answerOf
 }
 
 // `lsof -Fn`: one `n<address>:<port>` line per socket.

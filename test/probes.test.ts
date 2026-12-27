@@ -3,10 +3,11 @@ import assert from 'node:assert/strict';
 import { chmodSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
+import { notGone, realBootIo } from '../src/boot.ts';
 import { bootedSims, listeningPorts, runUntil } from '../src/devices.ts';
 import { MachineError } from '../src/errors.ts';
 import { list, take, tx } from '../src/registry.ts';
-import { alive, cli, code, cliHome, errorJson, expectExit, inv, scratch, setup, stubTools } from './helpers.ts';
+import { LSOF_NONE, alive, cli, code, cliHome, errorJson, expectExit, inv, scratch, setup, stubTools } from './helpers.ts';
 
 const kind = (fn: () => unknown) => {
   try {
@@ -82,10 +83,26 @@ test('adb lists the AVD names of running emulators and skips physical phones', (
   assert.deepEqual([...withPath(`${bin}:/usr/bin:/bin`, () => bootedSims(new Set(['android'])))], ['avd_one']);
 });
 
-test('lsof exit 1 with no output means no listening port, not an error', () => {
+// Source: a failed lsof read as "no port in use", so a take leased a port that another process may use. lsof exits 1 in both cases.
+test('an lsof that found no listening port means none, also when macOS writes to its stderr', () => {
   const bin = scratch('dibs lsof ');
-  script(bin, 'lsof', 'exit 1');
+  script(bin, 'lsof', LSOF_NONE);
   assert.deepEqual([...withPath(bin, () => listeningPorts())], []);
+  script(bin, 'lsof', `echo "lsof(12183) MallocStackLogging: could not tag MSL-related memory as no_footprint" >&2\n${LSOF_NONE}`);
+  assert.deepEqual([...withPath(bin, () => listeningPorts())], []);
+});
+
+// What lsof 4.91 answers in a sandbox that denies it the list of processes.
+const LSOF_DENIED = `echo "lsof: can't get PID byte count: Operation not permitted" >&2; exit 1`;
+
+// Source: the same defect; a restart started an emulator although nobody knew that the old one had let go of its console port.
+test('an lsof that fails with exit 1 is a probe error, and leaves an ending emulator not known to be gone', () => {
+  const { bin } = stubTools({ xcrun: false });
+  script(bin, 'lsof', LSOF_DENIED);
+  assert.equal(withPath(bin, () => kind(() => listeningPorts())), 'probe-failed/failed');
+  const emulator = { resource: 'pixel-emu', platform: 'android' as const, key: 'pixel_avd', serial: 'emulator-5554', port: 5554 };
+  const why = withPath(bin, () => notGone(emulator, realBootIo('', new AbortController().signal)));
+  assert.equal(why, "lsof probe failed: lsof exited 1: lsof: can't get PID byte count: Operation not permitted");
 });
 
 test('a probe error stops the take and leases nothing, also for the resources that needed no probe', () => {
