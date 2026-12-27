@@ -273,6 +273,18 @@ test('save finds the lease of an emulator whose pin was renamed, and refuses ano
   assert.equal(existsSync(m.state('Pixel_10')), true);
 });
 
+// Source: README, `dibs save` is for an emulator dibs booted, and an adopt answers with such a one although its shutdown had failed before.
+test('save takes an emulator that its holder adopted after a shutdown that failed', async () => {
+  const m = machine();
+  expectExit(await m.dibs('take', 'Pixel_10', '--boot', '--headless', '--run', 'a'), 0);
+  m.tools.set('fail-adb.txt');
+  expectExit(await m.dibs('give', '--run', 'a'), 8);
+  rmSync(join(m.tools.state, 'fail-adb.txt'));
+  expectExit(await m.dibs('adopt', 'Pixel_10', '--run', 'a'), 0);
+  expectExit(await m.dibs('save', 'Pixel_10', '--run', 'a'), 0);
+  assert.ok(existsSync(m.state('Pixel_10')));
+});
+
 test('--saved is for emulators and needs --boot', async () => {
   const m = machine();
   for (const selector of ['ios:iphone', '0F2816C9-13A9-4464-8CA0-C37A1E18013B']) {

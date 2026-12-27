@@ -5,7 +5,7 @@ import type { Device, Inventory, Limits } from './inventory.ts';
 import { probeDeadline, runningEmulators, simKey, type Platform } from './devices.ts';
 import { MachineError } from './errors.ts';
 import { isChoice, isGroupSelector, deviceKeys, keyOf, resolve } from './catalog.ts';
-import { BOOT_GRACE_MS, stillRuns, RESTART_DUE, START_DUE, markIdle, bootRows, checkCapacity, type BootRow, type Running } from './lifecycle.ts';
+import { BOOT_GRACE_MS, stillRuns, CHECK_DUE, RESTART_DUE, START_DUE, markIdle, bootRows, checkCapacity, type BootRow, type Running } from './lifecycle.ts';
 import { CONSOLE_PORTS, freeConsolePort, type BootTarget } from './boot.ts';
 import { RESTORING, noState, startOf, type Mode } from './saved.ts';
 import { mountPoint, parseProcessOwner, pathExists, processStart, processStarts, type Owner, type OwnerType } from './owner.ts';
@@ -66,7 +66,7 @@ const BOOTED = `(
   port       INTEGER,
   booted_at  TEXT NOT NULL,
   idle_since TEXT,
-  due        INTEGER NOT NULL DEFAULT 0 -- 1: a shutdown began and has not succeeded, the next reap ends it; 2 and 3: RESTART_DUE and START_DUE in lifecycle.ts
+  due        INTEGER NOT NULL DEFAULT 0 -- 1: a shutdown began and has not succeeded, the next reap ends it; 2, 3 and 4: RESTART_DUE, START_DUE and CHECK_DUE in lifecycle.ts
 )`;
 
 // The takes and adopts of a lease that commands of a `dibs run` made, and '' for those outside any run. Only the end of a run tells whether the
@@ -370,7 +370,7 @@ export function sweep(db: DatabaseSync, deps: Pick<Deps, 'pathExists' | 'process
 // device it holds and took it again holds it under both names. When the lease that names the record ends first, the record takes the name of
 // the other one, or the device is shut down under its owner. The holder of that lease has not left the device, so no idle time runs. A device
 // that no call has started was recorded for the ended lease only, so its record goes. One whose shutdown has begun (due 1) keeps its name:
-// under a leased one a give would not claim it, and reap would not try a shutdown that failed again.
+// under a leased one a give would not claim it.
 // Runs in the transaction that deletes the leases, before anything looks a record up by its name.
 function renameRecords(db: DatabaseSync): void {
   const held = 'resource NOT IN (SELECT resource FROM leases) AND key IN (SELECT key FROM leased_devices)';
@@ -497,12 +497,12 @@ function answer(db: DatabaseSync, resource: string, deps: Pick<Deps, 'processSta
 }
 
 // What a call that fails now may undo under a lease. Null: nothing, the lease is gone. `last`: no other call boots under it any more.
-// `goes`: no other call needs the lease.
-export function openCall(db: DatabaseSync, l: Lease, call: string, deps: Pick<Deps, 'processStart'>): { since: string; last: boolean; goes: boolean } | null {
+// `alone`: nor uses the device, but for the runs around this call, which wait for it. `goes`: no other call needs the lease.
+export function openCall(db: DatabaseSync, l: Lease, call: string, deps: Pick<Deps, 'processStart' | 'runs'>): { since: string; last: boolean; alone: boolean; goes: boolean } | null {
   const own = holds(db, [l.resource], [l]) && openCalls(db, l.resource).find((c) => c.call === call);
   if (!own) return null;
   const others = otherCalls(db, l.resource, call, deps);
-  return { since: own.since, last: !others.some(boots), goes: own.gives === 1 && !others.length };
+  return { since: own.since, last: !others.some(boots), alone: others.every((c) => deps.runs?.includes(c.call)), goes: own.gives === 1 && !others.length };
 }
 
 // After a rename of its id in inventory.yaml an owner can hold a device under two leases, each with calls of its own. Only the calls of the
@@ -631,8 +631,9 @@ function settle<T>(fn: () => T): () => T {
 }
 
 const holder = (l: Lease) => `${l.resource} (${l.owner_type} ${l.owner_id})`;
-// A failed call keeps its lease until it has shut the device down. The device is busy for its owner too: it would go away under the new holder.
-const ending = (db: DatabaseSync, l: Lease, deps: Pick<Deps, 'processStart'>): boolean =>
+// A failed call keeps its lease until it has shut the device down, and a reap that tries again is noted on that lease meanwhile. The device is
+// busy for its owner too: it would go away under the new holder.
+export const ending = (db: DatabaseSync, l: Lease, deps: Pick<Deps, 'processStart'>): boolean =>
   bootRows(db).some((r) => r.due === 1 && [r.resource, r.key].includes(l.resource)) && otherCalls(db, l.resource, undefined, deps).some(boots);
 const PORT_PLUS = /^port\+(\d+)$/;
 
@@ -837,8 +838,10 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
     // A device dibs booted that is held again is no longer idle.
     for (const d of sims) {
       // A holder's own mark stays when it takes the device again without --boot: another call of it may be restarting it now.
-      const own = heldAs.get(d.id)!.length > 0 && rows.some((r) => r.key === simKey(d) && r.due === RESTART_DUE);
-      const due = own || plan?.targets.some((t) => t.restart && t.key === simKey(d)) ? RESTART_DUE : 0;
+      const was = rows.find((r) => r.key === simKey(d))?.due;
+      const restart = (heldAs.get(d.id)!.length > 0 && was === RESTART_DUE) || plan?.targets.some((t) => t.restart && t.key === simKey(d));
+      const unchecked = booted.has(simKey(d)!) && (was === 1 || was === CHECK_DUE);
+      const due = restart ? RESTART_DUE : unchecked ? CHECK_DUE : 0;
       db.prepare('UPDATE booted SET idle_since = NULL, due = CASE due WHEN ? THEN due ELSE ? END, resource = ? WHERE key = ?').run(START_DUE, due, d.id, simKey(d)!);
     }
     if (plan) plan.rows = bootRows(db).filter((r) => plan.targets.some((t) => t.key === r.key && !t.resume));
@@ -881,8 +884,9 @@ function planBoots(
   // A device whose row is within its boot window may still be booting for an earlier call of this owner (a retry after a
   // command timeout): wait for it instead of starting it a second time. An emulator that already runs and that this owner did
   // not hold before this take was used by the holder before, whose apps still run in it: that one is restarted.
-  // A row whose shutdown has begun (due 1) is no boot in progress: without a running device it counts for nothing here.
-  const rows = new Map(bootRows(db).filter((r) => r.due !== 1 || booted.has(r.key)).map((r) => [r.key, r]));
+  // A row whose shutdown has begun (due 1, CHECK_DUE) is no boot in progress: without a running device it counts for nothing here.
+  const unchecked = (r: BootRow) => r.due === 1 || r.due === CHECK_DUE;
+  const rows = new Map(bootRows(db).filter((r) => !unchecked(r) || booted.has(r.key)).map((r) => [r.key, r]));
   const age = (r: { booted_at: string }) => Date.parse(now) - Date.parse(r.booted_at);
   const planned = new Set<string>();
   for (const d of sims) {
@@ -898,7 +902,7 @@ function planBoots(
     if (!r || r.due === START_DUE) continue;
     const young = age(r) < plan.limits.boot_timeout_sec * 1000;
     const left = r.due === RESTART_DUE || (young && d.platform === 'android' && booted.has(r.key) && !heldAs.get(d.id)!.length);
-    if (!left && !(young && (d.platform === 'android' || booted.has(r.key)))) continue;
+    if (!left && !unchecked(r) && !(young && (d.platform === 'android' || booted.has(r.key)))) continue;
     planned.add(r.key);
     plan.targets.push({ resource: d.id, platform: r.platform, key: r.key, serial: r.serial, port: r.port, ...(left ? { restart: true } : { resume: true }) });
   }
@@ -1103,6 +1107,8 @@ export function adopt(db: DatabaseSync, inv: Inventory, owner: Owner, id: string
     const l = leaseOf();
     if (l) {
       noteDevice(db, l.resource, key);
+      // The answer says that the holder keeps the device as it runs, so no reap may end it from here on.
+      db.prepare('UPDATE booted SET idle_since = NULL, due = ? WHERE key = ? AND due = 1').run(CHECK_DUE, key);
       answer(db, l.resource, deps);
       return l;
     }
@@ -1112,7 +1118,7 @@ export function adopt(db: DatabaseSync, inv: Inventory, owner: Owner, id: string
     noteDevice(db, id, key);
     // Adopted as it runs: a restart left due would end the owner's work, and a shutdown left due or an old idle time would cut short
     // the idle time that starts at its give. The record takes the lease's name, or reap finds no lease on a device pinned after its boot.
-    db.prepare('UPDATE booted SET idle_since = NULL, due = 0, resource = ? WHERE key = ?').run(id, key);
+    db.prepare('UPDATE booted SET idle_since = NULL, due = CASE WHEN due IN (1, ?) THEN ? ELSE 0 END, resource = ? WHERE key = ?').run(CHECK_DUE, CHECK_DUE, id, key);
     return adopted;
   });
 }
