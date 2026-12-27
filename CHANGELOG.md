@@ -106,6 +106,9 @@ All notable changes to this project are documented here. The format follows
   got one device. A `take` or `adopt` under the new name is now also busy while another owner holds the device under the old one.
   When you move a pin to another device and take it again without a `give`, your lease now keeps both devices from other owners until you
   give it back.
+- After you move a pin or a `devices:` id to another device, a `take`, an `adopt` or a `dibs run --take` of it is now busy (exit 2) while another
+  owner holds that device under a lease of dibs 0.3.0 or older that has its udid, AVD name or serial as its name. Before, it answered with your
+  own lease of the moved id, and two owners used one device.
 - A device that you hold under two ids, because you renamed its pin or `devices:` id in `inventory.yaml` and took it again, now keeps running
   until you give both back. Before, a `give` of the new id or the end of a `dibs run --take` of it shut the device down, and after
   `--keep-booted` the next `reap`, `take`, `give` or `doctor` past `limits.idle_minutes` did, although you still held the device under the
