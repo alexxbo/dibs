@@ -332,11 +332,12 @@ if you passed one, gives them back.
 If the registry stays locked for 15 seconds while `dibs run` records the command it just started in the pool, it ends the
 command in the same way, gives back its leases and exits 11, whatever the command's own code is.
 
-SIGTERM, SIGINT (Ctrl-C), SIGHUP or SIGQUIT while `take --boot` or `run --boot` waits for a device or boots it stops the call. dibs
-shuts down what the call started, gives back what it leased and exits 143, 130, 129 or 131; `run` does not start its command. A
-device that another owner has leased since, or that a later call of the same owner took again after a give, stays with that
-holder. A device or port that another call of the same owner uses stays too (see "Overlapping calls" below). This takes a few
-seconds, so a caller that also sends SIGKILL should wait 15 seconds first.
+SIGTERM, SIGINT (Ctrl-C), SIGHUP or SIGQUIT stops a `take --boot` that waits for a device or boots it, and a
+`dibs run --take`, with or without `--boot`, that has not started its command yet. dibs shuts down what the call started, gives back
+what it leased and exits 143, 130, 129 or 131; `run` does not start its command. A device that another owner has leased
+since, or that a later call of the same owner took again after a give, stays with that holder. A device or port that another
+call of the same owner uses stays too (see "Overlapping calls" below). This takes a few seconds, so a caller that also sends
+SIGKILL should wait 15 seconds first.
 
 ### Booting, limits and idle shutdown
 

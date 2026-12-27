@@ -146,6 +146,17 @@ test('the command of run --wait gets a device that its owner took in another she
   assert.deepEqual(deviceVars(r), [SE_VAR, 'DIBS_DEVICE_PIXEL_10=Pixel_10']);
 });
 
+// Source: the README on a signal before the command starts, with or without --boot.
+test('a SIGTERM while run --take waits without --boot stops it as it stops a boot, and it leaves no lease', async () => {
+  const m = machine();
+  const run = await waitingRun(m, [], ['true']);
+  run.kill();
+  const r = await run.ended;
+  expectExit(r, 143);
+  assert.equal(errorJson(r).error, 'interrupted');
+  assert.deepEqual(await holders(m), [`${SE} b`, 'Pixel_10 a']);
+});
+
 // Source: what a run leased goes back when it is stopped (README). The run looks up the emulator while it holds the simulator.
 const DURING_LOOK: [string, string[], (m: ReturnType<typeof machine>, kill: () => void) => unknown, number, string][] = [
   ['a SIGTERM', [], (_, kill) => kill(), 143, 'interrupted'],
@@ -175,6 +186,15 @@ for (const [what, flags, happens, exit, error] of DURING_LOOK) {
     assert.deepEqual(m.tools.booted(), []);
   });
 }
+
+// Source: review of the second look; the error alone must tell a missing tool from a wrong name.
+test('run --take of an emulator without adb says in its error that adb is missing', async () => {
+  const m = machine();
+  rmSync(join(m.tools.bin, 'adb'));
+  const r = await m.dibs(['run', '--take', 'Pixel_10', '--run', 'a', '--', 'true']);
+  expectExit(r, 3);
+  assert.match(errorJson(r).message, /"Pixel_10" is not a known device \(android not listed: adb probe missing/);
+});
 
 // Source: the same audit; without adb nothing can name the emulator, and the command must not lose the simulator with it.
 const NO_ADB: [string, (m: ReturnType<typeof machine>) => void, RegExp][] = [

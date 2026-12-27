@@ -67,8 +67,8 @@ run holds its --take leases and pool slot while the command runs and kills the c
 gives the leases back, also one that the command itself gave back and took again, but not what another call of the same owner
 got or still waits for.
 SIGTERM to run ends the group early: what still runs 10 s later gets SIGKILL. SIGINT, SIGHUP and SIGQUIT
-are only passed on. Any of the four while take --boot or run --boot boots a device shuts down what the call started and gives its
-leases back, except what another call of the same owner uses (exit 128 plus the signal number).
+are only passed on. Any of the four while take --boot boots a device, or before run --take starts its command, shuts down what the
+call started and gives its leases back, except what another call of the same owner uses (exit 128 plus the signal number).
 A command refuses a flag that its line above does not list, and a flag other than --take given twice with a value (exit 1).
 env, reap, list, devices, doctor, prune and disk also refuse a word after their name (exit 1).
 run also refuses --timeout without --pool, and --wait, --note, --boot or --keep-booted without --take: they would do nothing.
@@ -562,6 +562,7 @@ async function main(argv: string[]): Promise<number> {
             // once: a platform that failed, or a phone that was unplugged, is not asked about it again.
             let known = inv;
             const looked = new Set<string>();
+            let printed = 0;
             const unknown = () => heldBy(o).filter((r) => !looked.has(r) && !known.devices.some((d) => deviceKeys(d).includes(r)));
             const look = () => {
               const held = unknown();
@@ -569,11 +570,12 @@ async function main(argv: string[]): Promise<number> {
               // What is known stays, whatever this look answers, and the run goes on without what it does not find.
               const more = withDevices(held, []).devices.filter((d) => !known.devices.some((x) => x.id === d.id));
               known = { ...known, devices: [...known.devices, ...more] };
-              for (const w of warnings.splice(0)) console.error(w);
+              for (const w of warnings.slice(printed)) console.error(w);
+              printed = warnings.length; // they stay in the list: the error of a device that is not found names them
             };
             // Before the take: a look lasts seconds, in which a signal ends dibs, and the check below holds the write lock.
             look();
-            if (values.boot) catchSignals(stop);
+            catchSignals(stop); // from the take on, a signal must give back what this run has leased
             const taken = await takeUntilStop(attempt, wait);
             // bootPlanned gives back by itself what a failed boot leased, and only what no other call still uses.
             leases = taken; // for the teardown, also if the registry stays locked at the check after the boots
@@ -582,9 +584,6 @@ async function main(argv: string[]): Promise<number> {
               return ownerEnv(db, known, o); // read with the check, or a give in between leaves the command without its variables
             }, async () => {
               // The owner can have taken more in another shell while this run waited, took or booted.
-              if (unknown().length === 0) return;
-              // Without --boot a signal still ends dibs here, and this run has leases by now.
-              if (!values.boot) catchSignals(stop);
               for (await signalsSeen(); !stop.signal.aborted && unknown().length; await signalsSeen()) look();
             });
             warnShared(held, inv);
