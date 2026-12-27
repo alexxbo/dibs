@@ -760,8 +760,9 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
       if (old && ![r.resource, r.key].some((n) => get.get(n))) db.prepare('DELETE FROM booted WHERE key = ?').run(r.key);
     }
     const toolKeys = new Set(rows.map((r) => r.key));
-    // A device dibs booted itself and nobody holds is free although it runs.
-    const ours = (d: Device) => toolBooted.has(d.id) || toolKeys.has(simKey(d)!);
+    // A device dibs booted itself and nobody holds is free although it runs. So is one that the owner holds under an id it had before a
+    // rename in inventory.yaml, whoever booted it: leaseOf does not find that lease.
+    const ours = (d: Device) => toolBooted.has(d.id) || toolKeys.has(simKey(d)!) || recordedOn(db, d).some((l) => same(l, owner));
     const runsForSomeoneElse = (d: Device) => booted.has(simKey(d)!) && !ours(d);
     const state = (n: string) => {
       const l = leaseOf(n);
@@ -772,7 +773,7 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
     const saved = plan?.saved;
     const emulator = (d: Device) => d.platform === 'android' && d.type === 'sim';
     const several = groups.filter((g) => !g.single);
-    // Own lease, then a free device dibs booted, then a shut-down one: a device someone else booted is never free.
+    // Own lease, then one of `ours`, then a shut-down one: any other device that runs is never free.
     const ranks = new Map(several.flatMap((g) => g.ids).map((n) => {
       const d = devices.get(n)!;
       const s = state(n);

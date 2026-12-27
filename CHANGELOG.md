@@ -129,6 +129,9 @@ All notable changes to this project are documented here. The format follows
   emulator; before, it restored the saved state under that run. A `take` of the new id without `--boot` no longer cancels a restart that
   another call of yours is making. When overlapping calls use the old and the new id and all of them fail, the last one now also shuts down a
   simulator that the first one booted; before, it ran on until `limits.idle_minutes` had passed.
+- After you rename the pin or `devices:` id of a device you hold in `inventory.yaml`, a `take` or `dibs run --take` of the new id also succeeds when
+  the device runs and dibs did not boot it, such as a device you adopted. Before, it exited 6 as if someone else might be using the device, and
+  a class, a tag or `a|b` passed the device over.
 - `dibs devices` prints a new field, `alias`, for a listed device with a pin, and its `id` is now the listed id, not the pin.
 - After a pin or a `devices:` id is renamed in `inventory.yaml` while its device is leased, `dibs devices` shows that lease on the device, and
   `dibs doctor` no longer says that the device is booted without a lease. `dibs give` finds the lease by the new id, the udid, AVD name
