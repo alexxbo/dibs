@@ -125,10 +125,14 @@ const realPath = (path: string): string => (existsSync(path) ? trueName(path) : 
 
 export type OwnerFlags = { run?: string; checkout?: string; human?: boolean };
 
-// Explicit flag first; otherwise the worktree root inside git; otherwise the calling process. The caller of dibs is its
-// parent: dibs itself is gone when the lease is read. mayBeGone is for calls that only read or give back: a removed
-// worktree still has leases to return, but a new lease for a missing path would be swept by the next call.
-export function resolveOwner(flags: OwnerFlags, cwd: string, ppid: number = process.ppid, mayBeGone = false): Owner {
+// The process that called dibs has ended, so it cannot own a lease.
+export class CallerEnded extends Error {}
+
+// Explicit flag first; otherwise the worktree root inside git; otherwise the owner of the `dibs run` around the call; otherwise
+// the calling process. The caller of dibs is its parent: dibs itself is gone when the lease is read. mayBeGone is for calls that
+// only read or give back: a removed worktree still has leases to return, but a new lease for a missing path would be swept by the
+// next call.
+export function resolveOwner(flags: OwnerFlags, cwd: string, ppid: number = process.ppid, mayBeGone = false, ofRun: () => Owner | null = () => null): Owner {
   // An empty value is most often an unset variable; taken as no flag, the call would act for the default owner.
   if (flags.run === '') throw new Error('--run is empty');
   if (flags.checkout === '') throw new Error('--checkout is empty');
@@ -142,8 +146,10 @@ export function resolveOwner(flags: OwnerFlags, cwd: string, ppid: number = proc
   if (flags.human) return { type: 'human', id: 'human' };
   const root = gitRoot(cwd);
   if (root) return { type: 'checkout', id: root };
+  const around = ofRun();
+  if (around) return around;
   // launchd adopts a child whose parent has ended. It never ends, so its lease would not either, and all orphans would share it.
-  if (ppid === 1) throw new Error('the process that called dibs has ended (the parent is now launchd). Pass --run <id>, or work inside a git worktree.');
+  if (ppid === 1) throw new CallerEnded('the process that called dibs has ended (the parent is now launchd). Pass --run <id>, or work inside a git worktree.');
   let start: string | null;
   try {
     // A loaded Mac can take longer than the default to run ps. Without an answer this call is refused, while a sweep only leaves
@@ -153,6 +159,6 @@ export function resolveOwner(flags: OwnerFlags, cwd: string, ppid: number = proc
     // A sandbox that blocks `ps` makes the process owner unreadable; --run needs nothing from the machine.
     throw new Error(`${(e as Error).message}. Pass --run <id>, or work inside a git worktree.`);
   }
-  if (!start) throw new Error(`calling process ${ppid} is gone`);
+  if (!start) throw new CallerEnded(`calling process ${ppid} is gone`);
   return { type: 'process', id: processOwnerId(ppid, start) };
 }

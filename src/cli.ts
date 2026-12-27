@@ -9,12 +9,12 @@ import { probeDeadline, type Platform } from './devices.ts';
 import { bootedSims, listeningPorts, runningEmulators } from './devices.ts';
 import { EXIT, MachineError } from './errors.ts';
 import { Interrupted, catchSignals, pause, signalsSeen } from './interrupt.ts';
-import { RUNS_ENV, adopt, answerCall, devices, endCall, endRun, give, heldByOther, holdings, holds, leasedSince, list, noteCommand, openCall, openRegistry, prune, realDeps, recordedDevices, startRun, take, takeWaiting, tx, withStarts, type BootPlan, type Deps, type Lease } from './registry.ts';
+import { adopt, answerCall, devices, endCall, endRun, give, heldByOther, holdings, holds, leasedSince, list, noteCommand, openCall, openRegistry, prune, realDeps, recordedDevices, runEnv, runOwner, startRun, take, takeWaiting, tx, withStarts, type BootPlan, type Deps, type Lease } from './registry.ts';
 import { bootDevice, endEmulator, endableBySerial, realBootIo, type BootIo, type BootTarget, type EmulatorProcess } from './boot.ts';
 import { RESTART_DUE, START_DUE, afterGive, bootRows, capWarnings, claimBoot, claimForShutdown, emulatorLog, endLeftRunning, reap, rowOf, shutdownRows, thisProcess, type BootRow } from './lifecycle.ts';
 import { simulatorHygiene } from './hygiene.ts';
 import { run as runTool } from './devices.ts';
-import { processOwnerId, resolveOwner, type Owner } from './owner.ts';
+import { CallerEnded, processOwnerId, resolveOwner, type Owner } from './owner.ts';
 import { doctor } from './doctor.ts';
 import { envSh, envVars, namesIn, ownerEnv, sharedNames, upper, type OwnerEnv } from './env.ts';
 import { disk, runInPool, slots } from './pools.ts';
@@ -43,6 +43,7 @@ const USAGE = `dibs — leases and pools of this machine
 
 owner is --run <id>, --checkout <path> or --human. With none, the owner is the root of the git worktree you are in
 (in a submodule, of the checkout around it), and outside git the process that called dibs (pid plus start time). A human needs --human.
+Outside git, a call that the command of a dibs run --take makes has the owner of that run, unless that is the human.
 An empty --run or --checkout is an error. --checkout must exist, except for give and env.
 A device is named by id, udid, avd name or serial, and give takes each of these; a port is given back as port:<number>.
 give also takes the class, tag, a|b, port or port+N of a take and gives back your own lease that matches. When more of your leases
@@ -75,8 +76,9 @@ run also refuses --timeout without --pool, and --wait, --note, --boot or --keep-
 Output is JSON on stdout. A resource a|b takes the first free of a and b; busy when none is. port+N is the port N above
 the port taken in the same call, and a give of that port gives it back too. Leases never wait unless you pass --wait, which also
 retries a locked registry; pools wait up to --timeout (default 1800 s). A lease of a dead process or a removed worktree is dropped on
-the next take, list or doctor. That of a dibs killed while it shut a device down stays until a take, give, doctor or reap has ended
-the device. doctor flags the lease of a killed dibs run and a checkout lease older than 24 h, and --fix drops neither.
+the next take, list or doctor. What a dibs run --take leased for a process stays until its command ends. That of a dibs killed while it
+shut a device down stays until a take, give, doctor or reap has ended the device. doctor flags the lease of a killed dibs run and a
+checkout lease older than 24 h, and --fix drops neither.
 Exit: 0 ok, 1 usage or error, 2 busy, 3 not a known device or a class with no match, 4 not owner, 5 pool timeout, 6 booted without a lease,
 7 no free port, 8 probe failed (simctl, adb or lsof missing, slow or broken), 9 give or save of an id that holds no lease, or give of a class or port of which you hold none,
 10 doctor has findings, 11 registry stayed locked, 12 adopt or save of a device that is not booted, 13 boot failed, 14 over the cap or the memory budget,
@@ -180,7 +182,7 @@ async function main(argv: string[]): Promise<number> {
   const twice = given.find((f, i) => given.indexOf(f) < i && typeof values[f as keyof typeof values] === 'string');
   if (twice) throw new Error(`--${twice} takes one value and is given twice`);
   // Resolved on demand: reading commands must not fail for lack of an owner.
-  const owner = (mayBeGone = false) => resolveOwner(values, process.cwd(), process.ppid, mayBeGone);
+  const owner = (mayBeGone = false) => resolveOwner(values, process.cwd(), process.ppid, mayBeGone, () => runOwner(deps));
 
   const home = process.env.DIBS_HOME ?? process.env.MACHINE_HOME ?? join(homedir(), '.machine');
   const inventory = () => loadInventory(join(home, 'inventory.yaml'));
@@ -558,11 +560,12 @@ async function main(argv: string[]): Promise<number> {
         // Without --take there is no lease, and the owner only labels the pool slot, which lives by its pid. Such a run does
         // not stop for want of a default owner; a bad --run or --checkout still does.
         const labelOnly = takes.length === 0 && values.run === undefined && values.checkout === undefined && !values.human;
+        // A run whose script has ended owns its leases itself: it gives them back at its end, and only its command's own calls share that owner.
         let o: Owner;
         try {
           o = owner();
         } catch (e) {
-          if (!labelOnly) throw e;
+          if (!labelOnly && !(e instanceof CallerEnded)) throw e;
           o = { type: 'process', id: call };
         }
         let leases: Lease[] = [];
@@ -612,7 +615,7 @@ async function main(argv: string[]): Promise<number> {
               for (await signalsSeen(); !stop.signal.aborted && unknown().length; await signalsSeen()) look();
             });
             warnShared(held, inv);
-            return { ...Object.fromEntries(envVars(held)), [RUNS_ENV]: [...(deps.runs ?? []), call].join(',') };
+            return { ...Object.fromEntries(envVars(held)), ...runEnv(call, o, deps.runs) };
           },
           spawned: (pid: number, startTime: () => string) => {
             // Only the sweep of a process owner reads this, and only after a SIGKILL of this dibs: no reason to end the command over it.

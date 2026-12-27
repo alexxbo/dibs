@@ -114,7 +114,7 @@ const holds = (m: Machine, inv: typeof pinned, o: Owner) => ownerEnv(m.db, inv, 
 // As dibs 0.3.0 left them: it recorded no device, and a take by class named the lease of a listed device by its pin.
 const unrecorded = ({ db }: Machine) => void db.exec("DELETE FROM leased_devices WHERE resource = 'ci_droid'");
 const allUnrecorded = ({ db }: Machine) => void db.exec('DELETE FROM leased_devices');
-const byItsPin = ({ db }: Machine) => void db.exec("DELETE FROM leased_devices WHERE resource = 'phone'; UPDATE leases SET resource = 'ci_droid' WHERE resource = 'phone'");
+const byItsPin = ({ db }: Machine) => void db.exec("DELETE FROM leased_devices WHERE resource = 'phone'; DELETE FROM taken_in_runs WHERE resource = 'phone'; UPDATE leases SET resource = 'ci_droid' WHERE resource = 'phone'");
 const listedPins = (phone: string, tab: string, pin: string) =>
   read({ devices: [{ id: 'phone', platform: 'android', type: 'sim', avd: phone }, { id: 'tab', platform: 'android', type: 'sim', avd: tab }], pin: { ci_droid: pin } });
 const phonePinned = listedPins('Pixel_10', 'Medium_Tablet', 'phone');

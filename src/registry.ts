@@ -69,9 +69,10 @@ const BOOTED = `(
   due        INTEGER NOT NULL DEFAULT 0 -- 1: a shutdown began and has not succeeded, the next reap ends it; 2 and 3: RESTART_DUE and START_DUE in lifecycle.ts
 )`;
 
-// The takes and adopts of a lease that commands of a `dibs run` made. Only the end of a run tells whether the lease goes with it: a mark that no
-// run deletes at its end keeps the lease. The table does not raise SCHEMA_VERSION, which would lock older versions of dibs out of the
-// file: they can ignore it, since a row goes with its lease whoever deletes that (node:sqlite enforces foreign keys).
+// The takes and adopts of a lease that commands of a `dibs run` made, and '' for those outside any run. Only the end of a run tells whether the
+// lease goes with it: a mark that no run deletes at its end keeps the lease. See sweep for what a mark does while its run goes on. The table
+// does not raise SCHEMA_VERSION, which would lock older versions of dibs out of the file: they can ignore it, since a row goes with its lease
+// whoever deletes that (node:sqlite enforces foreign keys).
 const TAKEN_IN_RUNS = `(
   resource TEXT NOT NULL REFERENCES leases (resource) ON DELETE CASCADE,
   run      TEXT NOT NULL, -- the runs around the call, outermost first, as in DIBS_RUNS
@@ -233,6 +234,8 @@ export function tx<T>(db: DatabaseSync, fn: () => T): T {
 // The `dibs run` calls this process is inside of, outermost first: each adds an id of its own for its command. The owner cannot
 // tell what that command takes from what the same owner takes in another shell.
 export const RUNS_ENV = 'DIBS_RUNS';
+// Whom each of these runs acts for, as JSON by run id. Not one with --human: a call without that flag must never act for the human.
+const RUN_OWNERS_ENV = 'DIBS_RUN_OWNERS';
 
 export type Deps = {
   booted: (platforms: Set<Platform>, deadline?: number) => Set<string>;
@@ -263,8 +266,8 @@ export const realDeps = (booted: Deps['booted'], listening: Deps['listening']): 
 // processes on record before its transaction and judges them by that answer: whoever was gone then is gone for good. A process recorded
 // since then has no answer, which counts as alive. macOS gives out process ids in turn, so none is used again within these seconds.
 export function withStarts<D extends Pick<Deps, 'processStart' | 'processStarts'>>(db: DatabaseSync, deps: D): D {
-  const ids = db.prepare("SELECT owner_id AS id FROM leases WHERE owner_type = 'process' UNION SELECT call FROM open_calls UNION SELECT command FROM run_commands").all() as { id: string }[];
-  const pids = ids.flatMap(({ id }) => parseProcessOwner(id)?.pid ?? []);
+  const ids = db.prepare("SELECT owner_id AS id FROM leases WHERE owner_type = 'process' UNION SELECT call FROM open_calls UNION SELECT command FROM run_commands UNION SELECT run FROM taken_in_runs").all() as { id: string }[];
+  const pids = ids.flatMap(({ id }) => id.split(',').flatMap((one) => parseProcessOwner(one)?.pid ?? []));
   if (deps.processStarts) return { ...deps, processStart: deps.processStarts(pids) };
   const starts = new Map(pids.map((pid) => [pid, settle(() => deps.processStart(pid))]));
   return {
@@ -310,21 +313,41 @@ function groupRuns(leader: string, startOf: Deps['processStart']): boolean {
   }
 }
 
+const runOwners = (): Record<string, Owner> => JSON.parse(process.env[RUN_OWNERS_ENV] || '{}');
+
+// What a run adds to the environment of its command.
+export const runEnv = (run: string, owner: Owner, runs: string[] = []): Record<string, string> => ({
+  [RUNS_ENV]: [...runs, run].join(','),
+  [RUN_OWNERS_ENV]: JSON.stringify({ ...runOwners(), ...(owner.type !== 'human' && { [run]: owner }) }),
+});
+
+// Whom the innermost dibs run around this call acts for. Null outside a run, and for a process that outlived its run: it would act on
+// what that owner holds later.
+export function runOwner(deps: Pick<Deps, 'processStart' | 'runs'>): Owner | null {
+  const owners = runOwners();
+  const run = deps.runs?.findLast((r) => owners[r] && !processGone(r, deps.processStart));
+  return run ? owners[run]! : null;
+}
+
 // The leases whose owner is gone.
-// A checkout owner dies with its path, but not while its volume is detached. A process owner that ended leaves its lease while the command
-// of a dibs run still runs under it.
-// Run and human leases never die by themselves.
+// A checkout owner dies with its path, but not while its volume is detached; a process owner dies with its process. A lease outlives that
+// process while a dibs call uses it: a run that named it in --take, a run whose command was answered with it, or a boot. A run whose dibs
+// was killed goes on while its command does. Run and human leases never die by themselves.
 // A dibs killed while it shut a device down leaves its lease and a due row. Without that lease a take or an adopt could hand out a device
 // that is still shutting down, so it goes only on the platforms in `ends`: there the caller claims each due device again, or drops its row, in this transaction.
 export function deadLeases(db: DatabaseSync, deps: Pick<Deps, 'pathExists' | 'processStart'>, ends: Set<Platform>): Lease[] {
   const keep = new Set(bootRows(db).filter((r) => r.due === 1 && !ends.has(r.platform)).map((r) => r.resource));
-  const commands = db.prepare('SELECT command FROM run_commands WHERE resource = ?');
-  const used = (l: Lease) => (commands.all(l.resource) as { command: string }[]).some((c) => groupRuns(c.command, deps.processStart));
+  const commands = db.prepare('SELECT command FROM run_commands WHERE resource = ? OR call = ?');
+  const goesOn = (resource: string, call: string) =>
+    !processGone(call, deps.processStart) || (commands.all(resource, call) as { command: string }[]).some((c) => groupRuns(c.command, deps.processStart));
+  // '' is no call: it finds the command of a killed run whose own row a later call of the owner has dropped.
+  const used = (resource: string) =>
+    [...openCalls(db, resource).map((c) => c.call), ...marks(db, resource).flatMap((m) => m.split(',')), ''].some((call) => goesOn(resource, call));
   const volume = db.prepare('SELECT mount FROM lease_volumes WHERE resource = ?');
   const mount = (l: Lease) => (volume.get(l.resource) as { mount: string } | undefined)?.mount;
   return (db.prepare("SELECT * FROM leases WHERE owner_type IN ('checkout', 'process')").all() as Lease[]).filter((l) => {
     if (keep.has(l.resource)) return false;
-    return l.owner_type === 'checkout' ? !deps.pathExists(l.owner_id, mount(l)) : processGone(l.owner_id, deps.processStart) && !used(l);
+    return l.owner_type === 'checkout' ? !deps.pathExists(l.owner_id, mount(l)) : processGone(l.owner_id, deps.processStart) && !used(l.resource);
   });
 }
 
@@ -457,17 +480,19 @@ function noteCall(db: DatabaseSync, leases: Lease[], plan: BootPlan | undefined,
 
 // A call has its answer: the lease stands, with what the open calls have booted under it and what they boot later. The calls stay noted, so
 // that each still sees that another one waits for the device. An answer to the command of a run changes nothing while the lease goes with that
-// run, which ends after everything its command started. Otherwise it leaves a mark, unless the lease stands without it.
+// run, which ends after everything its command started. Otherwise it leaves a mark.
 function answer(db: DatabaseSync, resource: string, deps: Pick<Deps, 'processStart' | 'runs'>): void {
   const runs = deps.runs ?? [];
   const giving = otherCalls(db, resource, undefined, deps).filter((c) => c.gives);
   db.prepare("UPDATE open_calls SET since = 'never' WHERE resource = ? AND since <> 'run'").run(resource);
   if (giving.some((c) => !boots(c) && runs.includes(c.call))) return;
-  const marked = marks(db, resource).length > 0;
   db.prepare('UPDATE open_calls SET gives = 0 WHERE resource = ?').run(resource);
-  // While calls still give the lease back, a mark is only of a call that has no answer yet.
-  if (giving.length || !runs.length) db.prepare('DELETE FROM taken_in_runs WHERE resource = ?').run(resource);
-  if (runs.length && (giving.length || marked)) db.prepare('INSERT OR IGNORE INTO taken_in_runs (resource, run) VALUES (?, ?)').run(resource, runs.join());
+  const mark = (run: string) => db.prepare('INSERT OR IGNORE INTO taken_in_runs (resource, run) VALUES (?, ?)').run(resource, run);
+  // While calls still give the lease back, a mark is only of a call that has no answer yet. A lease that no call gives back and that has no
+  // mark stands already, and must still stand when this run ends.
+  if (giving.length) db.prepare('DELETE FROM taken_in_runs WHERE resource = ?').run(resource);
+  else if (!marks(db, resource).length) mark('');
+  mark(runs.join());
 }
 
 // What a call that fails now may undo under a lease. Null: nothing, the lease is gone. `last`: no other call boots under it any more.

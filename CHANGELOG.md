@@ -180,6 +180,15 @@ All notable changes to this project are documented here. The format follows
 - The first call after an upgrade exits 11, not 1 with a SQLite error, when the registry stays locked.
 - Outside git, a loaded Mac whose `ps` takes more than 5 seconds no longer refuses the call: the owner lookup waits up to 30 seconds.
 - The agent skill and the README say what to do on exit 11. Run `dibs skill install` again after the upgrade to get the new skill.
+- Outside git, a `dibs run --take` keeps its leases until its command ends, also when the script that started it has ended, and also
+  while it still waits or boots. In 0.3.0 the leases ended with the script, and another owner could get the device while the command
+  used it. The script's other leases still end with the script. A `dibs run --take` whose script ended before dibs could read it now
+  owns its leases itself. A `take --boot` whose script ends during the boot keeps its leases until it has answered.
+- Outside git, `dibs env`, `take`, `give`, `save`, `adopt` and `run` without an owner flag, called by the command of a `dibs run --take`,
+  now have the owner of that run, as inside a git worktree: they see its leases. Before, `env` was empty, `take` of the run's own
+  device was busy, and `give` gave back nothing. **What such a command takes itself now stays leased until both the run and
+  the script that started it have ended**, not only until the shell in the command ends, and a bare `give` there gives back everything
+  the run's owner holds. A run with `--human` does not pass its owner on.
 - For contributors: `npm run test:real` no longer boots and shuts down a simulator or emulator that somebody else holds. It now
   uses your own dibs registry, so it leases each device before it boots it, keeps the limits of your `inventory.yaml`, and skips a
   device that dibs refuses.
@@ -206,7 +215,8 @@ All notable changes to this project are documented here. The format follows
   - `take`, `adopt`, `save` or `run` with a `--checkout` path that does not exist. The next call of anyone dropped the lease.
     `give` and `env` still accept a removed worktree.
   - Outside git, a call whose parent process has already ended, such as one a script started in the background. The lease
-    was owned by launchd, never ended and was shared by every such call. A launchd job that runs `dibs` directly outside git now needs `--run`.
+    was owned by launchd, never ended and was shared by every such call. A launchd job that runs `dibs take` directly outside git now needs
+    `--run`; `dibs run` does not (see *Fixed*).
   - A call in a folder where git fails for another reason than not finding a repository: git refuses it (`safe.directory`),
     is not on `PATH`, does not answer in 30 s, or the folder is inside `.git` or a bare repository (also a project folder
     whose `.git` points at one). dibs silently used the calling process as owner.

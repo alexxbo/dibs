@@ -237,7 +237,7 @@ above it is yours for something else, or would be past 65535, the take exits 7 a
 | Owner | How it is chosen | The lease ends |
 | ----- | ---------------- | -------------- |
 | checkout | inside git, the real path of the worktree root; in a submodule, that of the checkout around it (or `--checkout <path>`) | when the path is gone; `doctor` flags one older than 24 h |
-| process | outside git, the process that called `dibs`, named by pid and start time | when that process exits, but not while the command of a `dibs run` under the lease still runs; a reused pid does not count |
+| process | outside git, the process that called `dibs`, named by pid and start time | when that process exits, or later, when the `dibs run --take` that uses the lease and its command have ended; a reused pid does not count |
 | run | `--run <id>` | at `dibs give --run <id>`; `doctor` flags one older than 24 h |
 | human | only with `--human` | at `dibs give`; `doctor` flags one older than 24 h |
 
@@ -283,12 +283,18 @@ should use `--run <id>` or work inside a git worktree. Outside git, a `dibs` cal
 belong to a short-lived subshell: it sees none of the script's leases, and a lease it takes ends with it. There, pass the
 same `--run <id>` to every `take`, `env` and `give`.
 
+`dibs run --take` needs no `--run` there: `dibs run --take phone -- npm test &` keeps the phone until its command ends, also when
+the script that started it ended before. What the command takes itself stays at least as long, also when the script
+held it already. The script's other leases end with the script. Outside git, a `dibs` call that the command makes
+without an owner flag has the owner of the run: `dibs env` shows the run's leases, and a bare `dibs give` gives back all that this
+owner holds. Only a run with `--human` does not pass its owner on. Inside a git worktree the owner of a call is that worktree, as always.
+
 dibs exits 1 rather than act for an owner you did not mean: when `--run` or `--checkout` is empty, and when `--checkout`
 names a path that does not exist (`give` and `env` accept a removed worktree). Without an owner flag it also exits 1 when
 git cannot say whether the folder is in a worktree (it refuses the repository, is not on `PATH`, does not answer in 30 s, or
 the folder is inside `.git` or a bare repository), and, outside git, when the process that called it has already ended. A
-launchd job that runs `dibs` directly outside git therefore needs `--run`. A `dibs run --pool` without `--take` holds no
-lease, so the default owner never stops it. Registry and inventory live in `$DIBS_HOME`, else
+launchd job that runs `dibs take` directly outside git therefore needs `--run`. `dibs run` does not: when its caller has ended, the run
+itself owns the leases. A `dibs run --pool` without `--take` holds no lease, so the default owner never stops it. Registry and inventory live in `$DIBS_HOME`, else
 `$MACHINE_HOME`, else `~/.machine`. A registry written by an earlier version is upgraded in place on first use and
 keeps its leases.
 
@@ -322,8 +328,8 @@ owner, and a `port+N` that the command took above such a port. Any other device 
 
 A device or port that the same owner got in another shell while the command ran, with `take` or `adopt`, stays leased until
 someone gives it back, and the device keeps running. One that another `dibs run` uses, or that a `take --boot` still waits
-for, is left to that call. dibs knows its command's own calls by the variable `DIBS_RUNS`, which it sets for the command. If
-the command clears its environment and then takes the device, dibs counts that as another shell.
+for, is left to that call. dibs knows its command's own calls by the variables `DIBS_RUNS` and `DIBS_RUN_OWNERS`, which it sets for the
+command. If the command clears its environment and then takes the device, dibs counts that as another shell.
 
 To stop a command early, send SIGTERM to `dibs`. It passes the signal to the command's process group and waits up to 10
 seconds. Then it ends what is left of the group with SIGKILL and waits up to 5 seconds until that is gone. After that it
