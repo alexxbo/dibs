@@ -9,7 +9,7 @@ import { probeDeadline, type Platform } from './devices.ts';
 import { bootedSims, listeningPorts, runningEmulators } from './devices.ts';
 import { EXIT, MachineError } from './errors.ts';
 import { Interrupted, catchSignals, pause, signalsSeen } from './interrupt.ts';
-import { adopt, answerCall, devices, endCall, endRun, give, heldByOther, holdings, holds, leasedSince, list, noteCommand, openCall, openRegistry, passOnSince, prune, realDeps, recordedDevices, runEnv, runOwner, startRun, take, takeWaiting, tx, withStarts, type BootPlan, type Deps, type Lease } from './registry.ts';
+import { adopt, answerCall, devices, endCall, endRun, give, heldByOther, holdings, holds, leasedSince, list, noteCommand, openCall, openRegistry, passOnSince, prune, realDeps, runEnv, runOwner, startRun, take, takeWaiting, tx, withStarts, type BootPlan, type Deps, type Lease } from './registry.ts';
 import { bootDevice, endEmulator, endableBySerial, realBootIo, type BootIo, type BootTarget, type EmulatorProcess } from './boot.ts';
 import { CHECK_DUE, RESTART_DUE, START_DUE, afterGive, bootRows, capWarnings, claimBoot, claimForShutdown, dropClaims, emulatorLog, endLeftRunning, noteBooted, reap, rowOf, shutdownRows, thisProcess, type BootRow } from './lifecycle.ts';
 import { simulatorHygiene } from './hygiene.ts';
@@ -292,8 +292,8 @@ async function main(argv: string[]): Promise<number> {
   // start, and a class needs discovery. Both before the write lock, which a slow tool must not hold. Only a class asks discovery: a held
   // device that it misses, such as an unplugged phone, would drop out of the matches unseen. All of it before the reap that opens the give:
   // that can end an emulator, and then neither adb nor a record leads from its serial to the lease.
-  const giveNames = (words: string[]): ((word: string) => string[]) => {
-    // Read once, at its first use: a broken inventory.yaml must not stop a give of all leases, of a port or of a leased name.
+  const giveNames = (words: string[]): ((word: string, by: Owner | null) => string[]) => {
+    // Read once, at its first use: a broken inventory.yaml must not stop a give of all leases, of a port or of a name the caller has leased.
     let read: Inventory | undefined;
     const inv = () => (read ??= inventory());
     const partsOf = (word: string) => word.split('|').flatMap((part) => taggedAs(inv, part) ?? [part]);
@@ -310,10 +310,11 @@ async function main(argv: string[]): Promise<number> {
     const found = classes.length ? withDevices(classes).devices : [];
     // Without the name a device was booted under: the file can have it on another device by now, and the two would count as one.
     const booted = bootRows(db).map((r) => ({ ...r, resource: r.key }));
-    return (word) => partsOf(word).flatMap((part) => {
+    return (word, by) => partsOf(word).flatMap((part) => {
       if (isClassSelector(part)) return resolve(found, part).flatMap((d) => [d.id, ...namesOf(inv(), booted, keyOf(d) ?? d.id)]);
-      // The name of a lease means that lease here too, as when it is the whole word, whatever device the file has under it now.
-      const held = recordedDevices(db, part);
+      // The name of a lease of the caller means that lease here too, as when it is the whole word, whatever device the file has under it now.
+      // The name of somebody else's does not: the file can have it on a device of the caller by now.
+      const held = by ? holdings(db, by).flatMap((h) => (h.resource === part && h.key ? [h.key] : [])) : [];
       if (held.length) return held;
       const avd = [...running].find(([, serial]) => serial === part)?.[0];
       return namesOf(inv(), avd ? [] : booted, avd ?? part);
@@ -522,7 +523,7 @@ async function main(argv: string[]): Promise<number> {
         // One transaction: a dibs that stops between the two would leave a device with neither a lease nor an idle time.
         const { given, claimed, names } = again(() => tx(db, () => {
           const leased = db.prepare('SELECT resource, key FROM leased_devices').all() as { resource: string; key: string }[]; // goes with the leases
-          const given = give(db, by, rest, values.force, namesOfWord);
+          const given = give(db, by, rest, values.force, (word) => namesOfWord!(word, by));
           const names = given.flatMap((l) => [l.resource, ...leased.filter((d) => d.resource === l.resource).map((d) => d.key)]);
           return { given, claimed: afterGive(db, given, values['keep-booted'], deps.now()), names };
         }));
