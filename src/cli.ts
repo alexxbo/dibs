@@ -434,7 +434,9 @@ async function main(argv: string[]): Promise<number> {
     // An orphan's claim is a lease of its own, which shutdownRows below gives up with the record.
     const ended = emulators.filter((e) => e.proc && !orphans.some((o) => o.key === e.row.key)).map((e) => e.row);
     // A shutdown that fails keeps its row (due), so reap ends the device later. endEmulator has waited for these emulators.
-    const others = ending.filter((r) => !ended.includes(r));
+    // A give during the boot can have renamed the row after another lease of the owner, and reap leaves a device with a leased name alone:
+    // the row goes back under the name this call booted it by.
+    const others = ending.filter((r) => !ended.includes(r)).map((r) => (same(r, boot?.row) ? boot!.row! : r));
     if (others.length) shutdownRows(db, others, io(), deps.now(), 0);
     judged(() => {
       for (const r of ended) db.prepare('DELETE FROM booted WHERE key = ? AND booted_at = ? AND due = 1').run(r.key, r.booted_at);

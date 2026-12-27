@@ -345,12 +345,13 @@ export function sweep(db: DatabaseSync, deps: Pick<Deps, 'pathExists' | 'process
 // A boot record has the name of one lease, and a give or a reap asks only whether that name is leased. An owner that renamed the id of a
 // device it holds and took it again holds it under both names. When the lease that names the record ends first, the record takes the name of
 // the other one, or the device is shut down under its owner. The holder of that lease has not left the device, so no idle time runs. A device
-// that no call has started was recorded for the ended lease only, so its record goes.
+// that no call has started was recorded for the ended lease only, so its record goes. One whose shutdown has begun (due 1) keeps its name:
+// under a leased one a give would not claim it, and reap would not try a shutdown that failed again.
 // Runs in the transaction that deletes the leases, before anything looks a record up by its name.
 function renameRecords(db: DatabaseSync): void {
   const held = 'resource NOT IN (SELECT resource FROM leases) AND key IN (SELECT key FROM leased_devices)';
   db.prepare(`DELETE FROM booted WHERE due = ? AND ${held}`).run(START_DUE);
-  db.prepare(`UPDATE booted SET idle_since = NULL, resource = (SELECT resource FROM leased_devices WHERE key = booted.key) WHERE ${held}`).run();
+  db.prepare(`UPDATE booted SET idle_since = NULL, resource = (SELECT resource FROM leased_devices WHERE key = booted.key) WHERE due <> 1 AND ${held}`).run();
 }
 
 const same = (l: Lease, o: Owner) => l.owner_type === o.type && l.owner_id === o.id;
