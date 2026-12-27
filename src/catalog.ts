@@ -4,8 +4,8 @@ import type { Platform } from './devices.ts';
 export const keyOf = (d: Device): string | undefined => d.udid ?? d.avd ?? d.serial;
 // Every name of a device. A lease is stored under the id the device had when it was taken, so a pin added later over a
 // lease named by udid, AVD name or serial still finds it. An id the file no longer holds (a removed or renamed pin,
-// a dropped devices: list) names no device, and only a take or an adopt of another owner still finds its lease (leaseOn in
-// registry.ts): give such leases back first.
+// a dropped devices: list) names no device: registry.ts still finds its lease by the device recorded with it, but dibs env
+// does not, and a take of its own owner adds a second lease. Give such leases back first.
 export const deviceKeys = (d: Device): string[] => [d.id, d.alias, d.udid, d.avd, d.serial].filter((k): k is string => !!k);
 
 // The names that stand for the same device as `word`, without probing anything: a listed inventory holds its devices, a pin
