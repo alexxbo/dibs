@@ -14,6 +14,8 @@ All notable changes to this project are documented here. The format follows
 - `dibs --version`. A build from source says `0.0.0-dev`; a release says its tag.
 - `dibs doctor` reports `stale-skill`, and exits 10, when an installed agent skill differs from the one dibs ships, as
   after an upgrade. `dibs skill install` refreshes it.
+- `brew install` and `brew upgrade` say to run `dibs skill install`, because Homebrew does not update the agent skill in your
+  home folder.
 
 ### Fixed
 
