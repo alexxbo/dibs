@@ -385,12 +385,13 @@ async function main(argv: string[]): Promise<number> {
     // the next holder has leased but not restarted still has our booted_at: only the lease tells.
     // Under a lease the last of the calls that boot ends what was booted for them. A boot of an earlier call is not theirs, and an emulator
     // a take restarts is only if they leased it: a retry leaves the mark for the next one. One left of an earlier failed boot is ended by the
-    // call that waited for it in vain. Its holder may use it as it runs, so neither a signal nor a call beside a dibs run of the owner ends it.
+    // call that waited for it in vain. Its holder may use it as it runs, so none of these ends it: a signal, a call beside a dibs run of the
+    // owner, and one during which another call of the owner was answered with it.
     const ends = (r: BootRow): boolean => {
       if (!holds(db, names(r), own)) return same(r, boot?.row) && !leasedSince(db, r.resource, own);
       const open = own.filter((l) => names(r).includes(l.resource)).map((l) => openCall(db, l, call, known)).find(Boolean);
       if (!open?.last) return false;
-      if (r.due === CHECK_DUE) return open.alone && !stop.signal.aborted && r.key === boot?.target.key;
+      if (r.due === CHECK_DUE) return open.alone && open.since !== 'never' && !stop.signal.aborted && r.key === boot?.target.key;
       return r.due === 0 ? r.booted_at >= open.since : r.due === RESTART_DUE && open.goes && r.key === boot?.target.key;
     };
     // In one transaction, or a take that is still probing joins a boot that has just been given up. The devices this call has to end stay

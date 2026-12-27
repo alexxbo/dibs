@@ -141,6 +141,25 @@ test('after a boot and a shutdown that both failed', { concurrency: true }, asyn
       assert.deepEqual(await holders(m), [`${SE} a`]);
     }),
 
+    // Source: README, a call that fails leaves the devices that a second call of its owner got. The bootstatus of the first is held until then.
+    ...(['take', 'adopt'] as const).map((verb) => t.test(`a take --boot that waits for such a simulator in vain leaves it to its holder, whom dibs ${verb} answered meanwhile`, async () => {
+      const m = await shutdownFailed();
+      const asked = () => calls(m, /simctl bootstatus/).length;
+      const before = asked();
+      m.tools.set('hold.txt', 'simctl bootstatus');
+      const waiting = m.dibs(['take', SE, '--boot', '--run', 'a']);
+      await until('simctl waits', () => asked() === before + 1);
+      expectExit(await m.dibs([verb, SE, '--run', 'a']), 0);
+      off(m, 'shutdown-already.txt', 'hold.txt');
+      expectExit(await waiting, 13);
+      assert.deepEqual(m.tools.booted(), [SE]);
+      assert.deepEqual(await holders(m), [`${SE} a`]);
+      off(m, 'fail-bootstatus.txt');
+      const r = await m.dibs(['take', SE, '--boot', '--run', 'a']);
+      expectExit(r, 0);
+      assert.deepEqual(json(r).booted, BOOTED); // it had not counted as booted
+    })),
+
     // Source: README, a call that fails leaves alone what another call of its owner uses. A run around the call waits for that call.
     t.test('a take --boot that waits for such a simulator in vain ends it from inside a dibs run of its holder, not from beside one', async (t) => {
       const m = machine();
