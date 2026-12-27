@@ -62,15 +62,16 @@ test('release notes: a version without a section fails', () => {
   assert.match(r.stderr, /No changelog entry for 0\.3\.0/);
 });
 
-// The release runs the script with macOS's bash 3.2 in a UTF-8 locale. The notes of 0.4.0 are 29,000 characters, and a
-// check that is not linear in their length outlasted the release job's time limit.
+// The release runs the script with macOS's bash 3.2 in a UTF-8 locale. A section can be 30,000 characters long, and a
+// check that is not linear in that length outlasted the release job's time limit.
 const releaseShell = { ...process.env, LC_ALL: 'en_US.UTF-8' };
 
-test('release notes: the long section of a real version prints within seconds', () => {
-  const r = spawnSync('/bin/bash', [join(root, 'scripts/release-notes.sh'), '0.4.0'], { encoding: 'utf8', env: releaseShell, timeout: 10_000 });
+test('release notes: a section of 30,000 characters prints whole within seconds', () => {
+  const entries = '- A `take --boot` whose lease ends while the device boots now exits 13.\n'.repeat(420);
+  const script = notesRepo(`## [0.2.0] - 2026-01-02\n\n### Fixed\n\n${entries}\n## [0.1.0] - 2026-01-01\n\n- First release.\n`);
+  const r = spawnSync('/bin/bash', [script, '0.2.0'], { encoding: 'utf8', env: releaseShell, timeout: 10_000 });
   assert.equal(r.status, 0, r.error?.message ?? r.stderr);
-  assert.match(r.stdout, /dead-run-lease/);
-  assert.doesNotMatch(r.stdout, /^## \[/m);
+  assert.equal(r.stdout, `\n### Fixed\n\n${entries}`);
 });
 
 test('release notes: a section that holds only white space fails', () => {
