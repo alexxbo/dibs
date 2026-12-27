@@ -252,6 +252,19 @@ test('save refuses an emulator the caller does not hold, and reports a console t
   assert.match(errorJson(r).message, /KO: Snapshot load failure/);
 });
 
+// Source: dibs save exited 9 for its own owner once the pin of the emulator was renamed.
+test('save finds the lease of an emulator whose pin was renamed, and refuses another owner', async () => {
+  const m = machine();
+  const pin = (id: string) => writeFileSync(join(m.home, 'inventory.yaml'), `pin: {${id}: Pixel_10}\nlimits: {memory_budget_gb: 18}\n`);
+  pin('droid');
+  expectExit(await m.dibs('take', 'droid', '--boot', '--headless', '--run', 'a'), 0);
+  pin('second');
+  expectExit(await m.dibs('save', 'second', '--run', 'b'), 4);
+  assert.equal(existsSync(m.state('Pixel_10')), false);
+  expectExit(await m.dibs('save', 'second', '--run', 'a'), 0);
+  assert.equal(existsSync(m.state('Pixel_10')), true);
+});
+
 test('--saved is for emulators and needs --boot', async () => {
   const m = machine();
   for (const selector of ['ios:iphone', '0F2816C9-13A9-4464-8CA0-C37A1E18013B']) {

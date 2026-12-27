@@ -1,14 +1,17 @@
 // Intent: a take --wait, or a dibs run that waits, never leases a device that another owner took under a new name while it waited. Such a
 // call goes on with the device list it read at its start, although inventory.yaml has been changed since. And dibs env names only devices
 // that its owner holds, whatever name inventory.yaml has for them by now.
+// Intent: once an id was renamed, dibs devices and dibs doctor show the lease on its device, so that no agent is told to use a device that a
+// take refuses.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { buildCatalog } from '../src/catalog.ts';
 import { validateInventory, type Device } from '../src/inventory.ts';
+import { doctor } from '../src/doctor.ts';
 import { ownerEnv } from '../src/env.ts';
 import { claimForShutdown } from '../src/lifecycle.ts';
 import { processStart } from '../src/owner.ts';
-import { MachineError, adopt, give, list, take, takeWaiting, type Owner } from '../src/registry.ts';
+import { MachineError, adopt, devices, give, list, take, takeWaiting, type Owner } from '../src/registry.ts';
 import { code, setup } from './helpers.ts';
 
 const a: Owner = { type: 'run', id: 'a' };
@@ -155,4 +158,32 @@ test('env names a device once that its owner holds under its old and its new pin
   take(m.db, pinned, a, ['ci_droid'], null, m.deps);
   take(m.db, renamed, a, ['second'], null, m.deps);
   assert.deepEqual(holds(m, renamed, a), ['second Pixel_10']);
+});
+
+const shown = ({ db, deps }: Machine, inv: typeof renamed) => Object.fromEntries(devices(db, inv, deps).map((d) => [d.avd, d.lease && `${d.lease.resource} ${d.lease.owner_id}`]));
+for (const [what, before, after] of [
+  ['pin', pinned, renamed],
+  ['listed id', listed('ci_droid'), listed('second')],
+] as const) {
+  test(`dibs devices and dibs doctor find the lease of a device whose ${what} was renamed`, () => {
+    const m = setup({ booted: () => new Set(['Pixel_10', 'Medium_Tablet']) });
+    adopt(m.db, before, a, 'ci_droid', m.deps);
+    assert.deepEqual(shown(m, after), { Pixel_10: 'ci_droid a', Medium_Tablet: null });
+    assert.deepEqual(doctor(m.db, after, m.deps, false).findings.map((f) => [f.kind, f.resource]), [['booted-without-lease', 'Medium_Tablet']]);
+  });
+}
+
+test('dibs devices shows who holds each device after a pin moved from one held device to another', () => {
+  const m = setup();
+  take(m.db, pinned, a, ['ci_droid'], null, m.deps);
+  take(m.db, pinned, b, ['Medium_Tablet'], null, m.deps);
+  assert.deepEqual(shown(m, moved), { Pixel_10: 'ci_droid a', Medium_Tablet: 'Medium_Tablet b' });
+});
+
+// Source: AGENTS.md, the JSON is a contract. dibs devices has always answered with the lease under the id it prints.
+test('dibs devices shows the lease under the new name when an owner holds a device under both names', () => {
+  const m = setup();
+  take(m.db, pinned, a, ['ci_droid'], null, m.deps);
+  take(m.db, renamed, a, ['second'], null, m.deps);
+  assert.equal(shown(m, renamed).Pixel_10, 'second a');
 });

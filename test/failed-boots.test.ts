@@ -297,6 +297,22 @@ test('a take --boot whose simulator is given back while it boots leaves nothing 
   assert.deepEqual(await holders(m), []);
 });
 
+// Source: a call that found the lease of the next owner only by name leased the simulator to itself and shut it down under that owner.
+test('a take --boot whose simulator is given back while it boots leaves it to an owner that has it under a new name', async () => {
+  const m = machine(`pin: {phone: ${SE}}\n`);
+  m.tools.set('hold.txt', 'simctl bootstatus');
+  const booting = m.dibs(['take', 'phone', '--boot', '--run', 'a']);
+  await until('the boot', () => calls(m, /simctl bootstatus/).length === 1);
+  expectExit(await m.dibs(['give', '--run', 'a']), 0);
+  writeFileSync(join(m.home, 'inventory.yaml'), withBudget(`pin: {second: ${SE}}\n`));
+  expectExit(await m.dibs(['take', 'second', '--run', 'b']), 0);
+  m.tools.set('hold.txt');
+  expectExit(await booting, 13);
+  assert.equal(calls(m, /simctl shutdown/).length, 1); // the one of the give
+  assert.deepEqual(m.tools.booted(), [SE]);
+  assert.deepEqual(await holders(m), ['second b']);
+});
+
 test('a take --boot whose emulator is given back before adb knows it leaves nothing running', async () => {
   const m = machine();
   m.tools.set('hold-listing.txt');

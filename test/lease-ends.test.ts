@@ -204,6 +204,38 @@ test('give takes the class, a|b, port and port+N that take took, and gives back 
   assert.deepEqual(await resources(home, env), others);
 });
 
+// Source: a give by the new id, the udid or a class exited 9 once the pin of a held device was renamed.
+test('give finds a lease by its device after the pin was renamed, and gives back only leases of the caller', async () => {
+  const { home, env, dibs } = pinned();
+  for (const [word, foreign] of [['second', 4], [SE, 4], ['ios:iphone', 9], ['second|ci-droid', 9]] as const) {
+    writeFileSync(join(home, 'inventory.yaml'), `pin: {ci-phone: ${SE}}\n`);
+    expectExit(await dibs(['take', 'ci-phone', '--run', 'a']), 0);
+    writeFileSync(join(home, 'inventory.yaml'), `pin: {second: ${SE}, ci-droid: Pixel_10}\n`);
+    expectExit(await dibs(['give', word, '--run', 'b']), foreign);
+    assert.deepEqual(await resources(home, env), ['ci-phone']);
+    expectExit(await dibs(['give', word, '--run', 'a']), 0);
+    assert.deepEqual(await resources(home, env), []);
+  }
+});
+
+// Source: CHANGELOG, a lease whose pin was moved and taken again keeps both devices until it is given back.
+test('give of one device of a lease that holds two gives nothing back, and names the lease', async () => {
+  const { home, env, dibs } = pinned();
+  expectExit(await dibs(['take', 'ci-phone', '--run', 'a']), 0);
+  writeFileSync(join(home, 'inventory.yaml'), `pin: {second: ${SE}, ci-phone: Pixel_10}\n`);
+  expectExit(await dibs(['take', 'ci-phone', '--run', 'a']), 0);
+  for (const more of [['--run', 'a'], ['--force']]) {
+    const part = await dibs(['give', 'second', ...more]);
+    expectExit(part, 1);
+    assert.match(part.stderr, /the lease ci-phone also holds Pixel_10: name ci-phone/);
+  }
+  expectExit(await dibs(['give', 'second', '--run', 'b']), 4);
+  assert.deepEqual(await resources(home, env), ['ci-phone']);
+  writeFileSync(join(home, 'inventory.yaml'), `pin: {second: ${SE}, third: Pixel_10}\n`);
+  expectExit(await dibs(['give', 'second', 'third', '--run', 'a']), 0);
+  assert.deepEqual(await resources(home, env), []);
+});
+
 test('give still counts a held phone that is unplugged by now, by a|b and by its tag', async () => {
   const { home, bin, env, dibs } = pinned('tag: {R58M123ABC: [bench]}\n', 'List of devices attached\nR58M123ABC\tdevice\n');
   expectExit(await dibs(['take', 'R58M123ABC', 'ci-phone', '--run', 'a']), 0);

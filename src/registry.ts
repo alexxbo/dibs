@@ -398,13 +398,22 @@ export const holdings = (db: DatabaseSync, owner: Owner): { resource: string; ke
 // moved to another device.
 export const heldByOther = (db: DatabaseSync, owner: Owner, name: string): boolean =>
   !!db.prepare('SELECT 1 FROM leases LEFT JOIN leased_devices USING (resource) WHERE coalesce(key, resource) = ? AND NOT (owner_type = ? AND owner_id = ?)').get(name, owner.type, owner.id);
+// The leases that LEASED_DEVICES has for a device, whatever their names.
+const recordedOn = (db: DatabaseSync, d: Device) =>
+  db.prepare('SELECT leases.* FROM leases JOIN leased_devices USING (resource) WHERE key = ? ORDER BY resource').all(keyOf(d) ?? '') as Lease[];
+const namedOn = (db: DatabaseSync, d: Device): Lease | undefined => {
+  const get = db.prepare('SELECT * FROM leases WHERE resource = ?');
+  return deviceKeys(d).map((k) => get.get(k) as Lease | undefined).find(Boolean);
+};
 // The lease that decides whether `owner` gets a device. One of another owner counts under any name, and first: a pin can have moved to a
 // device that `owner` holds. Its own counts only under a name of `d`, so that a take never answers with a name that is gone.
-function leaseOn(db: DatabaseSync, d: Device, owner: Owner): Lease | undefined {
-  const others = db.prepare('SELECT leases.* FROM leases JOIN leased_devices USING (resource) WHERE key = ? AND NOT (owner_type = ? AND owner_id = ?)');
-  const get = db.prepare('SELECT * FROM leases WHERE resource = ?');
-  return (others.get(keyOf(d) ?? '', owner.type, owner.id) ?? deviceKeys(d).map((k) => get.get(k)).find(Boolean)) as Lease | undefined;
-}
+const leaseOn = (db: DatabaseSync, d: Device, owner: Owner): Lease | undefined => recordedOn(db, d).find((l) => !same(l, owner)) ?? namedOn(db, d);
+// The lease of a device, whoever holds it. The record counts before the name, as in leaseOn, or a device whose id a pin took over from
+// another one would show the owner of that other one. An owner can hold a device twice, under its old name and the new one: then the new.
+export const deviceLease = (db: DatabaseSync, d: Device): Lease | undefined => {
+  const recorded = recordedOn(db, d);
+  return recorded.find((l) => deviceKeys(d).includes(l.resource)) ?? recorded[0] ?? namedOn(db, d);
+};
 function insertLease(db: DatabaseSync, l: Lease, deps: Pick<Deps, 'runs' | 'mountPoint'>): Lease {
   const runs = deps.runs ?? [];
   db.prepare('INSERT INTO leases (resource, owner_type, owner_id, note, taken_at, base_port) VALUES (?, ?, ?, ?, ?, ?)').run(l.resource, l.owner_type, l.owner_id, l.note, l.taken_at, l.base_port);
@@ -930,22 +939,29 @@ export async function takeWaiting(
 // An id that holds no lease is an error and nothing is released: a typo must not pass for success.
 // `namesOf`: every name of the devices a word names or matches, since a lease is stored under one of them and take accepts them all.
 // A word that leaves the choice to dibs, such as a class or `port`, means only leases of the owner. When more of them match than the words
-// name, nothing is released: the one that dibs would pick can be the device its owner still works on.
+// name, nothing is released: the one that dibs would pick can be the device its owner still works on. The same holds for a lease of several
+// devices (LEASED_DEVICES) that the words reach only by some of them: all its devices would go.
 export function give(db: DatabaseSync, owner: Owner | null, resources: string[], force: boolean, namesOf: (word: string) => string[] = () => []): Lease[] {
   return tx(db, () => {
     const get = db.prepare('SELECT * FROM leases WHERE resource = ?');
+    const keys = db.prepare('SELECT key FROM leased_devices WHERE resource = ?');
+    const devicesOf = (l: Lease) => (keys.all(l.resource) as { key: string }[]).map((r) => r.key);
     let targets: Lease[];
     if (resources.length === 0) {
       if (!owner || force) throw new Error('name the resources, or an owner without --force');
       targets = db.prepare('SELECT * FROM leases WHERE owner_type = ? AND owner_id = ?').all(owner.type, owner.id) as Lease[];
     } else {
       const mine = (l: Lease) => !!owner && same(l, owner);
+      const leases = db.prepare('SELECT * FROM leases ORDER BY resource').all() as Lease[];
+      const asked = new Set(resources); // the words, with every name they stand for
+      const matches = (word: string): Lease[] => {
+        const names = namesOf(word);
+        for (const n of names) asked.add(n);
+        return leases.filter((l) => [l.resource, ...devicesOf(l)].some((n) => names.includes(n)));
+      };
       const choose = (word: string): Lease[] => {
-        const own = (db.prepare('SELECT * FROM leases ORDER BY resource').all() as Lease[]).filter(mine);
-        if (isGroupSelector(word)) {
-          const names = namesOf(word);
-          return own.filter((l) => names.includes(l.resource));
-        }
+        const own = leases.filter(mine);
+        if (isGroupSelector(word)) return matches(word).filter(mine);
         const above = PORT_PLUS.exec(word)?.[1];
         return own.filter((l) => l.resource.startsWith('port:') && l.base_port === (above === undefined ? null : Number(l.resource.slice(5)) - Number(above)));
       };
@@ -953,7 +969,7 @@ export function give(db: DatabaseSync, owner: Owner | null, resources: string[],
       const found = resources.map((r) => {
         const stored = get.get(r) as Lease | undefined;
         if (!stored && isChoice(r)) return choose(r);
-        const all = stored ? [stored] : namesOf(r).flatMap((n) => (get.get(n) as Lease | undefined) ?? []);
+        const all = stored ? [stored] : matches(r);
         const own = all.filter(mine);
         return own.length ? own : all;
       });
@@ -985,6 +1001,10 @@ export function give(db: DatabaseSync, owner: Owner | null, resources: string[],
         const foreign = targets.filter((l) => !mine(l));
         if (foreign.length) throw new MachineError('not-owner', `not yours: ${foreign.map(holder).join(', ')}`, foreign);
       }
+      for (const l of targets) {
+        const unasked = asked.has(l.resource) ? [] : devicesOf(l).filter((k) => !asked.has(k));
+        if (unasked.length) throw new Error(`the lease ${l.resource} also holds ${unasked.join(', ')}: name ${l.resource} to give back all its devices`);
+      }
     }
     return drop(db, targets);
   });
@@ -1000,8 +1020,11 @@ export function list(db: DatabaseSync, deps: Pick<Deps, 'pathExists' | 'processS
 
 // Inventory devices with their lease, null when free: a caller picks free ids of a platform, then takes one.
 export function devices(db: DatabaseSync, inv: Inventory, deps: Pick<Deps, 'pathExists' | 'processStart' | 'processStarts'>): (Device & { lease: Lease | null })[] {
-  const held = new Map(list(db, deps).map((l) => [l.resource, l]));
-  return inv.devices.map((d) => ({ ...d, lease: deviceKeys(d).map((k) => held.get(k)).find(Boolean) ?? null }));
+  const known = withStarts(db, deps);
+  return tx(db, () => {
+    sweep(db, known);
+    return inv.devices.map((d) => ({ ...d, lease: deviceLease(db, d) ?? null }));
+  });
 }
 
 export function prune(db: DatabaseSync, deps: Pick<Deps, 'pathExists' | 'processStart' | 'processStarts'>): Lease[] {

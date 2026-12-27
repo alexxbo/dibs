@@ -408,10 +408,11 @@ async function main(argv: string[]): Promise<number> {
       if (stays && endable === null) return null;
       const ending = rows.filter((r) => ends(r) || (stays && !endable && same(r, boot?.row)));
       // A plain give early in a boot finds nothing to end and drops the record, while `bootstatus -b` or the emulator goes on booting.
-      // With neither lease nor record nothing else would end it, so it is claimed for shutdown.
-      const leased = db.prepare('SELECT 1 FROM leases WHERE resource = ?');
+      // With neither lease nor record nothing else would end it, so it is claimed for shutdown. Another owner can have leased it under a
+      // name it got since.
+      const leased = db.prepare('SELECT 1 FROM leases LEFT JOIN leased_devices USING (resource) WHERE resource IN (?, ?) OR key = ?');
       const orphans = [...ranSims, ...started.filter((s) => !s.proc.exited()).map((s) => s.row)]
-        .filter((r) => !rows.some((x) => x.key === r.key) && !names(r).some((n) => leased.get(n)));
+        .filter((r) => !rows.some((x) => x.key === r.key) && !leased.get(r.resource, r.key, r.key));
       for (const r of orphans) claimForShutdown(db, r, deps.now());
       for (const r of rows) {
         const held = holds(db, names(r), own);
