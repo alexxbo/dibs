@@ -208,6 +208,8 @@ lease is held, it keeps the old name: the device stays busy for others, `devices
 the new name. `dibs env` and `dibs run` name its device by the id that the device has now, not the device that got the old id.
 If you rename the id of a device you hold and take it again, you hold it under both ids, and dibs shuts it down only after you give both back.
 If you move the id to another device and take it again, one lease holds both devices, and its give shuts down each that dibs booted.
+If an id that another owner holds moves to a device you hold, you can still take that device again. When your lease has an old id of the
+device as its name, the take answers with a second lease, named by the udid, AVD name or serial: give both back.
 
 A class takes the first free match: your own lease, then a free device dibs booted, then a shut-down device, newest iOS
 runtime first. A device someone booted without a lease is skipped; `dibs adopt` leases it. A class matches simulators and emulators only; lease a

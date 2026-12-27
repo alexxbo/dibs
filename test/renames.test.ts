@@ -1,7 +1,7 @@
 // Intent: a take --wait, or a dibs run that waits, never leases a device that another owner took under a new name while it waited. Such a
 // call goes on with the device list it read at its start, although inventory.yaml has been changed since. And dibs env names only devices
 // that its owner holds, whatever name inventory.yaml has for them by now. Nor does a take or an adopt of a moved pin lease the device of another
-// owner, whichever dibs took that lease.
+// owner, whichever dibs took that lease. And an owner gets the device it holds, whatever id has moved to it.
 // Intent: once an id was renamed, dibs devices and dibs doctor show the lease on its device, so that no agent is told to use a device that a
 // take refuses.
 import assert from 'node:assert/strict';
@@ -137,6 +137,7 @@ test('an owner that renamed a device it adopted is still refused a running devic
 
 // Source: dibs env told a run the emulator of another run, because a pin had moved to it. `b` holds Medium_Tablet in every case.
 const listedMoved = read({ devices: [{ id: 'second', platform: 'android', type: 'sim', avd: 'Pixel_10' }, { id: 'ci_droid', platform: 'android', type: 'sim', avd: 'Medium_Tablet' }] });
+const twoPins = read({ pin: { ci_droid: 'Pixel_10', tablet: 'Medium_Tablet' } });
 const swapped = read({ pin: { ci_droid: 'Medium_Tablet', tablet: 'Pixel_10' } });
 const holds = (m: Machine, inv: typeof pinned, o: Owner) => ownerEnv(m.db, inv, o).devices.map((d) => [d.id, d.avd, d.booted_serial].filter(Boolean).join(' '));
 // As dibs 0.3.0 left them: it recorded no device, and a take by class named the lease of a listed device by its pin.
@@ -149,7 +150,7 @@ const phonePinned = listedPins('Pixel_10', 'Medium_Tablet', 'phone');
 const holdings: [string, typeof pinned, typeof pinned, (m: Machine) => void, string[], string[]][] = [
   ['a pin moved', pinned, moved, () => {}, ['second Pixel_10 emulator-5554'], ['ci_droid Medium_Tablet emulator-5556']],
   ['a listed id moved', listed('ci_droid'), listedMoved, () => {}, ['second Pixel_10 emulator-5554'], ['ci_droid Medium_Tablet emulator-5556']],
-  ['two pins changed places', read({ pin: { ci_droid: 'Pixel_10', tablet: 'Medium_Tablet' } }), swapped, () => {}, ['tablet Pixel_10 emulator-5554'], ['ci_droid Medium_Tablet emulator-5556']],
+  ['two pins changed places', twoPins, swapped, () => {}, ['tablet Pixel_10 emulator-5554'], ['ci_droid Medium_Tablet emulator-5556']],
   ['a pin moved and its lease has no recorded device', pinned, moved, unrecorded, [], ['ci_droid Medium_Tablet emulator-5556']],
   ['a pin moved and neither lease has a recorded device', pinned, moved, allUnrecorded, [], ['ci_droid Medium_Tablet emulator-5556']],
   ['the pin of a listed device moved and neither lease has a recorded device', phonePinned, listedPins('Pixel_10', 'Medium_Tablet', 'tab'), (m) => (byItsPin(m), allUnrecorded(m)), [], ['tab Medium_Tablet emulator-5556']],
@@ -252,3 +253,36 @@ for (const [what, call] of [
     assert.equal(code(() => call(m)), 'busy');
   });
 }
+
+// Source: a take of the device that run b held was busy, because the id that run a held for another device had moved to it. The answer may not
+// have the old id of the device as its name: after a swap that is the id of the device of run a. The device runs and dibs did not boot it.
+const listedTwo = (droid: string, tablet: string) =>
+  read({ devices: [{ id: 'ci_droid', platform: 'android', type: 'sim', avd: droid }, { id: 'tablet', platform: 'android', type: 'sim', avd: tablet }] });
+for (const [what, before, held, after] of [
+  ['a pin', pinned, 'Medium_Tablet', moved],
+  ['a pin, in exchange for its own,', twoPins, 'tablet', swapped],
+  ['a listed id, in exchange for its own,', listedTwo('Pixel_10', 'Medium_Tablet'), 'tablet', listedTwo('Medium_Tablet', 'Pixel_10')],
+] as const) {
+  for (const [how, call] of [
+    ['a take of the id', ({ db, deps }) => take(db, after, b, ['ci_droid'], null, deps)],
+    ['a take of its AVD name', ({ db, deps }) => take(db, after, b, ['Medium_Tablet'], null, deps)],
+    ['a take of its class', ({ db, deps }) => take(db, after, b, ['android:tablet'], null, deps)],
+    ['an adopt', ({ db, deps }) => [adopt(db, after, b, 'ci_droid', deps)]],
+  ] as [string, (m: Machine) => { resource: string; owner_id: string }[]][]) {
+    test(`after ${what} of another owner moved to a device, ${how} answers its holder`, () => {
+      const m = setup({ booted: () => new Set(['Medium_Tablet']) });
+      take(m.db, before, a, ['ci_droid'], null, m.deps);
+      adopt(m.db, before, b, held, m.deps);
+      assert.deepEqual(call(m).map((l) => `${l.resource} ${l.owner_id}`), ['Medium_Tablet b']);
+      assert.deepEqual(shown(m, after), { Pixel_10: 'ci_droid a', Medium_Tablet: 'Medium_Tablet b' });
+    });
+  }
+}
+
+test('after a pin of another owner moved to a device, a take answers its holder also when no lease has a recorded device', () => {
+  const m = setup();
+  take(m.db, pinned, a, ['ci_droid'], null, m.deps);
+  take(m.db, pinned, b, ['Medium_Tablet'], null, m.deps);
+  allUnrecorded(m);
+  assert.deepEqual(take(m.db, moved, b, ['ci_droid'], null, m.deps).map((l) => l.resource), ['Medium_Tablet']);
+});

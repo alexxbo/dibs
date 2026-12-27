@@ -491,6 +491,20 @@ test('a take --boot of the new id of an emulator its owner holds under the old o
   }
 });
 
+// Source: a take of a device its owner holds succeeds as before once the id of another owner has moved to it. Before, a retry with --boot left
+// the emulator running.
+test('a take --boot of an emulator its owner holds leaves it running after its id changed places with the one of another owner', () => {
+  const ids: Record<string, string> = { 'pixel-emu': 'pixel-emu-2', 'pixel-emu-2': 'pixel-emu' };
+  const exchanged = { ...inv, devices: inv.devices.map((d) => ({ ...d, id: ids[d.id] ?? d.id })) };
+  const { db, deps } = setup();
+  const b = { type: 'run', id: 'b' } as const;
+  take(db, inv, { type: 'run', id: 'a' }, ['pixel-emu-2'], null, deps);
+  takeAndStart(db, b, ['pixel-emu'], deps);
+  const p = plan();
+  take(db, exchanged, b, ['pixel-emu-2'], null, { ...deps, booted: () => new Set(['pixel_avd']) }, p);
+  assert.deepEqual(p.targets, [{ resource: 'pixel_avd', platform: 'android', key: 'pixel_avd', serial: 'emulator-5554', port: 5554, resume: true }]);
+});
+
 // Source: README, the lease of a failed boot stays with its owner until the device is down. That lease is no boot to wait for.
 test('a take --boot of the new id starts the emulator again while a failed call of its owner shuts it down under the old one', () => {
   const { db, deps } = setup();

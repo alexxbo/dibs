@@ -434,8 +434,25 @@ const namedOn = (db: DatabaseSync, d: Device): Lease | undefined => {
 };
 // The lease that decides whether `owner` gets a device. One of another owner counts under any name, and first: a pin can have moved to a
 // device that `owner` holds. When that lease has no recorded device, it comes first only if its name is the udid, AVD name or serial, which no
-// other device can get. Its own counts only under a name of `d`, so that a take never answers with a name that is gone.
-const leaseOn = (db: DatabaseSync, d: Device, owner: Owner): Lease | undefined => heldByOther(db, owner, keyOf(d) ?? '') ?? namedOn(db, d);
+// other device can get. A lease of another owner that only has the id of `d` as its name holds the device the id has moved from: the own lease
+// that holds `d` comes before it, also under a name that is gone. Otherwise the own counts only under a name of `d`.
+const leaseOn = (db: DatabaseSync, d: Device, owner: Owner): Lease | undefined => {
+  const other = heldByOther(db, owner, keyOf(d) ?? '');
+  const named = namedOn(db, d);
+  if (other || !named || same(named, owner)) return other ?? named;
+  const own = holdings(db, owner).filter((h) => (h.key ?? h.resource) === keyOf(d)).map((h) => h.resource);
+  const name = own.find((n) => deviceKeys(d).includes(n)) ?? own[0];
+  return name === undefined ? named : (db.prepare('SELECT * FROM leases WHERE resource = ?').get(name) as Lease);
+};
+// The name of the lease that a take or an adopt answers with, where leaseOn has `l` for the device. A name that is gone can be the id of a
+// device that somebody else holds by now, so the answer is then a second lease of the owner. The id of `d` still names a lease of another
+// owner there, so it goes by the udid, AVD name or serial.
+const answerName = (db: DatabaseSync, d: Device, l: Lease | undefined): string => {
+  if (!l) return d.id;
+  const key = keyOf(d);
+  const gone = key && !deviceKeys(d).includes(l.resource) && !db.prepare('SELECT 1 FROM leases WHERE resource = ?').get(key);
+  return gone ? key : l.resource;
+};
 // The lease of a device, whoever holds it. The record counts before the name, as in leaseOn, or a device whose id a pin took over from
 // another one would show the owner of that other one. An owner can hold a device twice, under its old name and the new one: then the new.
 // Without a record, the lease that a take by the holder of the name would meet: another owner's under the udid, AVD name or serial goes first.
@@ -792,13 +809,14 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
     const named = groups.map((g) => (g.single ? g.ids[0]! : shared[several.indexOf(g)]!));
     // The devices to boot and to record, each under the name of its lease. A lease keeps the name it was taken under, and give and reap
     // look the record up by that name: under a name pinned since, a give would find no device to shut down.
-    const sims = named.map((n) => devices.get(n)!).filter((d) => simKey(d)).map((d) => ({ ...d, id: leaseOf(d.id)?.resource ?? d.id }));
+    const nameOf = (n: string) => answerName(db, devices.get(n)!, leaseOf(n));
+    const sims = named.map((n) => devices.get(n)!).filter((d) => simKey(d)).map((d) => ({ ...d, id: nameOf(d.id) }));
     const held: Lease[] = [];
-    const mine: string[] = []; // names of leases
+    const mine: string[] = []; // the devices the owner holds already, by the names in `sims`
     for (const n of named) {
       const l = leaseOf(n);
       if (!l) continue;
-      if (same(l, owner)) mine.push(l.resource);
+      if (same(l, owner)) mine.push(nameOf(n));
       else held.push(l);
     }
     if (held.length) throw new MachineError('busy', `busy: ${held.map(holder).join(', ')}`, held);
@@ -833,10 +851,11 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
       out.push(l);
     };
     for (const n of named) {
-      const l = leaseOf(n);
+      const name = nameOf(n);
+      const l = get.get(name) as Lease | undefined;
       if (l) out.push(l);
-      else add(n, null);
-      noteDevice(db, out.at(-1)!.resource, keyOf(devices.get(n)!));
+      else add(name, null);
+      noteDevice(db, name, keyOf(devices.get(n)!));
     }
     // A device dibs booted that is held again is no longer idle.
     for (const d of sims) {
@@ -1108,20 +1127,24 @@ export function adopt(db: DatabaseSync, inv: Inventory, owner: Owner, id: string
   const probe = () => (leaseOf() ? null : deps.booted(new Set([d.platform]), probeDeadline()));
   return probeAndLock(db, deps, new Set([key]), check, probe, (booted, deps) => {
     const l = leaseOf();
-    if (l) {
-      noteDevice(db, l.resource, key);
-      // The answer says that the holder keeps the device as it runs, so no reap may end it from here on.
-      db.prepare('UPDATE booted SET idle_since = NULL, due = ? WHERE key = ? AND due = 1').run(CHECK_DUE, key);
-      answer(db, l.resource, deps);
+    const name = answerName(db, d, l);
+    // The answer says that the holder keeps the device as it runs, so no reap may end it from here on.
+    if (l) db.prepare('UPDATE booted SET idle_since = NULL, due = ? WHERE key = ? AND due = 1').run(CHECK_DUE, key);
+    if (l?.resource === name) {
+      noteDevice(db, name, key);
+      answer(db, name, deps);
       return l;
     }
-    if (!booted) return null; // the device had a lease when the probe was due, and it is gone now
-    if (!booted.has(key)) throw new MachineError('not-booted', `${id} is not booted: take it instead`, { resource: id });
-    const adopted = insertLease(db, { resource: id, owner_type: owner.type, owner_id: owner.id, note: 'adopted', taken_at: deps.now(), base_port: null }, deps);
-    noteDevice(db, id, key);
+    if (!l) {
+      if (!booted) return null; // the device had a lease when the probe was due, and it is gone now
+      if (!booted.has(key)) throw new MachineError('not-booted', `${id} is not booted: take it instead`, { resource: id });
+    }
+    const adopted = insertLease(db, { resource: name, owner_type: owner.type, owner_id: owner.id, note: 'adopted', taken_at: deps.now(), base_port: null }, deps);
+    noteDevice(db, name, key);
     // Adopted as it runs: a restart left due would end the owner's work, and a shutdown left due or an old idle time would cut short
     // the idle time that starts at its give. The record takes the lease's name, or reap finds no lease on a device pinned after its boot.
-    db.prepare('UPDATE booted SET idle_since = NULL, due = CASE WHEN due IN (1, ?) THEN ? ELSE 0 END, resource = ? WHERE key = ?').run(CHECK_DUE, CHECK_DUE, id, key);
+    // Under a lease the owner has already, the record stays with that one: another call of the owner may be restarting the device.
+    if (!l) db.prepare('UPDATE booted SET idle_since = NULL, due = CASE WHEN due IN (1, ?) THEN ? ELSE 0 END, resource = ? WHERE key = ?').run(CHECK_DUE, CHECK_DUE, name, key);
     return adopted;
   });
 }
