@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import type { Limits } from './inventory.ts';
 import { ENDING_MS, probeDeadline, type Platform } from './devices.ts';
 import { MachineError } from './errors.ts';
-import { deadLeases, holds, noteDevice, sweep, tx, withStarts, type Deps, type Lease, type Uncounted } from './registry.ts';
+import { deadLeases, endCall, ending, holds, noteDevice, sweep, tx, withStarts, type Deps, type Lease, type Uncounted } from './registry.ts';
 import { processOwnerId, processStart } from './owner.ts';
 import { noteStart, type Mode } from './saved.ts';
 import { SHUTDOWN_SEC, killEmulator, notGone, shutdownDevice, unkillable, waitUntilGone, type BootIo, type BootTarget, type ShutdownResult } from './boot.ts';
@@ -28,6 +28,10 @@ export const RESTART_DUE = 2;
 // `due` of a device a take has recorded but no call has started. Nobody waits for it: a take that needs the device plans its boot
 // again, and of several calls of one owner the first to reach it starts it.
 export const START_DUE = 3;
+
+// `due` of a device that a take or an adopt got although its shutdown had failed. Its holder keeps it as it runs, so no reap ends it, but its
+// boot may never have finished: `take --boot` answers with it only once it has booted. The mark stays until then, whoever holds the device.
+export const CHECK_DUE = 4;
 
 // `simctl` reads these two words as many devices at once, so a row of leases.db with one as its key is no record of a device: dibs never
 // acts on it.
@@ -93,12 +97,14 @@ export const thisProcess = (): string => {
   return self;
 };
 
+const CLAIM_NOTE = 'dibs is shutting it down';
+
 // Leases a device nobody holds to this process until shutdownRows has ended it: a take in that time is busy, which --wait
 // retries. Running with neither lease nor row, it would look like a device someone else booted. The row is due from here
 // on, so when this process is killed the next reap finishes the shutdown. Inside a transaction: call thisProcess before it.
 export function claimForShutdown(db: DatabaseSync, r: BootRow, now: string): void {
   putRow(db, { ...r, idle_since: now, due: 1 });
-  db.prepare("INSERT INTO leases (resource, owner_type, owner_id, note, taken_at) VALUES (?, 'process', ?, 'dibs is shutting it down', ?)").run(r.resource, thisProcess(), now);
+  db.prepare("INSERT INTO leases (resource, owner_type, owner_id, note, taken_at) VALUES (?, 'process', ?, ?, ?)").run(r.resource, thisProcess(), CLAIM_NOTE, now);
   noteDevice(db, r.resource, r.key);
 }
 
@@ -133,18 +139,30 @@ export function afterGive(db: DatabaseSync, given: Lease[], keep: boolean, now: 
   });
 }
 
+// Gives up what this process has claimed for shutdowns whose end it could not write. The rows stay due, so the next reap ends the devices.
+export function dropClaims(db: DatabaseSync, deps: Pick<Deps, 'processStart' | 'processStarts'>): void {
+  const me = thisProcess();
+  if (!db.prepare("SELECT 1 FROM leases WHERE owner_type = 'process' AND owner_id = ? UNION SELECT 1 FROM open_calls WHERE call = ?").get(me, me)) return;
+  const known = withStarts(db, deps);
+  tx(db, () => {
+    db.prepare("DELETE FROM leases WHERE owner_type = 'process' AND owner_id = ?").run(me);
+    endCall(db, db.prepare('SELECT leases.* FROM leases JOIN open_calls USING (resource) WHERE call = ?').all(me) as Lease[], me, known);
+  });
+}
+
 // Each device keeps its claim until it is down. `simctl shutdown` answers then, but `adb emu kill` answers while the emulator still runs, and
 // a take in that time could not start it again. All are told to end before the first wait, so several emulators take no longer than one.
-// `waitSec`: 0 for a caller that has waited already.
+// `waitSec`: 0 for a caller that has waited already. `freed` runs in the transaction that writes the end of a shutdown.
 // A shutdown that failed keeps its row and marks it due, so the next reap tries again whatever limits.idle_minutes is.
 // A row that is no longer due is a new holder's, who took the device after `give --force` had dropped this claim.
-export function shutdownRows(db: DatabaseSync, rows: BootRow[], io: BootIo, now: string, waitSec = SHUTDOWN_SEC): ShutdownResult[] {
+export function shutdownRows(db: DatabaseSync, rows: BootRow[], io: BootIo, now: string, waitSec = SHUTDOWN_SEC, freed: (r: BootRow) => void = () => {}): ShutdownResult[] {
   const finish = (r: BootRow, res: ShutdownResult): ShutdownResult => {
     tx(db, () => {
       const newer = bootRows(db).some((x) => x.key === r.key && x.due !== 1);
       if (!newer && res.ok) db.prepare('DELETE FROM booted WHERE key = ?').run(r.key);
       else if (!newer) putRow(db, { ...r, idle_since: now, due: 1 });
       db.prepare("DELETE FROM leases WHERE resource = ? AND owner_type = 'process' AND owner_id = ?").run(r.resource, thisProcess());
+      freed(r);
     });
     return res;
   };
@@ -218,7 +236,7 @@ export async function endLeftRunning(db: DatabaseSync, t: BootTarget, own: Lease
   }
 }
 
-// Shuts down what dibs booted and nobody has held for idle_minutes; drops rows of devices that no longer run.
+// Shuts down what dibs booted and nobody has held for idle_minutes, and what is left of a failed boot; drops rows of devices that no longer run.
 // `running` is the set of keys the platform tools report; a platform not in `probed` is not judged.
 export function reap(
   db: DatabaseSync, l: Limits, running: Set<string>, probed: Set<Platform>, io: BootIo, now: string, deps: Pick<Deps, 'pathExists' | 'processStart' | 'processStarts' | 'listening' | 'emulators'>,
@@ -226,7 +244,9 @@ export function reap(
   // Every tool is asked before the write lock. Under it, the answer of a second look serves only for the boot it was made for.
   thisProcess();
   const known = withStarts(db, deps);
-  const lease = db.prepare('SELECT 1 FROM leases WHERE resource = ?');
+  const lease = db.prepare('SELECT * FROM leases WHERE resource = ?');
+  const under: Lease[] = []; // the leases that stay while their device is ended
+  const apart = new Map<string, string>(); // the names their devices go by in the answer; a record keeps that of its lease, or no later call finds it
   const isUnlisted = (r: BootRow) => probed.has(r.platform) && !running.has(r.key) && Date.parse(now) - Date.parse(r.booted_at) > BOOT_GRACE_MS;
   const deadline = probeDeadline(); // one budget for all second looks
   // For a record to be dropped, "cannot tell" is not "gone".
@@ -244,6 +264,19 @@ export function reap(
   const claimed = tx(db, () => {
     sweep(db, { ...known, now: () => now }, probed); // a dead owner's device starts its idle time here, for callers that never take
     const out: BootRow[] = [];
+    // Of the leased devices, one whose boot and shutdown both failed: its owner had the lease before that boot, so the lease stays, with a note
+    // that makes a take busy until the device is down. Not while another call shuts it down: a second shutdown could end its next boot.
+    const note = db.prepare('INSERT INTO open_calls (resource, call, since, gives) VALUES (?, ?, ?, 0)');
+    const rows = bootRows(db);
+    const names = namedApart(db, rows);
+    for (const [i, r] of rows.entries()) {
+      const held = lease.get(r.resource) as Lease | undefined;
+      if (!held || r.due !== 1 || !probed.has(r.platform) || held.note === CLAIM_NOTE || ending(db, held, known)) continue;
+      note.run(r.resource, thisProcess(), now);
+      under.push(held);
+      apart.set(r.key, names[i]!.resource);
+      out.push(r);
+    }
     // Nobody holds it and no idle time runs: whatever should have started one did not get there, and nothing else would ever end it.
     db.prepare('UPDATE booted SET idle_since = ? WHERE idle_since IS NULL AND resource NOT IN (SELECT resource FROM leases)').run(now);
     for (const r of namedApart(db, bootRows(db).filter((x) => !lease.get(x.resource)))) {
@@ -260,7 +293,9 @@ export function reap(
     }
     return out;
   });
-  return shutdownRows(db, claimed, io, now);
+  // By endCall, because a dibs run of the owner that ended meanwhile has left it to this call to give the lease back.
+  const shut = shutdownRows(db, claimed, io, now, SHUTDOWN_SEC, (r) => endCall(db, under.filter((h) => h.resource === r.resource), thisProcess(), known));
+  return shut.map((s, i) => ({ ...s, resource: apart.get(claimed[i]!.key) ?? s.resource }));
 }
 
 export const emulatorLog = (home: string, avd: string) => join(home, `emulator-${avd}.log`);

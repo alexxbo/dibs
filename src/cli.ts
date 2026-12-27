@@ -11,7 +11,7 @@ import { EXIT, MachineError } from './errors.ts';
 import { Interrupted, catchSignals, pause, signalsSeen } from './interrupt.ts';
 import { adopt, answerCall, devices, endCall, endRun, give, heldByOther, holdings, holds, leasedSince, list, noteCommand, openCall, openRegistry, passOnSince, prune, realDeps, recordedDevices, runEnv, runOwner, startRun, take, takeWaiting, tx, withStarts, type BootPlan, type Deps, type Lease } from './registry.ts';
 import { bootDevice, endEmulator, endableBySerial, realBootIo, type BootIo, type BootTarget, type EmulatorProcess } from './boot.ts';
-import { RESTART_DUE, START_DUE, afterGive, bootRows, capWarnings, claimBoot, claimForShutdown, emulatorLog, endLeftRunning, reap, rowOf, shutdownRows, thisProcess, type BootRow } from './lifecycle.ts';
+import { CHECK_DUE, RESTART_DUE, START_DUE, afterGive, bootRows, capWarnings, claimBoot, claimForShutdown, dropClaims, emulatorLog, endLeftRunning, reap, rowOf, shutdownRows, thisProcess, type BootRow } from './lifecycle.ts';
 import { simulatorHygiene } from './hygiene.ts';
 import { run as runTool } from './devices.ts';
 import { CallerEnded, processOwnerId, resolveOwner, type Owner } from './owner.ts';
@@ -267,11 +267,8 @@ async function main(argv: string[]): Promise<number> {
     } catch (e) {
       // A reap before a take or a give is a courtesy, so a locked registry does not fail the call.
       if (strict || !(e instanceof MachineError) || e.code !== 'registry-locked') throw e;
-      // It may have claimed a device and not written its end. This process lives on, so the claim is freed here; the row
-      // stays due and the next reap ends the device.
-      if (db.prepare("SELECT 1 FROM leases WHERE owner_type = 'process' AND owner_id = ?").get(thisProcess())) {
-        again(() => tx(db, () => db.prepare("DELETE FROM leases WHERE owner_type = 'process' AND owner_id = ?").run(thisProcess())));
-      }
+      // It may have claimed a device and not written its end. This process lives on, so the claim is freed here.
+      again(() => dropClaims(db, deps));
       return [];
     }
     if (strict && failure) throw failure;
@@ -293,7 +290,8 @@ async function main(argv: string[]): Promise<number> {
   };
   // The names each word given to give stands for. An emulator serial is asked of adb first, since it moves to another AVD with the next
   // start, and a class needs discovery. Both before the write lock, which a slow tool must not hold. Only a class asks discovery: a held
-  // device that it misses, such as an unplugged phone, would drop out of the matches unseen.
+  // device that it misses, such as an unplugged phone, would drop out of the matches unseen. All of it before the reap that opens the give:
+  // that can end an emulator, and then neither adb nor a record leads from its serial to the lease.
   const giveNames = (words: string[]): ((word: string) => string[]) => {
     // Read once, at its first use: a broken inventory.yaml must not stop a give of all leases, of a port or of a leased name.
     let read: Inventory | undefined;
@@ -311,14 +309,14 @@ async function main(argv: string[]): Promise<number> {
     const classes = parts.filter(isClassSelector);
     const found = classes.length ? withDevices(classes).devices : [];
     // Without the name a device was booted under: the file can have it on another device by now, and the two would count as one.
-    const booted = () => bootRows(db).map((r) => ({ ...r, resource: r.key }));
+    const booted = bootRows(db).map((r) => ({ ...r, resource: r.key }));
     return (word) => partsOf(word).flatMap((part) => {
-      if (isClassSelector(part)) return resolve(found, part).flatMap((d) => [d.id, ...namesOf(inv(), booted(), keyOf(d) ?? d.id)]);
+      if (isClassSelector(part)) return resolve(found, part).flatMap((d) => [d.id, ...namesOf(inv(), booted, keyOf(d) ?? d.id)]);
       // The name of a lease means that lease here too, as when it is the whole word, whatever device the file has under it now.
       const held = recordedDevices(db, part);
       if (held.length) return held;
       const avd = [...running].find(([, serial]) => serial === part)?.[0];
-      return namesOf(inv(), avd ? [] : booted(), avd ?? part);
+      return namesOf(inv(), avd ? [] : booted, avd ?? part);
     });
   };
   // Boots what a take planned. A call that fails, or gets a signal before the end, shuts down what it started and gives back what it
@@ -349,6 +347,7 @@ async function main(argv: string[]): Promise<number> {
         if (t.platform === 'ios') ranSims.push(current.row ?? booting ?? { key: t.key, resource: t.resource, platform: t.platform, serial, port, booted_at: deps.now(), idle_since: null, due: 0 });
         await bootDevice({ ...t, serial, port, resume: !current.row }, io(), { headless: values.headless, timeoutSec: plan.limits.boot_timeout_sec, logPath: emulatorLog(home, t.key), saved: values.saved ? start.mode : undefined, started: (proc) => started.push({ row: current.row!, proc: (current.proc = proc) }) });
         if (values.saved && current.row) noteRestored(db, current.row);
+        if (booting?.due === CHECK_DUE) tx(db, () => db.prepare('UPDATE booted SET due = 0 WHERE key = ? AND booted_at = ? AND due = ?').run(t.key, booting.booted_at, CHECK_DUE));
         boot = null;
       }
       if (!stop.signal.aborted) await ready?.();
@@ -386,11 +385,14 @@ async function main(argv: string[]): Promise<number> {
     // just swept it is about to lease the device. Only a boot cut short goes all the same, or the next take would wait for it. A device
     // the next holder has leased but not restarted still has our booted_at: only the lease tells.
     // Under a lease the last of the calls that boot ends what was booted for them. A boot of an earlier call is not theirs, and an emulator
-    // a take restarts is only if they leased it: a retry leaves the mark for the next one.
+    // a take restarts is only if they leased it: a retry leaves the mark for the next one. One left of an earlier failed boot is ended by the
+    // call that waited for it in vain. Its holder may use it as it runs, so none of these ends it: a signal, a call beside a dibs run of the
+    // owner, and one during which another call of the owner was answered with it.
     const ends = (r: BootRow): boolean => {
       if (!holds(db, names(r), own)) return same(r, boot?.row) && !leasedSince(db, r.resource, own);
       const open = own.filter((l) => names(r).includes(l.resource)).map((l) => openCall(db, l, call, known)).find(Boolean);
       if (!open?.last) return false;
+      if (r.due === CHECK_DUE) return open.alone && open.since !== 'never' && !stop.signal.aborted && r.key === boot?.target.key;
       return r.due === 0 ? r.booted_at >= open.since : r.due === RESTART_DUE && open.goes && r.key === boot?.target.key;
     };
     // In one transaction, or a take that is still probing joins a boot that has just been given up. The devices this call has to end stay
@@ -446,9 +448,7 @@ async function main(argv: string[]): Promise<number> {
     // An orphan's claim is a lease of its own, which shutdownRows below gives up with the record.
     const ended = emulators.filter((e) => e.proc && !orphans.some((o) => o.key === e.row.key)).map((e) => e.row);
     // A shutdown that fails keeps its row (due), so reap ends the device later. endEmulator has waited for these emulators.
-    // A give during the boot can have renamed the row after another lease of the owner, and reap leaves a device with a leased name alone:
-    // the row goes back under the name this call booted it by.
-    const others = ending.filter((r) => !ended.includes(r)).map((r) => (same(r, boot?.row) ? boot!.row! : r));
+    const others = ending.filter((r) => !ended.includes(r));
     if (others.length) shutdownRows(db, others, io(), deps.now(), 0);
     judged(() => {
       for (const r of ended) db.prepare('DELETE FROM booted WHERE key = ? AND booted_at = ? AND due = 1').run(r.key, r.booted_at);
@@ -491,7 +491,8 @@ async function main(argv: string[]): Promise<number> {
     return found;
   };
   try {
-    if (cmd === 'take' || cmd === 'give' || cmd === 'doctor') reapIdle(false);
+    const namesOfWord = cmd === 'give' ? giveNames(rest) : undefined;
+    const reaped = cmd === 'take' || cmd === 'give' || cmd === 'doctor' ? reapIdle(false) : [];
     switch (cmd) {
       case 'take': {
         const inv = withDevices(rest);
@@ -515,15 +516,16 @@ async function main(argv: string[]): Promise<number> {
       case 'give': {
         const explicit = values.run !== undefined || values.checkout !== undefined || values.human;
         const by = values.force && !explicit ? null : owner(true);
-        // Before the lock: the one may ask adb, the other ps.
-        const namesOfWord = giveNames(rest);
-        thisProcess();
+        thisProcess(); // before the lock, because it may ask ps
         // One transaction: a dibs that stops between the two would leave a device with neither a lease nor an idle time.
-        const { given, claimed } = again(() => tx(db, () => {
+        const { given, claimed, names } = again(() => tx(db, () => {
+          const leased = db.prepare('SELECT resource, key FROM leased_devices').all() as { resource: string; key: string }[]; // goes with the leases
           const given = give(db, by, rest, values.force, namesOfWord);
-          return { given, claimed: afterGive(db, given, values['keep-booted'], deps.now()) };
+          const names = given.flatMap((l) => [l.resource, ...leased.filter((d) => d.resource === l.resource).map((d) => d.key)]);
+          return { given, claimed: afterGive(db, given, values['keep-booted'], deps.now()), names };
         }));
-        const shut = claimed.length ? shutdownRows(db, claimed, io(), deps.now()) : [];
+        // The reap above may have ended a device under a lease given here, after a failed boot. One it could not end is tried again below.
+        const shut = [...reaped.filter((r) => r.ok && names.includes(r.resource)), ...(claimed.length ? shutdownRows(db, claimed, io(), deps.now()) : [])];
         out({ leases: given, ...(shut.length && { shutdown: shut }) });
         if (shut.some((r) => !r.ok)) throw new MachineError('probe-failed', `could not shut down: ${shut.filter((r) => !r.ok).map((r) => `${r.resource} (${r.error})`).join('; ')}`, shut);
         return 0;

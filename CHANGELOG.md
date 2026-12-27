@@ -203,6 +203,9 @@ All notable changes to this project are documented here. The format follows
   device that dibs refuses.
 - The Claude Code hook now refuses a boot by hand in loops and conditions, in `{ }`, after `!` or a single `&`, behind
   `timeout`, `xargs`, `arch` and similar wrappers, in a `bash -c` or `sh -c` string, and as `simctl bootstatus -b`.
+- When a `take --boot` of a device you already hold fails and the shutdown after it fails too, the next `take`, `give`, `doctor` or `reap`
+  tries the shutdown again, and your lease stays. Before, these calls skipped the device, and your next `take --boot` exited 0 with a
+  device whose boot had failed. While the shutdown goes on failing, `take --boot` now waits until the device has booted, or exits 13.
 
 ### Changed
 

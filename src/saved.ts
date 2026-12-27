@@ -5,7 +5,7 @@ import type { Device } from './inventory.ts';
 import { MachineError } from './errors.ts';
 import { avdNameOf, type BootIo } from './boot.ts';
 import { avdDir, readText } from './discover.ts';
-import { bootRows, type BootRow } from './lifecycle.ts';
+import { CHECK_DUE, bootRows, type BootRow } from './lifecycle.ts';
 import { deviceLease, type Owner } from './registry.ts';
 
 // The state `dibs save` writes and `--boot --saved` loads, one per way dibs starts an emulator: without a window it renders
@@ -64,7 +64,7 @@ export function save(db: DatabaseSync, devices: Device[], owner: Owner, io: Boot
   if (lease.owner_type !== owner.type || lease.owner_id !== owner.id) throw new MachineError('not-owner', `not yours: ${lease.resource} (${lease.owner_type} ${lease.owner_id})`, [lease]);
   if (d.platform !== 'android' || d.type !== 'sim') throw new Error(`save is for Android emulators only: ${d.id} is not one`);
   const notBooted = (why: string) => new MachineError('not-booted', `cannot save ${d.id}: ${why}`, { resource: d.id });
-  const row = bootRows(db).find((r) => r.key === d.avd && r.due === 0);
+  const row = bootRows(db).find((r) => r.key === d.avd && (r.due === 0 || r.due === CHECK_DUE));
   const started = row && startOf(db, row);
   if (!row || !started) throw notBooted('dibs did not start the emulator it would save: give it back, then take it with --boot');
   const serial = row.serial!;
