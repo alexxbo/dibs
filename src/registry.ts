@@ -1129,11 +1129,13 @@ export function adopt(db: DatabaseSync, inv: Inventory, owner: Owner, id: string
   return probeAndLock(db, deps, new Set([key]), check, probe, (booted, deps) => {
     const l = leaseOf();
     const name = answerName(db, d, l);
-    // The answer says that the holder keeps the device as it runs, so no reap may end it from here on.
-    if (l) db.prepare('UPDATE booted SET idle_since = NULL, due = ? WHERE key = ? AND due = 1').run(CHECK_DUE, key);
+    if (l) {
+      // The answer says that the holder keeps the device as it runs, so no reap may end it from here on, nor a call under this lease that fails.
+      db.prepare('UPDATE booted SET idle_since = NULL, due = ? WHERE key = ? AND due = 1').run(CHECK_DUE, key);
+      answer(db, l.resource, deps);
+    }
     if (l?.resource === name) {
       noteDevice(db, name, key);
-      answer(db, name, deps);
       return l;
     }
     if (!l) {

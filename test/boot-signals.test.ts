@@ -12,6 +12,7 @@ import { openRegistry } from '../src/registry.ts';
 import { bothWaitFor, cli, cliHome, doomedWorktree, errorJson, expectExit, json, stubLifecycle, until } from './helpers.ts';
 
 const SIM = '7DFC7024-088F-46B6-80D2-15216D206FA6'; // a simulator of the recorded list
+const OTHER_SIM = '50A1EA9F-EFD4-4E30-93F4-8450964E97D8'; // and one more
 const SERIAL = 'emulator-5554';
 // Devices listed here need no discovery. The budget is fixed because half of a small CI machine's memory refuses these boots.
 const INVENTORY = `limits: {memory_budget_gb: 18, boot_timeout_sec: 60}
@@ -466,6 +467,21 @@ test('a call that ends before its devices are ready, while another call of its o
       interrupted(await first.signal('SIGTERM'), 143);
       assert.deepEqual(await m.leases(), [['sim', 'x']]);
       assert.deepEqual([m.tools.booted(), m.tools.emus()], [[SIM], {}]);
+    }),
+
+    // Source: README, a call that fails leaves the devices that a second call of its owner got. After the ids changed places, the
+    // adopt answers with a second lease, and the first call has its own.
+    t.test('SIGTERM: the simulator an adopt was answered with stays on, also when its id changed places with the one of another owner', async () => {
+      const m = machine();
+      const pins = (sim: string, tab: string) => writeFileSync(join(m.home, 'inventory.yaml'), `${INVENTORY.replace(SIM, sim)}  - {id: tab, platform: ios, type: sim, udid: ${tab}}\n`);
+      pins(SIM, OTHER_SIM);
+      expectExit(await m.dibs('take', 'tab', '--run', 'a'), 0);
+      const first = await waitingForEmulator(m, 'take', 'sim', 'emu', '--boot', '--run', 'x');
+      pins(OTHER_SIM, SIM);
+      expectExit(await m.dibs('adopt', 'tab', '--run', 'x'), 0);
+      interrupted(await first.signal('SIGTERM'), 143);
+      assert.deepEqual([m.tools.booted(), m.tools.emus()], [[SIM], {}]);
+      assert.deepEqual((await m.leases()).filter(([name]: string[]) => name === SIM), [[SIM, 'x']]);
     }),
 
     // Source: the take exited 0 although the run had shut its simulator down and given the lease back.
