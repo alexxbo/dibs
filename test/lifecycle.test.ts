@@ -547,6 +547,39 @@ test('after its id changed places with the one of another owner, an adopt of an 
   assert.deepEqual(p.targets, [{ ...TARGET, restart: true }]);
 });
 
+// Source: README, take --boot restarts an emulator its last holder left running. After an id had moved to such an emulator in inventory.yaml,
+// the owner that held the id for another device got it as it ran, with the apps of the run that had left it. dibs 0.3.0 recorded no device.
+for (const by of ['this dibs', 'dibs 0.3.0']) {
+  test(`a take --boot of an id that moved restarts the emulator another run left there, once, when the owner's lease is one of ${by}`, () => {
+    const { db, deps } = setup();
+    const [a, b] = [{ type: 'run', id: 'a' }, { type: 'run', id: 'b' }] as const;
+    takeAndStart(db, b, ['pixel-emu-2'], deps);
+    afterGive(db, give(db, b, [], false), true, deps.now());
+    takeAndStart(db, a, ['pixel-emu'], { ...deps, booted: () => new Set(['pixel_avd_2']) });
+    if (by === 'dibs 0.3.0') db.exec('DELETE FROM leased_devices');
+    const both = { ...deps, booted: () => new Set(['pixel_avd', 'pixel_avd_2']) };
+    const [first, retry] = [plan(), plan()];
+    const target = { resource: 'pixel-emu', platform: 'android', key: 'pixel_avd_2', serial: 'emulator-5554', port: 5554 };
+    take(db, exchanged, a, ['pixel-emu'], null, both, first);
+    assert.deepEqual(first.targets, [{ ...target, restart: true }]);
+    db.exec('UPDATE booted SET due = 0'); // the restart has begun
+    take(db, exchanged, a, ['pixel-emu'], null, both, retry);
+    assert.deepEqual(retry.targets, [{ ...target, resume: true }]);
+  });
+}
+
+// Source: README, a device you hold that already runs is left alone. Up to 0.2.2 dibs recorded no device with a lease, and a take by a pin that
+// was added later gave the boot record the name of the pin, while the lease kept the AVD name.
+test('a take --boot leaves an emulator running that its owner holds by its AVD name under a lease of dibs 0.2.2', () => {
+  const { db, deps } = setup();
+  const a = { type: 'run', id: 'a' } as const;
+  takeAndStart(db, a, ['pixel_avd'], deps, { ...inv, devices: [{ id: 'pixel_avd', platform: 'android', type: 'sim', avd: 'pixel_avd' }] });
+  db.exec("DELETE FROM leased_devices; UPDATE booted SET resource = 'pixel-emu'");
+  const p = plan();
+  take(db, inv, a, ['pixel-emu'], null, { ...deps, booted: () => new Set(['pixel_avd']) }, p);
+  assert.deepEqual(p.targets, [{ resource: 'pixel_avd', platform: 'android', key: 'pixel_avd', serial: 'emulator-5554', port: 5554, resume: true }]);
+});
+
 // Source: README, the lease of a failed boot stays with its owner until the device is down. That lease is no boot to wait for.
 test('a take --boot of the new id starts the emulator again while a failed call of its owner shuts it down under the old one', () => {
   const { db, deps } = setup();
