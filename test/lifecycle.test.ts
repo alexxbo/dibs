@@ -476,6 +476,43 @@ test('a take --boot killed before it restarted a left-running emulator plans the
   assert.deepEqual(ended.targets, [RESTART]);
 });
 
+// Source: README, a device you hold that already runs is left alone. After its id was renamed in inventory.yaml, a take --boot of the new
+// one ended the emulator its owner held under the old one, with the app that ran in it.
+const renamed = { ...inv, devices: inv.devices.map((d) => (d.avd === 'pixel_avd' ? { ...d, id: 'warm-emu' } : d)) };
+
+test('a take --boot of the new id of an emulator its owner holds under the old one leaves it running, also while it still boots', () => {
+  for (const running of [['pixel_avd'], []]) {
+    const { db, deps } = setup();
+    const a = { type: 'run', id: 'a' } as const;
+    takeAndStart(db, a, ['pixel-emu'], deps);
+    const p = plan();
+    take(db, renamed, a, ['warm-emu'], null, { ...deps, booted: () => new Set(running) }, p);
+    assert.deepEqual(p.targets, [{ resource: 'warm-emu', platform: 'android', key: 'pixel_avd', serial: 'emulator-5554', port: 5554, resume: true }]);
+  }
+});
+
+// Source: README, the lease of a failed boot stays with its owner until the device is down. That lease is no boot to wait for.
+test('a take --boot of the new id starts the emulator again while a failed call of its owner shuts it down under the old one', () => {
+  const { db, deps } = setup();
+  const a = { type: 'run', id: 'a' } as const;
+  const [failed, next] = [plan({ call: '1:' }), plan({ call: '2:' })];
+  const own = take(db, inv, a, ['pixel-emu'], null, deps, failed);
+  claimBoot(db, failed.targets[0]!, own, failed.rows[0], deps.now());
+  db.exec('UPDATE booted SET due = 1');
+  take(db, renamed, a, ['warm-emu'], null, { ...deps, booted: () => new Set(['pixel_avd']) }, next);
+  assert.deepEqual(next.targets, [{ ...RESTART, resource: 'warm-emu' }]);
+});
+
+test('a take of the new id without --boot leaves the restart that its owner\'s take --boot of the old id still has to make', () => {
+  const { db, deps } = leftRunning();
+  const b = { type: 'run', id: 'b' } as const;
+  take(db, inv, b, ['pixel-emu'], null, deps, plan()); // killed before it restarted the emulator
+  take(db, renamed, b, ['warm-emu'], null, deps);
+  const retry = plan();
+  take(db, renamed, b, ['warm-emu'], null, deps, retry);
+  assert.deepEqual(retry.targets, [{ ...RESTART, resource: 'warm-emu' }]);
+});
+
 test('an emulator adopted, or taken without --boot, while its restart was still due is its holder\'s own: a later take --boot does not restart it', () => {
   for (const hold of ['adopt', 'take'] as const) {
     const { db, deps } = leftRunning();

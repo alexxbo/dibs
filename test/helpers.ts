@@ -184,13 +184,13 @@ export const until = async (what: string, done: () => boolean) => {
   assert.fail(`never happened: ${what}; dibs calls that ended meanwhile: ${answers.join(', ') || 'none'}`);
 };
 
-// Until two calls of one owner boot `resource`. dibs notes a call in the transaction in which it joins the boot of another one. The tools it
-// starts before that, such as discovery, do not show that it has joined.
-export const bothWaitFor = async (m: { home: string }, resource: string) => {
+// Until two calls of one owner boot a device: `ids` is its id, or both ids when it was renamed in between. dibs notes a call in the transaction
+// in which it joins the boot of another one. The tools it starts before that, such as discovery, do not show that it has joined.
+export const bothWaitFor = async (m: { home: string }, ...ids: string[]) => {
   const db = openRegistry(m.home);
   try {
-    const calls = db.prepare('SELECT count(*) AS n FROM open_calls WHERE resource = ?');
-    await until(`two calls boot ${resource}`, () => (calls.get(resource) as { n: number }).n === 2);
+    const calls = db.prepare(`SELECT count(*) AS n FROM open_calls WHERE resource IN (${ids.map(() => '?')})`);
+    await until(`two calls boot ${ids}`, () => (calls.get(...ids) as { n: number }).n === 2);
   } finally {
     db.close();
   }

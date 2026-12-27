@@ -505,6 +505,17 @@ export function openCall(db: DatabaseSync, l: Lease, call: string, deps: Pick<De
   return { since: own.since, last: !others.some(boots), goes: own.gives === 1 && !others.length };
 }
 
+// After a rename of its id in inventory.yaml an owner can hold a device under two leases, each with calls of its own. Only the calls of the
+// lease that names the boot record end the device. So the last call under the other lease (`resource`) passes its `since` on to them, or a
+// device it booted would run on after they have all failed. Calls of one lease share their `since` already. Nothing is passed on while the
+// device may be in use: the lease stands without its calls, a dibs run uses it, or there is a third lease, whose calls are not looked at.
+export const passOnSince = (db: DatabaseSync, resource: string, since: string): void => {
+  db.prepare(`UPDATE open_calls SET since = ? WHERE since > ? AND since <> 'never' AND gives = 1
+    AND resource NOT IN (SELECT resource FROM open_calls WHERE since = 'run')
+    AND resource IN (SELECT booted.resource FROM booted JOIN leased_devices USING (key) WHERE leased_devices.resource = ? AND booted_at >= ?
+      AND (SELECT count(*) FROM leased_devices AS held WHERE held.key = booted.key) = 2)`).run(since, since, resource, since);
+};
+
 // A call answers with these leases. One without a row of this call is not its own any more.
 export const answerCall = (db: DatabaseSync, leases: Lease[], call: string, deps: Pick<Deps, 'processStart' | 'runs'>): void => tx(db, () => {
   for (const { resource } of leases) {
@@ -550,7 +561,9 @@ export const endRun = (db: DatabaseSync, leases: Lease[], own: Lease[], call: st
   const others = otherCalls(db, l.resource, call, deps);
   db.prepare('UPDATE open_calls SET gives = 1 WHERE resource = ?').run(l.resource);
   if (others.every(boots)) db.prepare('UPDATE open_calls SET since = ? WHERE resource = ?').run(now.taken_at, l.resource);
-  return others.length ? [] : [now];
+  if (others.length) return [];
+  passOnSince(db, l.resource, now.taken_at);
+  return [now];
 })));
 
 // A base port takes the ports derived from it along: left behind, they would stand beside the pair of the owner's next take. The owner is
@@ -792,6 +805,13 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
       }
     }
 
+    // The leases the owner has on each device before this take: after a rename of its id in inventory.yaml also the one under the old id,
+    // which `mine` does not name. While a failed call shuts the device down under such a lease, there is no boot to wait for.
+    const heldAs = new Map(sims.map((d) => {
+      const known = recordedOn(db, d).filter((l) => same(l, owner) && !ending(db, l, deps)).map((l) => l.resource);
+      return [d.id, [...new Set([...mine.filter((n) => n === d.id), ...known])]];
+    }));
+
     if (saved) {
       for (const d of named.map((n) => devices.get(n)!)) {
         if (!emulator(d)) throw new Error(`--saved is for Android emulators only: ${d.id} is not one`);
@@ -801,7 +821,7 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
     }
 
     const now = deps.now();
-    if (plan?.boot) planBoots(db, inv, sims, mine, booted, running, uncounted, deps, plan, consolePorts, now);
+    if (plan?.boot) planBoots(db, inv, sims, heldAs, booted, running, uncounted, deps, plan, consolePorts, now);
     const out: Lease[] = [];
     const add = (resource: string, base: number | null) => {
       const l = insertLease(db, { resource, owner_type: owner.type, owner_id: owner.id, note, taken_at: now, base_port: base }, deps);
@@ -817,7 +837,7 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
     // A device dibs booted that is held again is no longer idle.
     for (const d of sims) {
       // A holder's own mark stays when it takes the device again without --boot: another call of it may be restarting it now.
-      const own = mine.includes(d.id) && rows.some((r) => r.key === simKey(d) && r.due === RESTART_DUE);
+      const own = heldAs.get(d.id)!.length > 0 && rows.some((r) => r.key === simKey(d) && r.due === RESTART_DUE);
       const due = own || plan?.targets.some((t) => t.restart && t.key === simKey(d)) ? RESTART_DUE : 0;
       db.prepare('UPDATE booted SET idle_since = NULL, due = CASE due WHEN ? THEN due ELSE ? END, resource = ? WHERE key = ?').run(START_DUE, due, d.id, simKey(d)!);
     }
@@ -855,12 +875,12 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
 // Decides which of the leased simulators and emulators must be booted, refuses a boot past the cap or the memory
 // budget, and writes a row per target (with an emulator's console port) so the boot is accounted for from its start.
 function planBoots(
-  db: DatabaseSync, inv: Inventory, sims: Device[], mine: string[], booted: Set<string>, probed: Set<string>, uncounted: Uncounted, deps: Deps,
+  db: DatabaseSync, inv: Inventory, sims: Device[], heldAs: Map<string, string[]>, booted: Set<string>, probed: Set<string>, uncounted: Uncounted, deps: Deps,
   plan: BootPlan, listening: () => Set<number>, now: string,
 ): void {
   // A device whose row is within its boot window may still be booting for an earlier call of this owner (a retry after a
-  // command timeout): wait for it instead of starting it a second time. An emulator that already runs under a lease this
-  // take created was used by the holder before, whose apps still run in it: that one is restarted.
+  // command timeout): wait for it instead of starting it a second time. An emulator that already runs and that this owner did
+  // not hold before this take was used by the holder before, whose apps still run in it: that one is restarted.
   // A row whose shutdown has begun (due 1) is no boot in progress: without a running device it counts for nothing here.
   const rows = new Map(bootRows(db).filter((r) => r.due !== 1 || booted.has(r.key)).map((r) => [r.key, r]));
   const age = (r: { booted_at: string }) => Date.parse(now) - Date.parse(r.booted_at);
@@ -868,7 +888,7 @@ function planBoots(
   for (const d of sims) {
     const r = rows.get(simKey(d)!);
     if (plan.saved) {
-      const target = savedTarget(db, d, r, mine.includes(d.id), booted.has(simKey(d)!), !!r && r.due !== START_DUE && age(r) < plan.limits.boot_timeout_sec * 1000, plan.saved.mode, plan.call, deps);
+      const target = savedTarget(db, d, r, heldAs.get(d.id)!, booted.has(simKey(d)!), !!r && r.due !== START_DUE && age(r) < plan.limits.boot_timeout_sec * 1000, plan.saved.mode, plan.call, deps);
       if (target) {
         planned.add(target.key);
         plan.targets.push(target);
@@ -877,7 +897,7 @@ function planBoots(
     }
     if (!r || r.due === START_DUE) continue;
     const young = age(r) < plan.limits.boot_timeout_sec * 1000;
-    const left = r.due === RESTART_DUE || (young && d.platform === 'android' && booted.has(r.key) && !mine.includes(d.id));
+    const left = r.due === RESTART_DUE || (young && d.platform === 'android' && booted.has(r.key) && !heldAs.get(d.id)!.length);
     if (!left && !(young && (d.platform === 'android' || booted.has(r.key)))) continue;
     planned.add(r.key);
     plan.targets.push({ resource: d.id, platform: r.platform, key: r.key, serial: r.serial, port: r.port, ...(left ? { restart: true } : { resume: true }) });
@@ -918,10 +938,10 @@ function planBoots(
 // again. A restore another call of this owner is still making is joined, and while a run or a boot of the owner uses the emulator
 // otherwise, the call is busy: a restart would take it from under them. A run that surrounds this call (deps.runs) is waiting for it.
 function savedTarget(
-  db: DatabaseSync, d: Device, r: BootRow | undefined, mine: boolean, running: boolean, starting: boolean, mode: Mode, call: string | undefined, deps: Deps,
+  db: DatabaseSync, d: Device, r: BootRow | undefined, heldAs: string[], running: boolean, starting: boolean, mode: Mode, call: string | undefined, deps: Deps,
 ): BootTarget | null {
   if (!running && !starting && r?.due !== RESTART_DUE) return null;
-  const others = mine ? otherCalls(db, d.id, call, deps).filter((c) => !deps.runs?.includes(c.call)) : [];
+  const others = heldAs.flatMap((lease) => otherCalls(db, lease, call, deps).filter((c) => !deps.runs?.includes(c.call)).map((c) => ({ ...c, lease })));
   if (others.length) {
     const target = r && { resource: d.id, platform: r.platform, key: r.key, serial: r.serial, port: r.port };
     const booting = others.every(boots);
@@ -929,7 +949,7 @@ function savedTarget(
     if (target && booting && starting && start?.mode === mode && start.restored === RESTORING) return { ...target, resume: true };
     // Planned and not started yet: of the calls that restart it, endLeftRunning lets one.
     if (target && booting && r.due === RESTART_DUE) return { ...target, restart: true };
-    const l = db.prepare('SELECT * FROM leases WHERE resource = ?').get(d.id) as Lease;
+    const l = db.prepare('SELECT * FROM leases WHERE resource = ?').get(others[0]!.lease) as Lease;
     throw new MachineError('busy', `busy: ${holder(l)} is used by another dibs run or boot of its owner`, [l]);
   }
   // Listed by adb or not, an emulator marked for a restart may still be ending: endLeftRunning waits for that.

@@ -123,6 +123,12 @@ All notable changes to this project are documented here. The format follows
   after a rename its variable has the new name. A lease that an older dibs took has no device on record, so its id still tells the device,
   unless the lease of another owner tells it more surely: by its record, or by the udid, AVD name, serial or listed id of that device. When
   both leases have only an id that moved, dibs cannot tell: give such leases back before you change the file.
+- After you rename the pin or `devices:` id of an emulator you hold in `inventory.yaml`, a `take --boot` or `run --boot` of the new id leaves the
+  emulator running, or waits for it while it still boots. Before, dibs ended it and started it again when it had booted it within
+  `limits.boot_timeout_sec`, and your open app was gone. With `--saved`, such a call is now busy while another run or boot of yours uses the
+  emulator; before, it restored the saved state under that run. A `take` of the new id without `--boot` no longer cancels a restart that
+  another call of yours is making. When overlapping calls use the old and the new id and all of them fail, the last one now also shuts down a
+  simulator that the first one booted; before, it ran on until `limits.idle_minutes` had passed.
 - `dibs devices` prints a new field, `alias`, for a listed device with a pin, and its `id` is now the listed id, not the pin.
 - After a pin or a `devices:` id is renamed in `inventory.yaml` while its device is leased, `dibs devices` shows that lease on the device, and
   `dibs doctor` no longer says that the device is booted without a lease. `dibs give` finds the lease by the new id, the udid, AVD name
