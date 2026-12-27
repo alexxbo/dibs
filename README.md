@@ -275,7 +275,8 @@ udid, AVD name or serial.
 the owner that gives them back. `--force` without `--run`, `--checkout` or `--human` has no owner, so it needs the device or port
 itself. If more of your leases match than you named, `give` exits 1, names them and gives nothing back. After
 `dibs take ios:iphone ios:iphone`, give both back with `dibs give ios:iphone ios:iphone`, or name one by its id. When you moved a pin
-to another device and took it again, one lease holds both devices: a `give` of only the first one also exits 1 and names the lease.
+to another device and took it again, one lease holds both devices: a `give` of only one of them also exits 1 and names the lease, which
+you give back by its own name.
 
 A process owner is the parent of `dibs`, which is usually a shell. A tool that runs each command in a fresh shell
 should use `--run <id>` or work inside a git worktree. Outside git, a `dibs` call inside `$(...)` or in the background can

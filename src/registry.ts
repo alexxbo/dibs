@@ -398,6 +398,10 @@ export const holdings = (db: DatabaseSync, owner: Owner): { resource: string; ke
 // moved to another device.
 export const heldByOther = (db: DatabaseSync, owner: Owner, name: string): boolean =>
   !!db.prepare('SELECT 1 FROM leases LEFT JOIN leased_devices USING (resource) WHERE coalesce(key, resource) = ? AND NOT (owner_type = ? AND owner_id = ?)').get(name, owner.type, owner.id);
+// The devices recorded with a lease: none for a port, for a listed phone without a serial, and for a lease of an older dibs until
+// dropMovedNames finds a device booted under its name.
+export const recordedDevices = (db: DatabaseSync, resource: string): string[] =>
+  (db.prepare('SELECT key FROM leased_devices WHERE resource = ?').all(resource) as { key: string }[]).map((r) => r.key);
 // The leases that LEASED_DEVICES has for a device, whatever their names.
 const recordedOn = (db: DatabaseSync, d: Device) =>
   db.prepare('SELECT leases.* FROM leases JOIN leased_devices USING (resource) WHERE key = ? ORDER BY resource').all(keyOf(d) ?? '') as Lease[];
@@ -937,15 +941,15 @@ export async function takeWaiting(
 // Owner gives back its own leases; no resources means all of them (the `if: always()` step of a run).
 // `force` is the human releasing a lease of an unknown owner when its owner cannot give it back.
 // An id that holds no lease is an error and nothing is released: a typo must not pass for success.
-// `namesOf`: every name of the devices a word names or matches, since a lease is stored under one of them and take accepts them all.
+// `namesOf`: every name of the devices a word names or matches. A lease is found by the devices recorded with it, since its name can stand for
+// another device by now, and by its own name only when it has none recorded.
 // A word that leaves the choice to dibs, such as a class or `port`, means only leases of the owner. When more of them match than the words
 // name, nothing is released: the one that dibs would pick can be the device its owner still works on. The same holds for a lease of several
-// devices (LEASED_DEVICES) that the words reach only by some of them: all its devices would go.
+// devices (LEASED_DEVICES) when the words are not its name and reach only some of them: all its devices would go.
 export function give(db: DatabaseSync, owner: Owner | null, resources: string[], force: boolean, namesOf: (word: string) => string[] = () => []): Lease[] {
   return tx(db, () => {
     const get = db.prepare('SELECT * FROM leases WHERE resource = ?');
-    const keys = db.prepare('SELECT key FROM leased_devices WHERE resource = ?');
-    const devicesOf = (l: Lease) => (keys.all(l.resource) as { key: string }[]).map((r) => r.key);
+    const bootedAs = db.prepare('SELECT key FROM booted WHERE resource = ?');
     let targets: Lease[];
     if (resources.length === 0) {
       if (!owner || force) throw new Error('name the resources, or an owner without --force');
@@ -957,7 +961,11 @@ export function give(db: DatabaseSync, owner: Owner | null, resources: string[],
       const matches = (word: string): Lease[] => {
         const names = namesOf(word);
         for (const n of names) asked.add(n);
-        return leases.filter((l) => [l.resource, ...devicesOf(l)].some((n) => names.includes(n)));
+        return leases.filter((l) => {
+          const devices = recordedDevices(db, l.resource);
+          const known = devices.length ? devices : [l.resource, ...(bootedAs.all(l.resource) as { key: string }[]).map((r) => r.key)];
+          return known.some((n) => names.includes(n));
+        });
       };
       const choose = (word: string): Lease[] => {
         const own = leases.filter(mine);
@@ -1002,7 +1010,7 @@ export function give(db: DatabaseSync, owner: Owner | null, resources: string[],
         if (foreign.length) throw new MachineError('not-owner', `not yours: ${foreign.map(holder).join(', ')}`, foreign);
       }
       for (const l of targets) {
-        const unasked = asked.has(l.resource) ? [] : devicesOf(l).filter((k) => !asked.has(k));
+        const unasked = resources.includes(l.resource) ? [] : recordedDevices(db, l.resource).filter((k) => !asked.has(k));
         if (unasked.length) throw new Error(`the lease ${l.resource} also holds ${unasked.join(', ')}: name ${l.resource} to give back all its devices`);
       }
     }

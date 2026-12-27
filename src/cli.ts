@@ -9,7 +9,7 @@ import { probeDeadline, type Platform } from './devices.ts';
 import { bootedSims, listeningPorts, runningEmulators } from './devices.ts';
 import { EXIT, MachineError } from './errors.ts';
 import { Interrupted, catchSignals, pause, signalsSeen } from './interrupt.ts';
-import { RUNS_ENV, adopt, answerCall, devices, endCall, endRun, give, heldByOther, holdings, holds, leasedSince, list, noteCommand, openCall, openRegistry, prune, realDeps, startRun, take, takeWaiting, tx, withStarts, type BootPlan, type Deps, type Lease } from './registry.ts';
+import { RUNS_ENV, adopt, answerCall, devices, endCall, endRun, give, heldByOther, holdings, holds, leasedSince, list, noteCommand, openCall, openRegistry, prune, realDeps, recordedDevices, startRun, take, takeWaiting, tx, withStarts, type BootPlan, type Deps, type Lease } from './registry.ts';
 import { bootDevice, endEmulator, endableBySerial, realBootIo, type BootIo, type BootTarget, type EmulatorProcess } from './boot.ts';
 import { RESTART_DUE, START_DUE, afterGive, bootRows, capWarnings, claimBoot, claimForShutdown, emulatorLog, endLeftRunning, reap, rowOf, shutdownRows, thisProcess, type BootRow } from './lifecycle.ts';
 import { simulatorHygiene } from './hygiene.ts';
@@ -308,10 +308,15 @@ async function main(argv: string[]): Promise<number> {
     }
     const classes = parts.filter(isClassSelector);
     const found = classes.length ? withDevices(classes).devices : [];
+    // Without the name a device was booted under: the file can have it on another device by now, and the two would count as one.
+    const booted = () => bootRows(db).map((r) => ({ ...r, resource: r.key }));
     return (word) => partsOf(word).flatMap((part) => {
-      if (isClassSelector(part)) return resolve(found, part).flatMap((d) => [d.id, ...namesOf(inv(), bootRows(db), keyOf(d) ?? d.id)]);
+      if (isClassSelector(part)) return resolve(found, part).flatMap((d) => [d.id, ...namesOf(inv(), booted(), keyOf(d) ?? d.id)]);
+      // The name of a lease means that lease here too, as when it is the whole word, whatever device the file has under it now.
+      const held = recordedDevices(db, part);
+      if (held.length) return held;
       const avd = [...running].find(([, serial]) => serial === part)?.[0];
-      return namesOf(inv(), avd ? [] : bootRows(db), avd ?? part);
+      return namesOf(inv(), avd ? [] : booted(), avd ?? part);
     });
   };
   // Boots what a take planned. A call that fails, or gets a signal before the end, shuts down what it started and gives back what it

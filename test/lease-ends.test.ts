@@ -7,10 +7,12 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, w
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { namesOf } from '../src/catalog.ts';
 import { doctor } from '../src/doctor.ts';
 import { mountPoint, pathExists } from '../src/owner.ts';
 import { give, list, openRegistry, realDeps, take } from '../src/registry.ts';
 import { cli, cliHome, cliPath, expectExit, INVENTORY_YAML, inv, json, scratch, setup, stubDiscovery, stubLifecycle, stubTools, until } from './helpers.ts';
+import { holders, machine, withBudget } from './machine.ts';
 
 const fixture = (name: string) => readFileSync(fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url)), 'utf8');
 const SE = '7DFC7024-088F-46B6-80D2-15216D206FA6';
@@ -218,22 +220,62 @@ test('give finds a lease by its device after the pin was renamed, and gives back
   }
 });
 
-// Source: CHANGELOG, a lease whose pin was moved and taken again keeps both devices until it is given back.
-test('give of one device of a lease that holds two gives nothing back, and names the lease', async () => {
-  const { home, env, dibs } = pinned();
-  expectExit(await dibs(['take', 'ci-phone', '--run', 'a']), 0);
-  writeFileSync(join(home, 'inventory.yaml'), `pin: {second: ${SE}, ci-phone: Pixel_10}\n`);
-  expectExit(await dibs(['take', 'ci-phone', '--run', 'a']), 0);
-  for (const more of [['--run', 'a'], ['--force']]) {
-    const part = await dibs(['give', 'second', ...more]);
-    expectExit(part, 1);
-    assert.match(part.stderr, /the lease ci-phone also holds Pixel_10: name ci-phone/);
-  }
-  expectExit(await dibs(['give', 'second', '--run', 'b']), 4);
-  assert.deepEqual(await resources(home, env), ['ci-phone']);
-  writeFileSync(join(home, 'inventory.yaml'), `pin: {second: ${SE}, third: Pixel_10}\n`);
-  expectExit(await dibs(['give', 'second', 'third', '--run', 'a']), 0);
-  assert.deepEqual(await resources(home, env), []);
+// Source: CHANGELOG, a lease whose pin was moved and taken again keeps both devices until it is given back. When dibs booted the first one, the
+// boot record still has that device under the pin, which now names the second.
+const MOVED = withBudget('pin: {second: Pixel_10, droid: Medium_Tablet}\n');
+for (const boot of [[], ['--boot', '--headless']]) {
+  test(`give of one device of a lease that holds two gives nothing back, and names the lease${boot.length ? ', when dibs booted a device' : ''}`, async () => {
+    const m = machine('pin: {droid: Pixel_10}\n');
+    expectExit(await m.dibs(['take', 'droid', ...boot, '--run', 'a']), 0);
+    writeFileSync(join(m.home, 'inventory.yaml'), MOVED);
+    expectExit(await m.dibs(['take', 'droid', '--run', 'a']), 0);
+    for (const [args, other] of [
+      [['second', '--run', 'a'], 'Medium_Tablet'], [['second', '--force'], 'Medium_Tablet'], [['Medium_Tablet', '--run', 'a'], 'Pixel_10'], [['android:tablet', '--run', 'a'], 'Pixel_10'],
+    ] as const) {
+      const part = await m.dibs(['give', ...args]);
+      expectExit(part, 1);
+      assert.match(part.stderr, new RegExp(`the lease droid also holds ${other}: name droid`));
+    }
+    expectExit(await m.dibs(['give', 'second', '--run', 'b']), 4);
+    assert.deepEqual(await holders(m), ['droid a']);
+    expectExit(await m.dibs(['give', 'second', 'Medium_Tablet', '--run', 'a']), 0);
+    assert.deepEqual(await holders(m), []);
+  });
+}
+
+// Source: after a pin moved to another device, a give of the first device freed the lease of the second too, with --force that of another run.
+test('give after a pin moved to a device that another run holds gives back only the lease of the device it names', async () => {
+  const m = machine('pin: {droid: Pixel_10}\n');
+  expectExit(await m.dibs(['take', 'droid', '--boot', '--headless', '--run', 'a']), 0);
+  expectExit(await m.dibs(['take', 'Medium_Tablet', '--run', 'b']), 0);
+  writeFileSync(join(m.home, 'inventory.yaml'), MOVED);
+  expectExit(await m.dibs(['give', 'second', '--force']), 0);
+  assert.deepEqual(await holders(m), ['Medium_Tablet b']);
+});
+
+// Source: as above; a lease under a pin was also given back by the device that the pin names now.
+test('give after two pins changed places means the device each lease was taken for, and a lease by its own name', async () => {
+  const m = machine('pin: {droid: Pixel_10, tab: Medium_Tablet}\n');
+  expectExit(await m.dibs(['take', 'droid', 'tab', '--run', 'a']), 0);
+  writeFileSync(join(m.home, 'inventory.yaml'), withBudget('pin: {tab: Pixel_10, droid: Medium_Tablet}\n'));
+  expectExit(await m.dibs(['give', 'android:tablet', '--run', 'a']), 0);
+  assert.deepEqual(await holders(m), ['droid a']);
+  expectExit(await m.dibs(['give', 'Medium_Tablet', '--run', 'a']), 9);
+  assert.deepEqual(await holders(m), ['droid a']);
+  expectExit(await m.dibs(['give', 'droid|no-such-avd', '--run', 'a']), 0);
+  assert.deepEqual(await holders(m), []);
+});
+
+// Source: versions share one registry, and before leased_devices a give by the new id worked for a device that dibs had booted.
+test('give finds the lease of an older dibs, which has no recorded device, by the device it booted', async () => {
+  const m = machine('pin: {droid: Pixel_10}\n');
+  expectExit(await m.dibs(['take', 'droid', '--boot', '--headless', '--run', 'a']), 0);
+  const db = openRegistry(m.home);
+  db.prepare('DELETE FROM leased_devices').run();
+  db.close();
+  writeFileSync(join(m.home, 'inventory.yaml'), withBudget('pin: {second: Pixel_10}\n'));
+  expectExit(await m.dibs(['give', 'second', '--run', 'a']), 0);
+  assert.deepEqual(await holders(m), []);
 });
 
 test('give still counts a held phone that is unplugged by now, by a|b and by its tag', async () => {
@@ -263,7 +305,7 @@ test('give refuses a word that more leases of the caller match than it names, an
   const a = { type: 'run', id: 'a' } as const;
   take(db, inv, a, ['iphone-16', 'pixel-emu', 'port', 'port'], null, deps);
   const both = ['iphone-16', 'pixel-emu'];
-  const names = (word: string) => ({ 'tag:ci': both, 'iphone-16|pixel-emu': both, 'ios:iphone': ['iphone-16'] })[word] ?? [];
+  const names = (word: string) => (({ 'tag:ci': both, 'iphone-16|pixel-emu': both, 'ios:iphone': ['iphone-16'] })[word] ?? []).flatMap((id) => namesOf(inv, [], id));
   const held = () => list(db, deps).map((l) => l.resource);
   assert.throws(() => give(db, a, ['ios:iphone', 'port'], false, names), /"port" matches 2 leases .*port:19000, port:19001/);
   assert.throws(() => give(db, a, ['tag:ci'], false, names), /iphone-16, pixel-emu/);
