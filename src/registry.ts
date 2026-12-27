@@ -336,9 +336,21 @@ export function sweep(db: DatabaseSync, deps: Pick<Deps, 'pathExists' | 'process
   for (const l of gone) del.run(l.resource);
   // A recorded device that no call has started is started only under its lease. Left behind, its row would pass for a device dibs booted.
   db.prepare('DELETE FROM booted WHERE due = ? AND resource NOT IN (SELECT resource FROM leases)').run(START_DUE);
+  renameRecords(db);
   // A device dibs booted for a dead owner keeps running; its idle time starts when the lease is swept.
   markIdle(db, gone.map((l) => l.resource), deps.now?.() ?? new Date().toISOString());
   return gone;
+}
+
+// A boot record has the name of one lease, and a give or a reap asks only whether that name is leased. An owner that renamed the id of a
+// device it holds and took it again holds it under both names. When the lease that names the record ends first, the record takes the name of
+// the other one, or the device is shut down under its owner. The holder of that lease has not left the device, so no idle time runs. A device
+// that no call has started was recorded for the ended lease only, so its record goes.
+// Runs in the transaction that deletes the leases, before anything looks a record up by its name.
+function renameRecords(db: DatabaseSync): void {
+  const held = 'resource NOT IN (SELECT resource FROM leases) AND key IN (SELECT key FROM leased_devices)';
+  db.prepare(`DELETE FROM booted WHERE due = ? AND ${held}`).run(START_DUE);
+  db.prepare(`UPDATE booted SET idle_since = NULL, resource = (SELECT resource FROM leased_devices WHERE key = booted.key) WHERE ${held}`).run();
 }
 
 const same = (l: Lease, o: Owner) => l.owner_type === o.type && l.owner_id === o.id;
@@ -485,6 +497,7 @@ export function drop(db: DatabaseSync, leases: Lease[]): Lease[] {
   const all = leases.flatMap((l) => [l, ...(derived.all(l.resource, l.owner_type, l.owner_id) as Lease[])]);
   const gone = [...new Map(all.map((l) => [l.resource, l])).values()];
   for (const l of gone) db.prepare('DELETE FROM leases WHERE resource = ?').run(l.resource);
+  renameRecords(db);
   return gone;
 }
 

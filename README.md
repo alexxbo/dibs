@@ -204,6 +204,7 @@ A device is named by its id (a simulator's udid, an AVD name, a phone's serial, 
 | `tag:<name>` | a device you tagged in `inventory.yaml` |
 
 Give back leases held under a `devices:` id or a pin before you remove or rename it in `inventory.yaml`.
+If you rename the id of a device you hold and take it again, you hold it under both ids, and dibs shuts it down only after you give both back.
 
 A class takes the first free match: your own lease, then a free device dibs booted, then a shut-down device, newest iOS
 runtime first. A device someone booted without a lease is skipped; `dibs adopt` leases it. A class matches simulators and emulators only; lease a

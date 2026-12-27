@@ -106,6 +106,10 @@ All notable changes to this project are documented here. The format follows
   got one device. A `take` or `adopt` under the new name is now also busy while another owner holds the device under the old one.
   When you move a pin to another device and take it again without a `give`, your lease now keeps both devices from other owners until you
   give it back.
+- A device that you hold under two ids, because you renamed its pin or `devices:` id in `inventory.yaml` and took it again, now keeps running
+  until you give both back. Before, a `give` of the new id or the end of a `dibs run --take` of it shut the device down, and after
+  `--keep-booted` the next `reap`, `take`, `give` or `doctor` past `limits.idle_minutes` did, although you still held the device under the
+  old id.
 - `dibs devices` prints a new field, `alias`, for a listed device with a pin, and its `id` is now the listed id, not the pin.
 - `run --pool constructor` no longer passes for a pool that `inventory.yaml` does not name, and `dibs devices` no longer
   prints `"tags": [null]` for a device named like a built-in property, such as an emulator called `constructor`.

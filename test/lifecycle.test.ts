@@ -521,6 +521,44 @@ for (const [state, keep, catalog, name] of [
   });
 }
 
+// Source: a device was shut down while run a still held it under the id it had before a rename in inventory.yaml: by the give of the new id,
+// or by reap after a give --keep-booted. 'by an older dibs': the record as that give left it, idle, before dibs looked for the other name.
+for (const [how, giveNew] of [
+  ['--keep-booted', (db, a) => afterGive(db, give(db, a, ['warm-sim'], false), true, '2026-11-16T10:00:00Z')],
+  ['and not --keep-booted', (db, a) => afterGive(db, give(db, a, ['warm-sim'], false), false, '2026-11-16T10:00:00Z')],
+  ['by an older dibs', (db) => {
+    db.exec("DELETE FROM leases WHERE resource = 'warm-sim'");
+    db.exec("UPDATE booted SET idle_since = '2026-11-16T10:00:00Z'");
+    return [];
+  }],
+] as [string, (db: DatabaseSync, a: Owner) => unknown[]][]) {
+  test(`a simulator held under its old and its new id, whose new id is given back ${how}, runs on until its owner gives the old one back too`, () => {
+    const { db, deps } = setup();
+    const a: Owner = { type: 'run', id: 'a' };
+    const running = new Set(['B7E4D21A-3C58-4F09-9D6E-1A2F8C40B7D3']);
+    const log: string[] = [];
+    const reapAt = (time: string) => reap(db, { ...DEFAULT_LIMITS, idle_minutes: 30 }, running, new Set(['ios']), io(log), time, alive);
+    takeAndStart(db, a, ['iphone-16'], deps);
+    take(db, pinnedSince, a, ['warm-sim'], null, { ...deps, booted: () => running });
+    assert.deepEqual(giveNew(db, a), []); // nothing to shut down
+    assert.deepEqual(reapAt('2026-11-16T11:00:00Z'), []);
+    afterGive(db, give(db, a, ['iphone-16'], false), true, '2026-11-16T12:00:00Z');
+    assert.deepEqual(reapAt('2026-11-16T12:29:59Z'), []); // the whole idle time counts from the last give
+    assert.deepEqual(log, []);
+    reapAt('2026-11-16T12:30:00Z');
+    assert.deepEqual(log, ['xcrun simctl shutdown B7E4D21A-3C58-4F09-9D6E-1A2F8C40B7D3']);
+  });
+}
+
+// Source: README, dibs give shuts down only what dibs started. Run a gives the new id back before its take --boot has started the simulator.
+test('a simulator held under its old and its new id that dibs planned to boot and never started is not shut down by either give', () => {
+  const { db, deps } = setup();
+  const a: Owner = { type: 'run', id: 'a' };
+  take(db, inv, a, ['iphone-16'], null, deps);
+  take(db, pinnedSince, a, ['warm-sim'], null, deps, plan());
+  for (const id of ['warm-sim', 'iphone-16']) assert.deepEqual(afterGive(db, give(db, a, [id], false), false, deps.now()), []);
+});
+
 // Source: README, a device dibs booted that nobody holds is shut down after limits.idle_minutes; one freed by doctor --fix ran on for good.
 test('an adopted simulator dibs booted whose old run lease doctor --fix frees is idle from then on, and reap ends it after the idle time', () => {
   const { db, deps, log, reapAt } = adopted();
