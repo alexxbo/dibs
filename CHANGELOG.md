@@ -152,7 +152,7 @@ All notable changes to this project are documented here. The format follows
 - A broken or hung `adb` no longer fails a call that only needs iOS devices, such as `take <udid>`, `adopt`, `env` and `devices`,
   and a broken `simctl` no longer fails one that only needs Android. `devices` and `env` name the platform they could not list:
   `env` adds a `warnings` list to its JSON, and `env --format sh` and `run --take` print it on stderr. `doctor` still checks the platform that
-  answers. `take --boot` still needs both platforms to count the running devices.
+  answers.
 - A tool that ignores SIGTERM is now ended at its time limit, and a `simctl` answer over 1 MiB is no longer reported as a timeout.
 - The first call after an upgrade exits 11, not 1 with a SQLite error, when the registry stays locked.
 - Outside git, a loaded Mac whose `ps` takes more than 5 seconds no longer refuses the call: the owner lookup waits up to 30 seconds.
