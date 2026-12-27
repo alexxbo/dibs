@@ -186,6 +186,10 @@ All notable changes to this project are documented here. The format follows
   and a broken `simctl` no longer fails one that only needs Android. `devices` and `env` name the platform they could not list:
   `env` adds a `warnings` list to its JSON, and `env --format sh` and `run --take` print it on stderr. `doctor` still checks the platform that
   answers.
+- When `lsof` fails, a `take` of a port and a `take --boot` or `run --boot` that needs a console port exit 8 and lease nothing, as they do for
+  any other tool that fails, and a restart waits until `lsof` says that the old emulator has let go of its port. Before, dibs read the
+  failure as "no port in use" and could lease a port that another process uses. `lsof` fails like that in a sandbox that denies it the list
+  of processes.
 - A tool that ignores SIGTERM is now ended at its time limit, and a `simctl` answer over 1 MiB is no longer reported as a timeout.
 - The first call after an upgrade exits 11, not 1 with a SQLite error, when the registry stays locked.
 - Outside git, a loaded Mac whose `ps` takes more than 5 seconds no longer refuses the call: the owner lookup waits up to 30 seconds.

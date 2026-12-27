@@ -496,7 +496,7 @@ listed or pinned twice, or when a udid, AVD name or number is not one that dibs 
 | 5 | Pool timeout |
 | 6 | Booted without a lease |
 | 7 | No free port |
-| 8 | A probe failed: `simctl`, `adb` or `lsof` is missing, did not answer in 10 s or gave unreadable output. A `take --boot` or `run --boot` does not need the tool of a platform it takes no device of |
+| 8 | A probe failed: `simctl`, `adb` or `lsof` is missing, failed, did not answer in 10 s or gave unreadable output. A `take --boot` or `run --boot` does not need the tool of a platform it takes no device of |
 | 9 | `give` or `save` of an id that holds no lease, or `give` of a class or port word that matches no lease of yours; nothing was released or saved |
 | 10 | `doctor` has findings |
 | 11 | The registry stayed locked for 15 s; run the call again. After `take --boot` or `dibs run`, check `dibs list` first and give back what is still yours; the command of `dibs run` may have run already |

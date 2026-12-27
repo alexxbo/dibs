@@ -72,6 +72,10 @@ export function cliHome(yaml = INVENTORY_YAML) {
   return home;
 }
 
+// What lsof 4.91 answers to the question of dibs when no port listens (recorded on macOS 27.3): exit 1, and the two lines only with -V.
+const NOTHING_LISTENS = ['lsof: Internet address not located: TCP', 'lsof: TCP state not located: LISTEN'];
+export const LSOF_NONE = `case " $* " in *" -V "*) printf '%s\\n' ${NOTHING_LISTENS.map((l) => `'${l}'`).join(' ')} ;; esac\nexit 1\n`;
+
 export type Run = { code: number; stdout: string; stderr: string };
 type CliOptions = { env?: Record<string, string>; cwd?: string; detached?: boolean; spawned?: (p: ChildProcess) => void; preload?: string };
 
@@ -158,7 +162,7 @@ export function stubTools(o: { iosBooted?: string[]; androidBooted?: Record<stri
     chmodSync(join(bin, 'adb'), 0o755);
   }
   // No listening port on the stand-in machine: a real listener on 19000 must not change a test's answer.
-  writeFileSync(join(bin, 'lsof'), '#!/bin/sh\nexit 1\n');
+  writeFileSync(join(bin, 'lsof'), `#!/bin/sh\n${LSOF_NONE}`);
   chmodSync(join(bin, 'lsof'), 0o755);
   return { bin, env: { PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin` } };
 }
@@ -224,7 +228,7 @@ export function stubDiscovery(o: { simctl: unknown; capabilities: Record<string,
   sh('plutil', `name=$(basename "$(dirname "$(dirname "$(dirname "$5")")")" .simdevicetype)\ncat "${dir}/caps-$name.json"\n`);
   sh('adb', `echo "adb $*" >> "${log}"\nif [ "$1" = devices ]; then cat "${dir}/adb.txt"; exit 0; fi\nexit 1\n`);
   sh('emulator', `echo "emulator $*" >> "${log}"\n[ "$1" = "-list-avds" ] && cat "${dir}/avds.txt"\n`);
-  sh('lsof', 'exit 1\n');
+  sh('lsof', LSOF_NONE);
   return { bin, log, env: { PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin`, ANDROID_HOME: join(bin, 'no-sdk'), ANDROID_SDK_ROOT: join(bin, 'no-sdk') } };
 }
 
@@ -334,7 +338,10 @@ setInterval(endWithTest, 200);
   node('lsof', `
 fs.appendFileSync(state + '/lsof-callers.txt', process.ppid + '\\n');
 const ports = read('listening.txt').split('\\n').filter(Boolean);
-if (ports.length === 0) process.exit(1);
+if (ports.length === 0) {
+  if (args.includes('-V')) console.log(${JSON.stringify(NOTHING_LISTENS.join('\n'))});
+  process.exitCode = 1;
+}
 for (const p of ports) console.log('n*:' + p);
 `);
   node('launchctl', `console.log(read('session.txt'));`);
