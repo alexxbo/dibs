@@ -81,19 +81,27 @@ test('every take --boot --saved restores again, also for the holder of the emula
   assert.deepEqual(m.starts().slice(3), [`Pixel_10 ${PLAIN}`, `Pixel_10 ${RESTORE}`]);
 });
 
-test('take --saved is busy while a run of the same owner uses the emulator, and leaves it running', async (t) => {
-  const m = await saved();
-  const done = join(m.home, 'done');
-  t.after(() => writeFileSync(done, '')); // or a failed assertion leaves the run's command waiting, and the test file never ends
-  const running = m.dibs('run', '--take', 'Pixel_10', '--boot', '--headless', '--run', 'b', '--', 'sh', '-c', 'touch "$0.started"; while [ ! -e "$0" ]; do sleep 0.05; done', done);
-  await until('the command of the run started', () => existsSync(`${done}.started`));
-  const r = await m.dibs('take', 'Pixel_10', '--boot', '--headless', '--saved', '--run', 'b');
-  expectExit(r, 2);
-  assert.equal(errorJson(r).error, 'busy');
-  assert.deepEqual([m.tools.emus(), m.starts().length], [{ 'emulator-5554': 'Pixel_10' }, 2]);
-  writeFileSync(done, '');
-  expectExit(await running, 0);
-});
+// Source: README, take --saved is busy while a run or boot of the same owner uses the emulator. Under the new id of an emulator renamed in
+// inventory.yaml, it restored the state under that run.
+for (const [when, held, id] of [['', 'Pixel_10', 'Pixel_10'], [', also under the id it was renamed to since', 'phone', 'warm']] as const) {
+  test(`take --saved is busy while a run of the same owner uses the emulator${when}, and leaves it running`, async (t) => {
+    const m = await saved();
+    const inventory = readFileSync(join(m.home, 'inventory.yaml'), 'utf8');
+    const listAs = (name: string) => writeFileSync(join(m.home, 'inventory.yaml'), `${inventory}devices:\n  - {id: ${name}, platform: android, type: sim, avd: Pixel_10}\n`);
+    if (held !== 'Pixel_10') listAs(held);
+    const done = join(m.home, 'done');
+    t.after(() => writeFileSync(done, '')); // or a failed assertion leaves the run's command waiting, and the test file never ends
+    const running = m.dibs('run', '--take', held, '--boot', '--headless', '--run', 'b', '--', 'sh', '-c', 'touch "$0.started"; while [ ! -e "$0" ]; do sleep 0.05; done', done);
+    await until('the command of the run started', () => existsSync(`${done}.started`));
+    if (id !== held) listAs(id);
+    const r = await m.dibs('take', id, '--boot', '--headless', '--saved', '--run', 'b');
+    expectExit(r, 2);
+    assert.equal(errorJson(r).error, 'busy');
+    assert.deepEqual([m.tools.emus(), m.starts().length], [{ 'emulator-5554': 'Pixel_10' }, 2]);
+    writeFileSync(done, '');
+    expectExit(await running, 0);
+  });
+}
 
 test('a second take --saved joins the restore its owner is still making', async (t) => {
   const m = await saved();

@@ -223,6 +223,7 @@ test('a call that ends before its devices are ready, while another call of its o
     return call;
   };
   const emulatorReady = (m: Machine) => rmSync(join(m.tools.state, 'still-booting.txt'));
+  const renameEmulator = (m: Machine) => writeFileSync(join(m.home, 'inventory.yaml'), INVENTORY.replace('id: emu,', 'id: warm-emu,'));
   const starts = (m: Machine) => m.tools.callLog().match(/emulator -avd/g)!.length;
   // A dibs run of the simulator whose command goes on until `end`, or for 30 s: if a test fails before that, the command must still end.
   const runOfSimulator = async (m: Machine, ...flags: string[]) => {
@@ -359,6 +360,23 @@ test('a call that ends before its devices are ready, while another call of its o
         assert.deepEqual(await m.leases(), []);
         assert.deepEqual([m.tools.booted(), m.tools.emus()], [[], {}]);
         assert.equal(alive(m.emulator()), false);
+      })),
+
+    // Source: README, if all of the calls fail, the last one shuts down what they started. After a rename in inventory.yaml each call has a
+    // lease of its own, and the emulator the calls waited for ran on.
+    ...(['first', 'second'] as const).map((sooner) =>
+      t.test(`SIGTERM to both, the ${sooner} call first, after the second one took the emulator under its new id: nothing is left`, async () => {
+        const m = machine();
+        const first = await waitingForEmulator(m, 'take', 'emu', '--boot', '--run', 'x');
+        renameEmulator(m);
+        const second = m.start('take', 'warm-emu', '--boot', '--run', 'x');
+        await bothWaitFor(m, 'emu', 'warm-emu');
+        const [one, other] = sooner === 'first' ? [first, second] : [second, first];
+        interrupted(await one.signal('SIGTERM'), 143);
+        assert.equal(alive(m.emulator()), true);
+        interrupted(await other.signal('SIGTERM'), 143);
+        assert.equal(alive(m.emulator()), false);
+        assert.deepEqual([await m.leases(), m.tools.emus(), starts(m)], [[], {}, 1]);
       })),
 
     // Source: a failed boot gave its lease back while its emulator still ran. The second call has only the serial of that emulator, which
