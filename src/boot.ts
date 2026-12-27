@@ -176,12 +176,29 @@ export function shutdownDevice(t: BootTarget, io: BootIo, timeoutSec = SHUTDOWN_
       io.tool('simctl', 'xcrun', ['simctl', 'shutdown', t.key], [0, 164], limitMs); // 164: already shut down
       return { resource: t.resource, ok: true };
     }
-    const serial = t.serial!;
+  } catch (e) {
+    return { resource: t.resource, ok: false, error: (e as Error).message };
+  }
+  return unkillable(t, io) ?? killEmulator(t, io, limitMs);
+}
+
+// The result of a shutdown that needs no kill or may not make one; null when the emulator runs under its serial.
+export function unkillable(t: BootTarget, io: BootIo): ShutdownResult | null {
+  const serial = t.serial!;
+  try {
     const listed = io.tool('adb', 'adb', ['devices'], [0], 5000).split('\n').some((l) => l.split('\t')[0] === serial);
     if (!listed) return { resource: t.resource, ok: true };
     const name = avdNameOf(io, serial, 5000);
-    if (name !== t.key) return { resource: t.resource, ok: false, error: `${serial} is now "${name}", not ${t.key}: left running` };
-    io.tool('adb', 'adb', ['-s', serial, 'emu', 'kill'], [0], limitMs);
+    return name === t.key ? null : { resource: t.resource, ok: false, error: `${serial} is now "${name}", not ${t.key}: left running` };
+  } catch (e) {
+    return { resource: t.resource, ok: false, error: (e as Error).message };
+  }
+}
+
+// Only for one that `unkillable` has just answered null for.
+export function killEmulator(t: BootTarget, io: BootIo, limitMs: number): ShutdownResult {
+  try {
+    io.tool('adb', 'adb', ['-s', t.serial!, 'emu', 'kill'], [0], limitMs);
     return { resource: t.resource, ok: true };
   } catch (e) {
     return { resource: t.resource, ok: false, error: (e as Error).message };

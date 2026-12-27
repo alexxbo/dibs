@@ -8,7 +8,7 @@ import { isChoice, isGroupSelector, deviceKeys, keyOf, resolve } from './catalog
 import { BOOT_GRACE_MS, stillRuns, RESTART_DUE, START_DUE, markIdle, bootRows, checkCapacity, type BootRow, type Running } from './lifecycle.ts';
 import { CONSOLE_PORTS, freeConsolePort, type BootTarget } from './boot.ts';
 import { RESTORING, noState, startOf, type Mode } from './saved.ts';
-import { mountPoint, parseProcessOwner, pathExists, processStart, type Owner, type OwnerType } from './owner.ts';
+import { mountPoint, parseProcessOwner, pathExists, processStart, processStarts, type Owner, type OwnerType } from './owner.ts';
 
 export { MachineError } from './errors.ts';
 export type { Owner, OwnerType } from './owner.ts';
@@ -240,6 +240,7 @@ export type Deps = {
   pathExists: (p: string, mount?: string) => boolean; // mount: of LEASE_VOLUMES
   mountPoint?: (p: string) => string | null;
   processStart: (pid: number) => string | null;
+  processStarts?: (pids: number[]) => Deps['processStart']; // the same for many at once, see withStarts
   now: () => string;
   // Ids of devices dibs booted itself; a take also reads the booted table, so this only adds ids (tests).
   toolBooted?: () => Set<string>;
@@ -253,9 +254,28 @@ export const realDeps = (booted: Deps['booted'], listening: Deps['listening']): 
   pathExists: (p, mount) => pathExists(p) || (mount !== undefined && mountPoint(mount) !== mount),
   mountPoint,
   processStart,
+  processStarts,
   now: () => new Date().toISOString(),
   runs: (process.env[RUNS_ENV] ?? '').split(',').filter(Boolean),
 });
+
+// ps can take seconds on a loaded Mac, and while a call asks it under the write lock every other call waits. So each step asks for all
+// processes on record before its transaction and judges them by that answer: whoever was gone then is gone for good. A process recorded
+// since then has no answer, which counts as alive. macOS gives out process ids in turn, so none is used again within these seconds.
+export function withStarts<D extends Pick<Deps, 'processStart' | 'processStarts'>>(db: DatabaseSync, deps: D): D {
+  const ids = db.prepare("SELECT owner_id AS id FROM leases WHERE owner_type = 'process' UNION SELECT call FROM open_calls UNION SELECT command FROM run_commands").all() as { id: string }[];
+  const pids = ids.flatMap(({ id }) => parseProcessOwner(id)?.pid ?? []);
+  if (deps.processStarts) return { ...deps, processStart: deps.processStarts(pids) };
+  const starts = new Map(pids.map((pid) => [pid, settle(() => deps.processStart(pid))]));
+  return {
+    ...deps,
+    processStart: (pid: number) => {
+      const start = starts.get(pid);
+      if (!start) throw new Error(`process ${pid} was recorded after ps was asked`);
+      return start();
+    },
+  };
+}
 
 // A process owner is dead when its pid is gone or the pid now runs a process that started at another time; a pid whose
 // start time cannot be read, now or when the id was written (stored empty), counts as alive.
@@ -290,28 +310,28 @@ function groupRuns(leader: string, startOf: Deps['processStart']): boolean {
   }
 }
 
-// Deletes the leases whose owner is gone, and returns them. Call it inside the write transaction of the caller, so a
-// lease is never judged dead by one process and handed out by another in between.
+// The leases whose owner is gone.
 // A checkout owner dies with its path, but not while its volume is detached. A process owner that ended leaves its lease while the command
 // of a dibs run still runs under it.
 // Run and human leases never die by themselves.
 // A dibs killed while it shut a device down leaves its lease and a due row. Without that lease a take or an adopt could hand out a device
 // that is still shutting down, so it goes only on the platforms in `ends`: there the caller claims each due device again, or drops its row, in this transaction.
-export function sweep(db: DatabaseSync, deps: Pick<Deps, 'pathExists' | 'processStart'> & Partial<Pick<Deps, 'now'>>, ends = new Set<Platform>()): Lease[] {
+export function deadLeases(db: DatabaseSync, deps: Pick<Deps, 'pathExists' | 'processStart'>, ends: Set<Platform>): Lease[] {
   const keep = new Set(bootRows(db).filter((r) => r.due === 1 && !ends.has(r.platform)).map((r) => r.resource));
-  const starts = new Map<number, string | null>();
-  const startOf = (pid: number) => {
-    if (!starts.has(pid)) starts.set(pid, deps.processStart(pid));
-    return starts.get(pid)!;
-  };
   const commands = db.prepare('SELECT command FROM run_commands WHERE resource = ?');
-  const used = (l: Lease) => (commands.all(l.resource) as { command: string }[]).some((c) => groupRuns(c.command, startOf));
+  const used = (l: Lease) => (commands.all(l.resource) as { command: string }[]).some((c) => groupRuns(c.command, deps.processStart));
   const volume = db.prepare('SELECT mount FROM lease_volumes WHERE resource = ?');
   const mount = (l: Lease) => (volume.get(l.resource) as { mount: string } | undefined)?.mount;
-  const gone = (db.prepare("SELECT * FROM leases WHERE owner_type IN ('checkout', 'process')").all() as Lease[]).filter((l) => {
+  return (db.prepare("SELECT * FROM leases WHERE owner_type IN ('checkout', 'process')").all() as Lease[]).filter((l) => {
     if (keep.has(l.resource)) return false;
-    return l.owner_type === 'checkout' ? !deps.pathExists(l.owner_id, mount(l)) : processGone(l.owner_id, startOf) && !used(l);
+    return l.owner_type === 'checkout' ? !deps.pathExists(l.owner_id, mount(l)) : processGone(l.owner_id, deps.processStart) && !used(l);
   });
+}
+
+// Deletes the leases whose owner is gone, and returns them. Call it inside the write transaction of the caller, with the answers of
+// withStarts, so a lease is never judged dead by one process and handed out by another in between.
+export function sweep(db: DatabaseSync, deps: Pick<Deps, 'pathExists' | 'processStart'> & Partial<Pick<Deps, 'now'>>, ends = new Set<Platform>()): Lease[] {
+  const gone = deadLeases(db, deps, ends);
   const del = db.prepare('DELETE FROM leases WHERE resource = ?');
   for (const l of gone) del.run(l.resource);
   // A recorded device that no call has started is started only under its lease. Left behind, its row would pass for a device dibs booted.
@@ -486,21 +506,26 @@ export function basePorts(ports: HeldPort[], asked: number[] = []): number[] {
 const bootRecords = (db: DatabaseSync, keys: Set<string>): string =>
   JSON.stringify(bootRows(db).filter((r) => keys.has(r.key)).map((r) => [r.key, r.booted_at, r.due]));
 
+// How often a call probes before it gives up on devices whose boot records change under every probe. On a loaded Mac where a probe takes
+// 3 s this is a minute, in which other calls have booted or ended the devices each time.
+const PROBE_ROUNDS = 20;
+
 // Asks the probes without the write lock, so a slow tool delays only its own call, then runs `decide` under the lock. An answer is
 // used only while the boot records of `keys` are as they were before the probes were asked: a device that dibs has booted or shut
 // down since would be judged by a stale answer. `check` runs under the lock before each use of it, and throws when the call has its
-// answer without probes. Records that changed under two probes in a row are probed a third time under the lock, so the call ends.
-function probeAndLock<P, T>(db: DatabaseSync, keys: Set<string>, check: () => void, probe: () => P, decide: (seen: P) => T): T {
-  for (let attempt = 0; ; attempt++) {
-    const before = tx(db, () => (check(), bootRecords(db, keys)));
-    const early = attempt < 2 ? { seen: probe() } : null;
+// answer without probes. `decide` answers null when it needs a probe that was not due before. Both get the deps of withStarts.
+function probeAndLock<P, T>(db: DatabaseSync, deps: Deps, keys: Set<string>, check: (deps: Deps) => void, probe: () => P, decide: (seen: P, deps: Deps) => T | null): T {
+  for (let round = 0; round < PROBE_ROUNDS; round++) {
+    const known = withStarts(db, deps);
+    const before = tx(db, () => (check(known), bootRecords(db, keys)));
+    const seen = probe();
     const done = tx(db, () => {
-      check();
-      if (early && bootRecords(db, keys) !== before) return null;
-      return { out: decide(early ? early.seen : probe()) };
+      check(known);
+      return bootRecords(db, keys) === before ? decide(seen, known) : null;
     });
-    if (done) return done.out;
+    if (done) return done;
   }
+  throw new MachineError('busy', 'busy: other dibs calls kept booting or shutting down the devices while this one probed them', []);
 }
 
 // Asks now and answers later, also with the error: a probe that only some outcomes need must not fail the others.
@@ -532,7 +557,9 @@ const PORT_PLUS = /^port\+(\d+)$/;
 // owner may plan the same devices as soon as the lock is free, and only the records tell its boots from the ones of this call.
 // `call`: the process of a `take --boot` or a `dibs run`, which may end without its leases (OPEN_CALLS).
 // `saved`: emulators only, each started from its saved state; `has` says whether an AVD has one for `mode`.
-export type BootPlan = { limits: Limits; boot: boolean; saved?: { mode: Mode; has: (avd: string) => boolean }; call?: string; totalBytes?: number; targets: BootTarget[]; created: Lease[]; rows: BootRow[] };
+// `uncounted`: for each platform whose running devices the cap could not count, why.
+export type BootPlan = { limits: Limits; boot: boolean; saved?: { mode: Mode; has: (avd: string) => boolean }; call?: string; totalBytes?: number; targets: BootTarget[]; created: Lease[]; rows: BootRow[]; uncounted?: Uncounted };
+export type Uncounted = Map<Platform, string>;
 
 // Gives each group of a take a device of its own; `choices` are the devices it can have, best first. In the order written, a group gets its
 // best device that no other has; when others have them all, one of those moves to another device if it can (augmenting paths: trying every
@@ -591,7 +618,7 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
 
   const get = db.prepare('SELECT * FROM leases WHERE resource = ?');
   const leaseOf = (n: string) => leaseOn(db, devices.get(n)!, owner);
-  const check = () => {
+  const check = (deps: Deps) => {
     sweep(db, deps);
     // A named device someone else holds is busy whatever the probes say: answer before running them.
     const early = single.map(leaseOf).filter((l): l is Lease => !!l && (!same(l, owner) || ending(db, l, deps)));
@@ -612,27 +639,27 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
       else gone.add(recordId(r));
     }
     const listened = portsWanted ? deps.listening(deadline) : null;
-    // What planBoots needs is asked here too: the other platform's running devices for the cap, and the ports for a console port.
+    // What planBoots needs is asked here too: the ports for a console port, and the other platform's running devices for the cap. Those
+    // last, since a call can do without them: a tool that hangs must not use up the time of the others.
     const toBoot = plan?.boot ? candidates.filter((d) => simKey(d) && !booted.has(simKey(d)!)) : [];
-    const running = settle(() => {
-      const all = new Set(booted);
-      for (const p of toBoot.length ? (['ios', 'android'] as const) : []) {
-        if (platforms.has(p)) continue;
-        // A Mac without the other platform's tool has none of its devices running.
-        try {
-          for (const k of deps.booted(new Set([p]), deadline)) all.add(k);
-        } catch (e) {
-          if (!(e instanceof MachineError) || (e.detail as { kind?: string } | undefined)?.kind !== 'missing') throw e;
-        }
-      }
-      return all;
-    });
     const consolePorts = toBoot.some((d) => d.platform === 'android') ? settle(() => listened ?? deps.listening(deadline)) : () => listened ?? new Set<number>();
-    return { booted, gone, listening: listened ?? new Set<number>(), running, consolePorts };
+    const running = new Set(booted);
+    const uncounted: Uncounted = new Map();
+    for (const p of toBoot.length ? (['ios', 'android'] as const) : []) {
+      if (platforms.has(p)) continue;
+      try {
+        for (const k of deps.booted(new Set([p]), deadline)) running.add(k);
+      } catch (e) {
+        if (!(e instanceof MachineError) || e.code !== 'probe-failed') throw e;
+        // A Mac without the other platform's tool has none of its devices running.
+        if ((e.detail as { kind?: string } | undefined)?.kind !== 'missing') uncounted.set(p, e.message);
+      }
+    }
+    return { booted, gone, listening: listened ?? new Set<number>(), running, uncounted, consolePorts };
   };
   const keys = new Set(candidates.flatMap((d) => simKey(d) ?? []));
 
-  return probeAndLock(db, keys, check, probe, ({ booted, gone, listening, running, consolePorts }) => {
+  return probeAndLock(db, deps, keys, check, probe, ({ booted, gone, listening, running, uncounted, consolePorts }, deps) => {
     const toolBooted = deps.toolBooted?.() ?? new Set<string>();
     const rows = bootRows(db);
     for (const r of rows) {
@@ -697,7 +724,7 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
     }
 
     const now = deps.now();
-    if (plan?.boot) planBoots(db, inv, sims, mine, booted, running, deps, plan, consolePorts, now);
+    if (plan?.boot) planBoots(db, inv, sims, mine, booted, running, uncounted, deps, plan, consolePorts, now);
     const out: Lease[] = [];
     const add = (resource: string, base: number | null) => {
       const l = insertLease(db, { resource, owner_type: owner.type, owner_id: owner.id, note, taken_at: now, base_port: base }, deps);
@@ -751,7 +778,7 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
 // Decides which of the leased simulators and emulators must be booted, refuses a boot past the cap or the memory
 // budget, and writes a row per target (with an emulator's console port) so the boot is accounted for from its start.
 function planBoots(
-  db: DatabaseSync, inv: Inventory, sims: Device[], mine: string[], booted: Set<string>, allRunning: () => Set<string>, deps: Deps,
+  db: DatabaseSync, inv: Inventory, sims: Device[], mine: string[], booted: Set<string>, probed: Set<string>, uncounted: Uncounted, deps: Deps,
   plan: BootPlan, listening: () => Set<number>, now: string,
 ): void {
   // A device whose row is within its boot window may still be booting for an earlier call of this owner (a retry after a
@@ -779,8 +806,10 @@ function planBoots(
     plan.targets.push({ resource: d.id, platform: r.platform, key: r.key, serial: r.serial, port: r.port, ...(left ? { restart: true } : { resume: true }) });
   }
   const todo = sims.filter((d) => !booted.has(simKey(d)!) && !planned.has(simKey(d)!));
+  plan.uncounted = todo.length ? uncounted : undefined;
   if (todo.length === 0) return;
-  const running = allRunning();
+  // Of a platform that could not be counted, every device that dibs booted and has not seen end counts as running.
+  const running = new Set([...probed, ...bootRows(db).filter((r) => uncounted.has(r.platform) && r.due !== START_DUE).map((r) => r.key)]);
   const platformOf = new Map(inv.devices.flatMap((d) => (simKey(d) ? [[simKey(d)!, d.platform] as const] : [])));
   const count: Running = { ios: 0, android: 0 };
   for (const k of running) count[platformOf.get(k) ?? (UUID.test(k) ? 'ios' : 'android')]++;
@@ -788,7 +817,7 @@ function planBoots(
   const todoKeys = new Set(todo.map((d) => simKey(d)!));
   for (const r of rows.values()) if (!running.has(r.key) && !todoKeys.has(r.key) && age(r) < BOOT_GRACE_MS) count[r.platform]++;
   const adding: Running = { ios: todo.filter((d) => d.platform === 'ios').length, android: todo.filter((d) => d.platform === 'android').length };
-  checkCapacity(plan.limits, count, adding, plan.totalBytes);
+  checkCapacity(plan.limits, count, adding, plan.totalBytes, uncounted);
   const claimed = new Set(bootRows(db).flatMap((r) => (r.port === null ? [] : [r.port, r.port + 1])));
   const insert = db.prepare('INSERT OR REPLACE INTO booted (key, resource, platform, serial, port, booted_at, idle_since, due) VALUES (?, ?, ?, ?, ?, ?, NULL, ?)');
   for (const d of todo) {
@@ -923,21 +952,23 @@ export function give(db: DatabaseSync, owner: Owner | null, resources: string[],
   });
 }
 
-export function list(db: DatabaseSync, deps: Pick<Deps, 'pathExists' | 'processStart'>): Lease[] {
+export function list(db: DatabaseSync, deps: Pick<Deps, 'pathExists' | 'processStart' | 'processStarts'>): Lease[] {
+  const known = withStarts(db, deps);
   return tx(db, () => {
-    sweep(db, deps);
+    sweep(db, known);
     return db.prepare('SELECT * FROM leases ORDER BY resource').all() as Lease[];
   });
 }
 
 // Inventory devices with their lease, null when free: a caller picks free ids of a platform, then takes one.
-export function devices(db: DatabaseSync, inv: Inventory, deps: Pick<Deps, 'pathExists' | 'processStart'>): (Device & { lease: Lease | null })[] {
+export function devices(db: DatabaseSync, inv: Inventory, deps: Pick<Deps, 'pathExists' | 'processStart' | 'processStarts'>): (Device & { lease: Lease | null })[] {
   const held = new Map(list(db, deps).map((l) => [l.resource, l]));
   return inv.devices.map((d) => ({ ...d, lease: deviceKeys(d).map((k) => held.get(k)).find(Boolean) ?? null }));
 }
 
-export function prune(db: DatabaseSync, deps: Pick<Deps, 'pathExists' | 'processStart'>): Lease[] {
-  return tx(db, () => sweep(db, deps));
+export function prune(db: DatabaseSync, deps: Pick<Deps, 'pathExists' | 'processStart' | 'processStarts'>): Lease[] {
+  const known = withStarts(db, deps);
+  return tx(db, () => sweep(db, known));
 }
 
 // Leases a simulator or emulator that is already running without one, for the owner: the device is not touched.
@@ -948,21 +979,21 @@ export function adopt(db: DatabaseSync, inv: Inventory, owner: Owner, id: string
   const key = simKey(d);
   if (!key) throw new MachineError('not-booted', `${id} is a physical device: take it, there is nothing to adopt`, { resource: id });
   const leaseOf = () => leaseOn(db, d, owner);
-  const check = () => {
+  const check = (deps: Deps) => {
     sweep(db, deps);
     const l = leaseOf();
     if (l && (!same(l, owner) || ending(db, l, deps))) throw new MachineError('busy', `busy: ${holder(l)}${same(l, owner) ? ' is being shut down' : ''}`, [l]);
   };
   const probe = () => (leaseOf() ? null : deps.booted(new Set([d.platform]), probeDeadline()));
-  return probeAndLock(db, new Set([key]), check, probe, (booted) => {
+  return probeAndLock(db, deps, new Set([key]), check, probe, (booted, deps) => {
     const l = leaseOf();
     if (l) {
       noteDevice(db, l.resource, key);
       answer(db, l.resource, deps);
       return l;
     }
-    // null: the device had a lease when the probe was due, and it is gone now.
-    if (!(booted ?? deps.booted(new Set([d.platform]), probeDeadline())).has(key)) throw new MachineError('not-booted', `${id} is not booted: take it instead`, { resource: id });
+    if (!booted) return null; // the device had a lease when the probe was due, and it is gone now
+    if (!booted.has(key)) throw new MachineError('not-booted', `${id} is not booted: take it instead`, { resource: id });
     const adopted = insertLease(db, { resource: id, owner_type: owner.type, owner_id: owner.id, note: 'adopted', taken_at: deps.now(), base_port: null }, deps);
     noteDevice(db, id, key);
     // Adopted as it runs: a restart left due would end the owner's work, and a shutdown left due or an old idle time would cut short

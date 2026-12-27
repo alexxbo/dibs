@@ -128,6 +128,28 @@ test('a boot that would pass limits.max_booted is exit 14 and boots nothing; a s
   assert.equal(calls(m, /^emulator -avd/).length, 0);
 });
 
+// Source: a take --boot or run --boot of a simulator exited 8 for a broken adb, which it asked only to count the running devices for the cap.
+test('with a broken adb a simulator boots, and take and run say that the cap counts only the emulators dibs booted', async () => {
+  const m = machine('limits: {max_booted: 2}\n');
+  expectExit(await m.dibs(['take', 'Pixel_10', '--boot', '--run', 'e']), 0);
+  m.tools.set('fail-adb.txt');
+  const warning = /^the cap counts only the emulators that dibs booted, not others that may run: adb probe failed/;
+  const r = await m.dibs(['take', SE, '--boot', '--run', 'a']);
+  expectExit(r, 0);
+  assert.deepEqual(json(r).booted, [{ resource: SE, platform: 'ios', serial: null }]);
+  assert.equal(json(r).warnings.length, 1);
+  assert.match(json(r).warnings[0], warning);
+  const third = await m.dibs(['take', PRO_MAX, '--boot', '--run', 'b']);
+  expectExit(third, 14);
+  assert.match(errorJson(third).message, /the cap is 2; the cap counts only the emulators that dibs booted/);
+  expectExit(await m.dibs(['give', '--run', 'a']), 0);
+  const run = await m.dibs(['run', '--take', PRO_MAX, '--boot', '--run', 'b', '--', 'echo', 'tested']);
+  expectExit(run, 0);
+  assert.equal(run.stdout, 'tested\n'); // the warning stays out of what the command prints
+  assert.match(run.stderr, new RegExp(warning.source, 'm'));
+  expectExit(await m.dibs(['take', 'Medium_Tablet', '--boot', '--run', 'c']), 8);
+});
+
 test('a boot past limits.memory_budget_gb is exit 14, with the cost per device set by the user', async () => {
   const m = machine('limits: {memory_budget_gb: 5, cost_gb: {ios: 3, android: 4}}\n');
   expectExit(await m.dibs(['take', PRO_MAX, '--boot', '--run', 'a']), 0); // 3 GB

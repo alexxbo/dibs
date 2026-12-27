@@ -4,9 +4,8 @@ import { MachineError } from './errors.ts';
 
 export type Platform = 'ios' | 'android';
 const TIMEOUT_MS = 10_000;
-// One call's probes share this budget, kept under the 15 s other callers wait for the registry lock: the few probes made under it
-// (probeAndLock, endLeftRunning) must end before a waiting call gives up.
-export const PROBE_BUDGET_MS = 12_000;
+// One call's probes share this budget, so that a call whose tools all hang still ends soon.
+const PROBE_BUDGET_MS = 12_000;
 export const probeDeadline = (): number => Date.now() + PROBE_BUDGET_MS;
 
 // A probe that cannot answer is an error, never "nothing": handing out a device that is in fact booted breaks someone's run.
@@ -113,7 +112,7 @@ export function runningEmulators(deadline?: number, timeoutMs = TIMEOUT_MS): Map
       }
       if (!listed().includes(serial)) break;
       if (Date.now() >= until) throw silent;
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100); // a take can probe inside a transaction, which cannot await
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100); // a take probes without await
     }
   }
   return out;

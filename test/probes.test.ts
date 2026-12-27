@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
-import { bootedSims, listeningPorts, PROBE_BUDGET_MS, runUntil } from '../src/devices.ts';
+import { bootedSims, listeningPorts, runUntil } from '../src/devices.ts';
 import { MachineError } from '../src/errors.ts';
 import { list, take, tx } from '../src/registry.ts';
 import { alive, cli, code, cliHome, errorJson, expectExit, inv, scratch, setup, stubTools } from './helpers.ts';
@@ -127,9 +127,8 @@ test('CLI: take of an Android emulator without adb exits 8 with the tool in the 
   expectExit(await cli(home, ['take', 'sim', '--run', '1'], { env: bare }), 0);
 });
 
-// Source: a probe that has to be made under the write lock must end before the 15 s other callers wait for it.
-test('the probes of one call share a budget below the lock wait, and a spent budget fails before any tool starts', () => {
-  assert.ok(PROBE_BUDGET_MS < 15_000);
+// Source: audit finding leases-7; with 10 s for each tool, a call whose tools all hung took the sum of them to end.
+test('the probes of one call share a budget, and a spent budget fails before any tool starts', () => {
   const bin = scratch('dibs ok ');
   script(bin, 'xcrun', `echo '{"devices":{}}'`);
   assert.equal(withPath(`${bin}:/bin`, () => kind(() => bootedSims(new Set(['ios']), Date.now() - 1))), 'probe-failed/timeout');

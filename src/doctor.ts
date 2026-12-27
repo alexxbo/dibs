@@ -5,7 +5,7 @@ import { probeDeadline, simKey, type Platform } from './devices.ts';
 import { deviceKeys } from './catalog.ts';
 import { bootRows, markIdle } from './lifecycle.ts';
 import { slots, type Slot } from './pools.ts';
-import { abandoned, drop, sweep, tx, type Deps, type Lease } from './registry.ts';
+import { abandoned, drop, sweep, tx, withStarts, type Deps, type Lease } from './registry.ts';
 
 // A run lease should end with its run's `give --run`; a human lease with the human's give; a checkout lease with the give of
 // whoever works there. None has a timeout, so doctor only points at the old ones.
@@ -19,9 +19,11 @@ export type Finding = { kind: 'old-run-lease' | 'old-human-lease' | 'old-checkou
 export type Report = { swept: Lease[]; fixed: Lease[]; findings: Finding[]; freed_slots?: Slot[]; deleted?: { kind: string; id: string }[] };
 
 export function doctor(db: DatabaseSync, inv: Inventory, deps: Deps, fix: boolean): Report {
-  const held = slots(db, deps.processStart); // before the lock: it asks ps
+  // Before the lock: both ask ps.
+  const held = slots(db, deps.processStart);
+  const asked = withStarts(db, deps);
   const report = tx(db, (): Report => {
-    const swept = sweep(db, deps);
+    const swept = sweep(db, asked);
     const now = Date.parse(deps.now());
     const findings: Finding[] = [];
     const hours = (since: string) => Math.floor((now - Date.parse(since)) / 3_600_000);
@@ -34,7 +36,7 @@ export function doctor(db: DatabaseSync, inv: Inventory, deps: Deps, fix: boolea
       const h = hours(l.taken_at);
       if (old(l)) {
         findings.push({ kind: 'old-run-lease', resource: l.resource, message: `${l.resource} is held by run ${l.owner_id} for ${h} h; its give --run never came`, detail: l });
-      } else if (abandoned(db, l.resource, deps)) {
+      } else if (abandoned(db, l.resource, asked)) {
         // Never removed by --fix: the command of the dead run may still use the device.
         findings.push({ kind: 'dead-run-lease', resource: l.resource, message: `the dibs run or take --boot that took ${l.resource} for ${l.owner_type} ${l.owner_id} is gone; its command may still run: check that nothing uses it, then dibs give --force ${l.resource}`, detail: l });
       } else if (l.owner_type === 'checkout' && h >= CHECKOUT_MAX_HOURS) {

@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { bootDevice, endEmulator, freeConsolePort, type BootIo, type BootTarget, type EmulatorProcess } from '../src/boot.ts';
 import { doctor } from '../src/doctor.ts';
 import { DEFAULT_LIMITS, validateInventory } from '../src/inventory.ts';
-import { afterGive, bootRows, checkCapacity, claimBoot, endLeftRunning, memoryBudgetGb, reap, shutdownRows } from '../src/lifecycle.ts';
+import { afterGive, bootRows, capWarnings, checkCapacity, claimBoot, endLeftRunning, memoryBudgetGb, reap, shutdownRows } from '../src/lifecycle.ts';
 import { adopt, devices, give, list, MachineError, openRegistry, prune, sweep, take, type BootPlan, type Deps, type Owner } from '../src/registry.ts';
 import { alive, code, inv, scratch, setup } from './helpers.ts';
 
@@ -106,15 +106,33 @@ test('a Mac without adb counts no emulators and can still boot an iOS simulator'
   assert.equal(p.targets.length, 1);
 });
 
-test('a probe that fails for another reason refuses the boot instead of guessing the count', () => {
-  const { db, deps } = setup({
-    booted: (platforms) => {
-      if (platforms.has('android')) throw new MachineError('probe-failed', 'adb probe timeout', { tool: 'adb', kind: 'timeout' });
-      return new Set();
-    },
+// Source: a take --boot of a simulator exited 8 for a broken adb, which it asked only to count the running devices for the cap.
+for (const [broken, booted, wanted, warning] of [
+  ['android', 'pixel-emu', 'iphone-16', 'the cap counts only the emulators that dibs booted, not others that may run: the probe hung'],
+  ['ios', 'iphone-16', 'pixel-emu', 'the cap counts only the simulators that dibs booted, not others that may run: the probe hung'],
+] as const) {
+  test(`when the ${broken} devices cannot be counted, a boot of the other platform counts those that dibs booted, and says so`, () => {
+    const { db, deps } = setup();
+    takeAndStart(db, { type: 'run', id: 'a' }, [booted], deps);
+    const hangs: Deps = {
+      ...deps,
+      now: () => '2026-11-16T01:00:00Z', // past the time in which any boot on record counts
+      booted: (platforms) => {
+        if (platforms.has(broken)) throw new MachineError('probe-failed', 'the probe hung', { tool: 'x', kind: 'timeout' });
+        return new Set();
+      },
+    };
+    const boot = (max_booted: number) => {
+      const p = plan({ limits: { ...DEFAULT_LIMITS, max_booted } });
+      take(db, inv, { type: 'run', id: 'b' }, [wanted], null, hangs, p);
+      return p;
+    };
+    assert.throws(() => boot(1), (e: MachineError) => e.code === 'capacity' && e.message === `booting would run 2 simulators and emulators; the cap is 1; ${warning}`);
+    const p = boot(2);
+    assert.deepEqual(p.targets.map((t) => t.resource), [wanted]);
+    assert.deepEqual(capWarnings(p.uncounted), [warning]);
   });
-  assert.equal(code(() => take(db, inv, { type: 'run', id: 'a' }, ['iphone-16'], null, deps, plan())), 'probe-failed');
-});
+}
 
 test('a lease whose owner died leaves its booted device running and idle from the sweep', () => {
   const { db, deps } = setup();
@@ -183,6 +201,29 @@ for (const [what, listed, ports, kept] of [
     reap(db, DEFAULT_LIMITS, new Set(), new Set(['android']), io(log), '2026-11-16T00:11:00Z', { ...alive, listening: () => new Set(ports), emulators: () => new Map(listed) });
     assert.equal(bootRows(db).length, kept ? 1 : 0);
     assert.deepEqual(log, []); // adb cannot kill by serial what it does not list: nothing is claimed
+  });
+}
+
+// Source: reap asks adb and lsof about a missed emulator before it takes the registry lock, so another call can use the device meanwhile.
+for (const [what, change] of [
+  ['leased', "INSERT INTO leases (resource, owner_type, owner_id, note, taken_at) VALUES ('pixel-emu', 'run', 'b', NULL, '2026-11-16T00:11:00Z')"],
+  ['booted again', "UPDATE booted SET booted_at = '2026-11-16T00:10:59Z'"],
+] as const) {
+  test(`reap keeps the record of an emulator that another call has ${what} while reap asked whether it still runs`, () => {
+    const { db, deps, home } = setup();
+    takeAndStart(db, { type: 'run', id: 'a' }, ['pixel-emu'], deps);
+    db.exec('DELETE FROM leases');
+    let asked = 0;
+    const listening = () => {
+      asked++;
+      const other = new DatabaseSync(join(home, 'leases.db'), { timeout: 0 });
+      other.exec(change);
+      other.close();
+      return new Set<number>(); // the emulator of that record has ended
+    };
+    reap(db, DEFAULT_LIMITS, new Set(), new Set(['android']), io([]), '2026-11-16T00:11:00Z', { ...alive, listening });
+    assert.equal(asked, 1);
+    assert.deepEqual(bootRows(db).map((r) => r.resource), ['pixel-emu']);
   });
 }
 
@@ -550,6 +591,28 @@ test('of two calls restarting one emulator one claims the new boot, and the othe
   assert.deepEqual((await Promise.all([call(), call()])).sort(), [false, true]);
   assert.equal(await call(), false); // a third call, after the claim
   assert.deepEqual(kills, ['old']);
+});
+
+// Source: the questions to adb before the kill hold no registry lock, so another call of the same holder can restart the emulator meanwhile.
+test('a restart does not kill the emulator that another call has started again while this one asked adb for its name', async () => {
+  const { db, deps, home } = leftRunning();
+  const own = take(db, inv, { type: 'run', id: 'b' }, ['pixel-emu'], null, deps, plan());
+  const killed: string[] = [];
+  let clock = 0;
+  const fake: BootIo = {
+    ...io([]),
+    now: () => (clock += 1000),
+    tool: (_t, _cmd, args) => {
+      if (args[0] === 'devices') return 'emulator-5554\tdevice\n';
+      if (args.includes('kill')) return killed.push(args.join(' ')), 'OK';
+      const other = new DatabaseSync(join(home, 'leases.db'), { timeout: 0 });
+      other.exec("UPDATE booted SET booted_at = '2026-11-16T00:01:00Z'"); // the restart of the other call, whose own boot then failed
+      other.close();
+      return 'pixel_avd\nOK';
+    },
+  };
+  await assert.rejects(endLeftRunning(db, RESTART, own, fake, () => '2026-11-16T00:02:00Z'), (e: MachineError) => e.code === 'boot-failed' && /another call has started it again/.test(e.message));
+  assert.deepEqual(killed, []);
 });
 
 // Source: review of the claim; a call whose lease had been given back or swept still restarted the emulator, and exited 0 without a lease.

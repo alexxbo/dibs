@@ -50,23 +50,32 @@ export function mountPoint(path: string): string | null {
 // null means "no such process", and only kill(pid, 0) saying ESRCH proves that: a ps that cannot see a pid (a sandboxed
 // caller) prints nothing too, and calling that owner dead would delete a live lease. Any other failure throws.
 // TZ=UTC because lstart is printed in the caller's time zone, and two callers must read one string.
-export function processStart(pid: number, limitMs = 5_000): string | null {
-  if (!exists(pid)) return null;
-  try {
-    const out = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-      timeout: limitMs,
-      env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' },
-    }).trim();
-    if (out) return out.replace(/\s+/g, ' ');
-  } catch (e) {
-    if (!exists(pid)) return null; // it ended while ps ran
-    throw new Error(`cannot read the start time of process ${pid}: ${(e as Error).message}`);
+// ps is asked here, once for all `pids`; the answer starts no program, so it can be read under the registry lock.
+export function processStarts(pids: number[], limitMs = 5_000): (pid: number) => string | null {
+  const starts = new Map<number, string>();
+  let why = 'ps printed nothing';
+  const live = [...new Set(pids)].filter(exists);
+  if (live.length) {
+    try {
+      const out = execFileSync('ps', ['-o', 'pid=', '-o', 'lstart=', '-p', live.join()], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: limitMs,
+        env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' },
+      });
+      for (const [, pid, start] of out.matchAll(/^ *(\d+) +(\S.*?) *$/gm)) starts.set(Number(pid), start!.replace(/\s+/g, ' '));
+    } catch (e) {
+      why = (e as Error).message;
+    }
   }
-  if (!exists(pid)) return null;
-  throw new Error(`cannot read the start time of process ${pid}: ps printed nothing`);
+  return (pid) => {
+    if (!exists(pid)) return null;
+    const start = starts.get(pid);
+    if (start) return start;
+    throw new Error(`cannot read the start time of process ${pid}: ${why}`);
+  };
 }
+export const processStart = (pid: number, limitMs?: number): string | null => processStarts([pid], limitMs)(pid);
 
 export const processOwnerId = (pid: number, start: string): string => `${pid}:${start}`;
 
@@ -137,8 +146,8 @@ export function resolveOwner(flags: OwnerFlags, cwd: string, ppid: number = proc
   if (ppid === 1) throw new Error('the process that called dibs has ended (the parent is now launchd). Pass --run <id>, or work inside a git worktree.');
   let start: string | null;
   try {
-    // A loaded Mac can take longer than the default to run ps. The owner is resolved before any registry lock, so it can wait;
-    // the sweep asks under the lock and keeps the short limit.
+    // A loaded Mac can take longer than the default to run ps. Without an answer this call is refused, while a sweep only leaves
+    // an owner alone.
     start = processStart(ppid, 30_000);
   } catch (e) {
     // A sandbox that blocks `ps` makes the process owner unreadable; --run needs nothing from the machine.
