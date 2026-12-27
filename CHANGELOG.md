@@ -6,7 +6,9 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-## [0.4.0] - 2026-12-27
+## [0.4.1] - 2026-12-28
+
+Version 0.4.0 was tagged but never published, so its changes are listed here too.
 
 ### Added
 
