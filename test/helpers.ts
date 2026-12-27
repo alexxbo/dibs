@@ -118,6 +118,17 @@ export function watched(home: string, args: string[], opts: CliOptions = {}) {
   };
 }
 
+// A dibs call that no time limit of its own ends before `startClock`. dibs gives an old emulator 60 s to end, whatever the boot limit, and the
+// next dibs of a test can start later than that.
+export function timeless(home: string, args: string[], opts: CliOptions = {}) {
+  const stopped = join(scratch(), 'clock-stopped');
+  writeFileSync(stopped, '');
+  return {
+    ended: cli(home, args, { ...opts, env: { ...opts.env, DIBS_TEST_CLOCK_STOPPED: stopped }, preload: new URL('./fixtures/stopped-clock.ts', import.meta.url).href }),
+    startClock: () => rmSync(stopped),
+  };
+}
+
 // Opens the registry of `home` in six processes at the same moment and returns their exit codes. None opens it before all six have loaded
 // dibs, so their opens overlap however long a process takes to start. One whose test process is gone ends.
 export async function openAtOnce(home: string): Promise<(number | null)[]> {
