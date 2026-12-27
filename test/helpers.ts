@@ -24,6 +24,11 @@ export const inv = validateInventory({
 // Sweeping deps that never find an owner dead, for tests that only list.
 export const alive = { pathExists: () => true, processStart: () => 'Mon Jan 1 00:00:00 2026', listening: () => new Set<number>() };
 
+// The suite can be the command of a `dibs run`, and nearly every test passes its environment on to dibs: without this, dibs answers for what
+// that run holds too. Here and not in `cli`, because tests also start dibs themselves. No run sets DIBS_HOME, and without it a test that
+// forgot its scratch home would reach ~/.machine.
+for (const name of Object.keys(process.env)) if (name.startsWith('DIBS_') && name !== 'DIBS_HOME') delete process.env[name];
+
 // Every path of the tests goes through a scratch folder: never the real ~/.machine. The folders of one test process sit under one
 // root that the process removes when it ends, so a run leaves nothing in the temp folder.
 const SCRATCH_ROOT = mkdtempSync(join(tmpdir(), 'dibs-tests '));
