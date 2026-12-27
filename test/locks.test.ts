@@ -3,11 +3,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { join } from 'node:path';
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { doctor } from '../src/doctor.ts';
+import { thisProcess } from '../src/lifecycle.ts';
 import { adopt, openRegistry, take, type BootPlan, type Deps, type Owner } from '../src/registry.ts';
-import { cli, cliHome, code, errorJson, expectExit, inv, json, setup, stubTools, until } from './helpers.ts';
+import { cli, cliHome, code, errorJson, expectExit, inv, json, scratch, setup, stubTools, until } from './helpers.ts';
+import { machine } from './machine.ts';
 
 const run1: Owner = { type: 'run', id: '101' };
 const IPHONE = inv.devices[0]!.udid!;
@@ -54,7 +56,7 @@ test('take, take --boot, adopt and doctor ask the probes while the registry is n
   assert.deepEqual(free, [
     'booted android', 'listening', // take
     'booted ios', 'booted android', // take --boot of a simulator
-    'booted android', 'booted ios', 'listening', // take --boot of an emulator
+    'booted android', 'listening', 'booted ios', // take --boot of an emulator: the count for the cap comes last
     'booted android', // adopt
     'booted ios,android', // doctor
   ].map((c) => `${c} free`));
@@ -64,22 +66,64 @@ test('take, take --boot, adopt and doctor ask the probes while the registry is n
 const idleRow = (db: DatabaseSync, bootedAt = '2026-11-16T00:00:00Z') =>
   db.prepare("INSERT OR REPLACE INTO booted (key, resource, platform, serial, port, booted_at, idle_since, due) VALUES (?, 'iphone-16', 'ios', NULL, NULL, ?, ?, 0)").run(IPHONE, bootedAt, bootedAt);
 
-test('a take answers also when the boot records change under every probe', () => {
+// Source: the third probe was made under the write lock, for up to 12 s, and other dibs calls exited 11 meanwhile.
+test('a take whose device other calls boot or shut down under every probe ends as busy and never probes under the lock', () => {
   let home = '';
   let probes = 0;
   const s = setup({
     booted: () => {
       probes++;
-      if (lockIsFree(home)) other(home, (db) => idleRow(db, `2026-11-16T00:00:0${probes}Z`));
+      other(home, (db) => idleRow(db, new Date(Date.UTC(2026, 10, 16) + probes).toISOString())); // fails at once on a locked registry
       return new Set([IPHONE]);
     },
   });
   home = s.home;
-
   idleRow(s.db);
 
-  assert.equal(code(() => take(s.db, inv, run1, ['iphone-16'], null, s.deps)), 'ok');
-  assert.equal(probes, 3, 'the third probe is made under the lock');
+  assert.equal(code(() => take(s.db, inv, run1, ['iphone-16'], null, s.deps)), 'busy');
+  assert.equal(probes, 20);
+  assert.deepEqual(s.db.prepare('SELECT * FROM leases').all(), []);
+});
+
+// Source: the ask itself, no probe or ps call holds the registry lock. The kill of a left-running emulator stays under it, for 2 s at most:
+// the restarted one has the same serial, and a kill after the lock could end that.
+test('CLI: dibs starts no tool while it holds the registry lock, but for the kill of an emulator it restarts', async () => {
+  const m = machine('limits: {boot_timeout_sec: 60}\n');
+  const bin = scratch('dibs watch ');
+  const log = join(bin, 'tools.log');
+  writeFileSync(log, '');
+  for (const tool of ['xcrun', 'adb', 'lsof', 'ps', 'emulator', 'launchctl']) {
+    const real = tool === 'ps' ? '/bin/ps' : join(m.tools.bin, tool);
+    const locked = `/usr/bin/sqlite3 -cmd '.timeout 0' "${join(m.home, 'leases.db')}" 'BEGIN IMMEDIATE' 2>&1`;
+    writeFileSync(join(bin, tool), `#!/bin/sh\ncase "$(${locked})" in "") s=free ;; *locked*) s=locked ;; *) s=unknown ;; esac\necho "$s ${tool} $*" >> "${log}"\nexec "${real}" "$@"\n`, { mode: 0o755 });
+  }
+  const dibs = async (args: string[], exit = 0) => expectExit(await m.dibs(args, { PATH: `${bin}:${m.tools.env.PATH}` }), exit);
+  // A registry with a process owner in each call: every sweep has a process to ask ps about.
+  const db = openRegistry(m.home);
+  db.prepare("INSERT INTO leases (resource, owner_type, owner_id, note, taken_at) VALUES ('port:19000', 'process', ?, NULL, ?)").run(thisProcess(), new Date().toISOString());
+
+  await dibs(['take', 'Pixel_10', '--boot', '--run', 'a']);
+  await dibs(['list']);
+  await dibs(['give', '--run', 'a', '--keep-booted']);
+  await dibs(['take', 'Pixel_10', '--boot', '--run', 'b']); // ends the emulator that run a left, and starts it again
+  await dibs(['run', '--take', 'port', '--run', 'b', '--', 'true']);
+  await dibs(['give', '--run', 'b', '--keep-booted']);
+  const listed = readFileSync(join(m.tools.state, 'emus.json'), 'utf8');
+  m.tools.set('emus.json', '{}'); // adb misses the emulator, whose console port is still in use
+  m.tools.set('listening.txt', '5554\n');
+  db.prepare("UPDATE booted SET booted_at = '2026-01-01T00:00:00Z' WHERE platform = 'android'").run();
+  db.close();
+  await dibs(['reap']);
+  m.tools.set('emus.json', listed);
+  m.tools.set('listening.txt');
+  await dibs(['adopt', 'Pixel_10', '--run', 'c']);
+  await dibs(['doctor']);
+  await dibs(['prune']);
+  await dibs(['give', '--run', 'c']); // shuts it down
+
+  const seen = readFileSync(log, 'utf8').trim().split('\n');
+  assert.deepEqual(seen.filter((l) => !l.startsWith('free ')), ['locked adb -s emulator-5554 emu kill']);
+  for (const asked of [/^free ps /, /^free lsof /, /^free adb .*avd name/, /^free xcrun simctl list/, /^free adb .*emu kill/]) assert.ok(seen.some((l) => asked.test(l)), String(asked));
 });
 
 // Holds the write lock of the registries until `during` returns.

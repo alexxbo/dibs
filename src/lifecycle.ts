@@ -4,10 +4,10 @@ import { join } from 'node:path';
 import type { Limits } from './inventory.ts';
 import { ENDING_MS, probeDeadline, type Platform } from './devices.ts';
 import { MachineError } from './errors.ts';
-import { holds, noteDevice, sweep, tx, type Deps, type Lease } from './registry.ts';
+import { deadLeases, holds, noteDevice, sweep, tx, withStarts, type Deps, type Lease, type Uncounted } from './registry.ts';
 import { processOwnerId, processStart } from './owner.ts';
 import { noteStart, type Mode } from './saved.ts';
-import { SHUTDOWN_SEC, notGone, shutdownDevice, waitUntilGone, type BootIo, type BootTarget, type ShutdownResult } from './boot.ts';
+import { SHUTDOWN_SEC, killEmulator, notGone, shutdownDevice, unkillable, waitUntilGone, type BootIo, type BootTarget, type ShutdownResult } from './boot.ts';
 
 // How a boot is about to be made, see noteStart.
 export type Start = { mode: Mode; restored: boolean };
@@ -45,15 +45,21 @@ export const memoryBudgetGb = (l: Limits, totalBytes = totalmem()): number => l.
 
 export type Running = { ios: number; android: number };
 
+const DEVICES = { ios: 'simulators', android: 'emulators' };
+// What to tell the caller when a platform's running devices could not be counted.
+export const capWarnings = (uncounted: Uncounted = new Map()): string[] =>
+  [...uncounted].map(([p, why]) => `the cap counts only the ${DEVICES[p]} that dibs booted, not others that may run: ${why}`);
+
 // Refuses a boot that would pass the cap or the memory budget. Running devices count whoever booted them.
-export function checkCapacity(l: Limits, running: Running, adding: Running, totalBytes = totalmem()): void {
+export function checkCapacity(l: Limits, running: Running, adding: Running, totalBytes = totalmem(), uncounted?: Uncounted): void {
   const after = { ios: running.ios + adding.ios, android: running.android + adding.android };
   const count = after.ios + after.android;
   const gb = after.ios * l.cost_gb.ios + after.android * l.cost_gb.android;
   const budget = memoryBudgetGb(l, totalBytes);
   const detail = { running, adding, max_booted: l.max_booted, memory_gb: gb, memory_budget_gb: budget };
-  if (count > l.max_booted) throw new MachineError('capacity', `booting would run ${count} simulators and emulators; the cap is ${l.max_booted}`, detail);
-  if (gb > budget) throw new MachineError('capacity', `booting would count ${gb} GB of devices; the memory budget is ${budget} GB`, detail);
+  const refuse = (why: string) => new MachineError('capacity', [why, ...capWarnings(uncounted)].join('; '), detail);
+  if (count > l.max_booted) throw refuse(`booting would run ${count} simulators and emulators; the cap is ${l.max_booted}`);
+  if (gb > budget) throw refuse(`booting would count ${gb} GB of devices; the memory budget is ${budget} GB`);
 }
 
 // One `adb devices` answer can leave out a running emulator, and a record dropped for that leaves the emulator running for good. So adb is
@@ -74,18 +80,22 @@ export const markIdle = (db: DatabaseSync, resources: string[], now: string): vo
 };
 
 // This process as a lease owner. Where a sandbox blocks `ps` the start time stays empty, and sweep judges the owner by its
-// pid alone.
+// pid alone. ps is asked once, at the first call: whoever may need the answer under the write lock calls this before it.
+let self: string | undefined;
 export const thisProcess = (): string => {
-  try {
-    return processOwnerId(process.pid, processStart(process.pid) ?? '');
-  } catch {
-    return processOwnerId(process.pid, '');
+  if (self === undefined) {
+    try {
+      self = processOwnerId(process.pid, processStart(process.pid) ?? '');
+    } catch {
+      self = processOwnerId(process.pid, '');
+    }
   }
+  return self;
 };
 
 // Leases a device nobody holds to this process until shutdownRows has ended it: a take in that time is busy, which --wait
 // retries. Running with neither lease nor row, it would look like a device someone else booted. The row is due from here
-// on, so when this process is killed the next reap finishes the shutdown.
+// on, so when this process is killed the next reap finishes the shutdown. Inside a transaction: call thisProcess before it.
 export function claimForShutdown(db: DatabaseSync, r: BootRow, now: string): void {
   putRow(db, { ...r, idle_since: now, due: 1 });
   db.prepare("INSERT INTO leases (resource, owner_type, owner_id, note, taken_at) VALUES (?, 'process', ?, 'dibs is shutting it down', ?)").run(r.resource, thisProcess(), now);
@@ -168,9 +178,16 @@ export async function endLeftRunning(db: DatabaseSync, t: BootTarget, own: Lease
     if (!holds(db, [t.resource, t.key], own)) throw failed('its lease is gone');
     return r.due === RESTART_DUE ? r : null;
   };
-  // Under the lock, so no call claims the boot between the check and the kill: the new emulator has the same serial. The
-  // two seconds for the kill keep the three adb calls within the time the probes of a take may hold the lock.
-  const res = tx(db, () => (unclaimed() ? shutdownDevice(t, io, 2) : null));
+  const asked = unclaimed();
+  if (!asked) return null;
+  const left = unkillable(t, io);
+  // Under the lock, so no call claims the boot between the check and the kill: the new emulator has the same serial. It is the only
+  // tool dibs runs there, so it gets no more than two seconds.
+  const res = tx(db, (): ShutdownResult | null => {
+    const r = unclaimed();
+    if (r && r.booted_at !== asked.booted_at) return { resource: t.resource, ok: false, error: 'another call has started it again' };
+    return r && (left ?? killEmulator(t, io, 2000));
+  });
   if (!res) return null;
   // Another call of this holder may have ended it already, and then it answers no kill: only one still there later is a failure.
   const deadline = io.now() + (res.ok ? timeoutSec * 1000 : ENDING_MS);
@@ -193,31 +210,37 @@ export async function endLeftRunning(db: DatabaseSync, t: BootTarget, own: Lease
 // Shuts down what dibs booted and nobody has held for idle_minutes; drops rows of devices that no longer run.
 // `running` is the set of keys the platform tools report; a platform not in `probed` is not judged.
 export function reap(
-  db: DatabaseSync, l: Limits, running: Set<string>, probed: Set<Platform>, io: BootIo, now: string, deps: Pick<Deps, 'pathExists' | 'processStart' | 'listening' | 'emulators'>,
+  db: DatabaseSync, l: Limits, running: Set<string>, probed: Set<Platform>, io: BootIo, now: string, deps: Pick<Deps, 'pathExists' | 'processStart' | 'processStarts' | 'listening' | 'emulators'>,
 ): ShutdownResult[] {
+  // Every tool is asked before the write lock. Under it, the answer of a second look serves only for the boot it was made for.
+  thisProcess();
+  const known = withStarts(db, deps);
+  const lease = db.prepare('SELECT 1 FROM leases WHERE resource = ?');
+  const isUnlisted = (r: BootRow) => probed.has(r.platform) && !running.has(r.key) && Date.parse(now) - Date.parse(r.booted_at) > BOOT_GRACE_MS;
+  const deadline = probeDeadline(); // one budget for all second looks
+  // For a record to be dropped, "cannot tell" is not "gone".
+  const mayRun = (r: BootRow) => {
+    try {
+      return stillRuns(r, deps, deadline);
+    } catch (e) {
+      if (e instanceof MachineError && e.code === 'probe-failed') return true;
+      throw e;
+    }
+  };
+  const boot = (r: BootRow) => `${r.key} ${r.booted_at}`;
+  const dead = new Set(deadLeases(db, known, probed).map((d) => d.resource));
+  const gone = new Set(bootRows(db).filter((r) => isUnlisted(r) && (dead.has(r.resource) || !lease.get(r.resource)) && !mayRun(r)).map(boot));
   const claimed = tx(db, () => {
-    sweep(db, { ...deps, now: () => now }, probed); // a dead owner's device starts its idle time here, for callers that never take
+    sweep(db, { ...known, now: () => now }, probed); // a dead owner's device starts its idle time here, for callers that never take
     const out: BootRow[] = [];
-    const deadline = probeDeadline(); // one budget for all second looks: they run under the lock
     // Nobody holds it and no idle time runs: whatever should have started one did not get there, and nothing else would ever end it.
     db.prepare('UPDATE booted SET idle_since = ? WHERE idle_since IS NULL AND resource NOT IN (SELECT resource FROM leases)').run(now);
-    const lease = db.prepare('SELECT 1 FROM leases WHERE resource = ?');
-    // For a record to be dropped, "cannot tell" is not "gone".
-    const mayRun = (r: BootRow) => {
-      try {
-        return stillRuns(r, deps, deadline);
-      } catch (e) {
-        if (e instanceof MachineError && e.code === 'probe-failed') return true;
-        throw e;
-      }
-    };
     for (const r of bootRows(db)) {
       if (!probed.has(r.platform)) continue;
-      const age = Date.parse(now) - Date.parse(r.booted_at);
       const idle = r.idle_since !== null && ((l.idle_minutes > 0 && Date.parse(now) - Date.parse(r.idle_since) >= l.idle_minutes * 60_000) || r.due === 1);
       if (lease.get(r.resource)) continue;
-      const unlisted = !running.has(r.key) && age > BOOT_GRACE_MS;
-      if (unlisted && !mayRun(r)) db.prepare('DELETE FROM booted WHERE key = ?').run(r.key);
+      const unlisted = isUnlisted(r);
+      if (gone.has(boot(r))) db.prepare('DELETE FROM booted WHERE key = ?').run(r.key);
       // One that runs although adb does not list it cannot be killed by its serial now: a later pass gets it. But one whose shutdown has
       // begun is ending: it is claimed again and waited for, or it would be free before its port is.
       else if (idle && (!unlisted || r.due === 1)) {

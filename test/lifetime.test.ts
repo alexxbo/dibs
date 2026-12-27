@@ -4,9 +4,11 @@ import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { doctor } from '../src/doctor.ts';
 import { list, sweep, take, type Owner } from '../src/registry.ts';
-import { cli, cliHome, cliPath, expectExit, inv, json, setup, stubTools } from './helpers.ts';
+import { processStart, processStarts } from '../src/owner.ts';
+import { cli, cliHome, cliPath, expectExit, inv, json, scratch, setup, stubTools } from './helpers.ts';
 
 const START = 'Tue Dec 22 10:00:00 2026';
 const proc = (pid: number, start = START): Owner => ({ type: 'process', id: `${pid}:${start}` });
@@ -64,24 +66,48 @@ test('take, list and doctor each free the lease of a dead owner', () => {
   }
 });
 
-test('the sweep runs inside the write transaction: another writer is locked out while owners are checked', () => {
+// Source: ps was asked for each owner under the write lock, up to 5 s each, and other dibs calls exited 11 meanwhile. A lease must still not
+// be judged dead by one call and handed out by another in between.
+test('ps is asked about the owners before the write lock, and a lease that another call hands out meanwhile stays', () => {
   const { db, deps, home } = setup();
   insert(db, 'pixel-emu', proc(10));
-  const other = new DatabaseSync(join(home, 'leases.db'), { timeout: 0 });
-  let locked = '';
-  list(db, {
+  insert(db, 'iphone-16', proc(12));
+  const asked: number[] = [];
+  const left = list(db, {
     ...deps,
-    processStart: () => {
-      try {
-        other.exec('BEGIN IMMEDIATE');
-        other.exec('ROLLBACK');
-      } catch (e) {
-        locked = (e as Error).message;
-      }
-      return START;
+    processStart: (pid) => {
+      asked.push(pid);
+      if (pid !== 10) return START;
+      const other = new DatabaseSync(join(home, 'leases.db'), { timeout: 0 }); // fails at once on a locked registry
+      other.exec("DELETE FROM leases WHERE resource = 'pixel-emu'");
+      insert(other, 'pixel-emu', proc(11));
+      other.close();
+      return null; // 10 is gone
     },
   });
-  assert.match(locked, /locked/);
+  assert.deepEqual(left.map((l) => [l.resource, l.owner_id]), [['iphone-16', `12:${START}`], ['pixel-emu', `11:${START}`]]);
+  assert.deepEqual(asked.sort(), [10, 12], 'each owner is asked for once');
+});
+
+// Source: the same finding; with one ps for each owner a call waited 5 s for every one of them on a loaded Mac.
+test('one ps answers for all process owners', () => {
+  const bin = scratch('dibs ps ');
+  const log = join(bin, 'calls.log');
+  writeFileSync(join(bin, 'ps'), `#!/bin/sh\necho x >> "${log}"\nexec /bin/ps "$@"\n`, { mode: 0o755 });
+  const children = [1, 2, 3].map(() => spawn('/bin/sleep', ['60']));
+  const path = process.env.PATH;
+  process.env.PATH = `${bin}:${path}`;
+  try {
+    const { db, deps } = setup();
+    const pids = children.map((c) => c.pid!);
+    pids.forEach((pid, i) => insert(db, `port:1900${i}`, proc(pid, i === 0 ? START : processStart(pid)!))); // the first pid was used again
+    writeFileSync(log, '');
+    assert.deepEqual(list(db, { ...deps, processStart, processStarts }).map((l) => l.resource), ['port:19001', 'port:19002']);
+    assert.equal(readFileSync(log, 'utf8'), 'x\n');
+  } finally {
+    process.env.PATH = path;
+    for (const c of children) c.kill();
+  }
 });
 
 // A live process that took a port as a process owner, with stand-in probes first on PATH (stubTools) and the real ps

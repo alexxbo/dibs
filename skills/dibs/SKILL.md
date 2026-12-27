@@ -74,6 +74,8 @@ Rules:
   try again later; `--wait` does not retry it. Exit 13 means the device did not boot, or its lease ended while it
   booted or before the command of `dibs run` started; a failed boot gives back only what that take leased, so a device you
   already held and still hold stays yours.
+- A warning that the cap counts only the devices `dibs` booted means the tool of the other platform is broken or does not answer.
+  Your device is ready to use.
 - Exit 11 means other `dibs` calls kept the registry locked. A `take` without `--boot` took nothing: run it again; `take --wait`
   does it for you. A `give` that exits 11 may have left your leases: run it again. After a `take --boot` or `dibs run`, check
   `dibs list` and give back what is still yours. The command of `dibs run` may have run already: check before you repeat it.

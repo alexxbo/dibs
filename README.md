@@ -393,7 +393,8 @@ its idle time from the next of these calls. An emulator is
 killed by its recorded serial only when `adb -s <serial> emu avd name` still answers with the AVD dibs started.
 
 The cap and the memory budget count every booted simulator and emulator, whoever booted it. A boot past either is refused
-with exit 14.
+with exit 14. When the tool of the other platform is broken or does not answer, the boot goes on: of that platform, dibs counts only
+the devices it booted itself, and says so in a warning.
 
 Limits go in `inventory.yaml`:
 
@@ -472,13 +473,13 @@ listed or pinned twice, or when a udid, AVD name or number is not one that dibs 
 | ---- | ------- |
 | 0 | Done |
 | 1 | Usage error or other failure |
-| 2 | Busy: another owner holds a resource, or dibs is still shutting the device down |
+| 2 | Busy: another owner holds a resource, dibs is still shutting the device down, or other calls booted or shut it down each time this one looked |
 | 3 | Not a known device, or a class that matches no device |
 | 4 | Not the owner of a lease |
 | 5 | Pool timeout |
 | 6 | Booted without a lease |
 | 7 | No free port |
-| 8 | A probe failed: `simctl`, `adb` or `lsof` is missing, did not answer in 10 s or gave unreadable output |
+| 8 | A probe failed: `simctl`, `adb` or `lsof` is missing, did not answer in 10 s or gave unreadable output. A `take --boot` or `run --boot` does not need the tool of the platform it boots nothing on |
 | 9 | `give` or `save` of an id that holds no lease, or `give` of a class or port word that matches no lease of yours; nothing was released or saved |
 | 10 | `doctor` has findings |
 | 11 | The registry stayed locked for 15 s; run the call again. After `take --boot` or `dibs run`, check `dibs list` first and give back what is still yours; the command of `dibs run` may have run already |
@@ -501,7 +502,7 @@ Success prints JSON on stdout:
 { "leases": [ { "resource": "ios-sim", "owner_type": "run", "owner_id": "123456", "note": null, "taken_at": "2026-01-01T10:00:00.000Z", "base_port": null } ] }
 ```
 
-- `take` and `give` print `{ "leases": [...] }` with the leases taken or given. `take --boot` adds `"booted": [ { "resource", "platform", "serial" } ]` for the devices it booted (`serial` is null for iOS); `give` adds `"shutdown": [ { "resource", "ok", "error"? } ]` when it shut down a device. A shutdown that failed exits 8 and is retried by the next `reap`. A port lease has `resource` `port:<number>`.
+- `take` and `give` print `{ "leases": [...] }` with the leases taken or given. `take --boot` adds `"booted": [ { "resource", "platform", "serial" } ]` for the devices it booted (`serial` is null for iOS), and `"warnings": [...]` when the cap could not count the running devices of the other platform (`dibs run` prints them on stderr); `give` adds `"shutdown": [ { "resource", "ok", "error"? } ]` when it shut down a device. A shutdown that failed exits 8 and is retried by the next `reap`. A port lease has `resource` `port:<number>`.
 - `list` prints `{ "leases": [...], "pools": [ { "pool", "pid", "owner_type", "owner_id", "command", "started_at" } ] }`.
 - `devices` prints `{ "devices": [ { "id", "platform", "type", "class", "name", "runtime"?, "state", "udid"?, "avd"?, "serial"?, "tags"?, "alias"?, "lease": <lease or null> } ], "warnings": [...] }`. `class` is null when the device fits no class; `state` is `booted`, `shutdown` or `transitional`, and `unknown` for a device of a `devices:` list that discovery does not find, whose `class` is `null` and `name` is its `id`; `alias` is the `pin` of a device of a `devices:` list, whose `id` stays the listed one; a platform whose tool is not installed, or does not answer, is left out with a warning.
 - `adopt` prints `{ "leases": [<lease>] }`.

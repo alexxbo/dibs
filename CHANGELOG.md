@@ -48,6 +48,13 @@ All notable changes to this project are documented here. The format follows
   device looked free, and `adopt` leased one that was still going down. `adopt` now exits 2 (busy) there, not 0 or 12, until the next
   `take`, `give`, `doctor` or `reap` has ended the device and the lease. These four now also wait for an emulator that `adb` no longer
   lists while its console port is still in use. Before, they freed it, and `take --boot` could answer with an emulator that was ending.
+- `take --boot` and `run --boot` no longer exit 8 when the tool of the other platform is broken or does not answer, such as `adb` for a
+  simulator. That tool only counts running devices for the cap. dibs then counts the devices of that platform that it booted itself,
+  and says so: `take` in a new list `warnings`, `run` on stderr, a refused boot in the message of exit 14.
+- Slow tools no longer make other dibs calls exit 11. dibs no longer runs `ps`, `simctl`, `lsof` or `adb` while it holds the registry lock,
+  except to end an emulator that `take --boot` restarts, for at most 2 s, and one `ps` answers for all process owners. Before, each
+  process owner took a `ps` of up to 5 s under the lock.
+- A take or an adopt of a device that other calls boot or shut down each time it looks now exits 2 after 20 looks, and `--wait` retries it.
 - Two cabled Android devices that report one serial no longer fail every call that reads both platforms. `dibs devices` lists
   the serial once and warns.
 - A Mac whose name ends in a number in brackets is no longer listed as a cabled iOS device.
