@@ -62,6 +62,25 @@ test('release notes: a version without a section fails', () => {
   assert.match(r.stderr, /No changelog entry for 0\.3\.0/);
 });
 
+// The release runs the script with macOS's bash 3.2 in a UTF-8 locale. A section can be 30,000 characters long, and a
+// check that is not linear in that length outlasted the release job's time limit.
+const releaseShell = { ...process.env, LC_ALL: 'en_US.UTF-8' };
+
+test('release notes: a section of 30,000 characters prints whole within seconds', () => {
+  const entries = '- A `take --boot` whose lease ends while the device boots now exits 13.\n'.repeat(420);
+  const script = notesRepo(`## [0.2.0] - 2026-01-02\n\n### Fixed\n\n${entries}\n## [0.1.0] - 2026-01-01\n\n- First release.\n`);
+  const r = spawnSync('/bin/bash', [script, '0.2.0'], { encoding: 'utf8', env: releaseShell, timeout: 10_000 });
+  assert.equal(r.status, 0, r.error?.message ?? r.stderr);
+  assert.equal(r.stdout, `\n### Fixed\n\n${entries}`);
+});
+
+test('release notes: a section that holds only white space fails', () => {
+  const script = notesRepo('## [0.2.0] - 2026-01-02\n\n  \t\n\n## [0.1.0] - 2026-01-01\n\n- First release.\n');
+  const r = spawnSync('/bin/bash', [script, '0.2.0'], { encoding: 'utf8', env: releaseShell });
+  assert.deepEqual([r.status, r.stdout], [1, '']);
+  assert.match(r.stderr, /No changelog entry for 0\.2\.0/);
+});
+
 // The bump script changes only the url and sha256 lines of the formula it is given.
 const formula = () => {
   const dir = scratch('dibs formula ');
