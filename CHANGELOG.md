@@ -117,8 +117,9 @@ All notable changes to this project are documented here. The format follows
 - `dibs env`, and the variables that `dibs run` sets, name only devices that the owner holds after a pin or a `devices:` id moved to
   another device in `inventory.yaml`. Before, they named the device that has the id now, also when another owner held it, and
   `DIBS_SERIAL_*` could be the serial of a different emulator than `DIBS_DEVICE_*`. A held device is now named by the id it has now, so
-  after a rename its variable has the new name. For a lease that an older dibs took, which has no device on record, the id still tells the
-  device, unless another owner holds that one.
+  after a rename its variable has the new name. A lease that an older dibs took has no device on record, so its id still tells the device,
+  unless the lease of another owner tells it more surely: by its record, or by the udid, AVD name, serial or listed id of that device. When
+  both leases have only an id that moved, dibs cannot tell: give such leases back before you change the file.
 - `dibs devices` prints a new field, `alias`, for a listed device with a pin, and its `id` is now the listed id, not the pin.
 - `run --pool constructor` no longer passes for a pool that `inventory.yaml` does not name, and `dibs devices` no longer
   prints `"tags": [null]` for a device named like a built-in property, such as an emulator called `constructor`.

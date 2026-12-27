@@ -108,13 +108,22 @@ test('an owner that renamed the pin of a device it holds gets the device under t
 const listedMoved = read({ devices: [{ id: 'second', platform: 'android', type: 'sim', avd: 'Pixel_10' }, { id: 'ci_droid', platform: 'android', type: 'sim', avd: 'Medium_Tablet' }] });
 const swapped = read({ pin: { ci_droid: 'Medium_Tablet', tablet: 'Pixel_10' } });
 const holds = (m: Machine, inv: typeof pinned, o: Owner) => ownerEnv(m.db, inv, o).devices.map((d) => [d.id, d.avd, d.booted_serial].filter(Boolean).join(' '));
-// As a dibs before leased_devices wrote it.
+// As dibs 0.3.0 left them: it recorded no device, and a take by class named the lease of a listed device by its pin.
 const unrecorded = ({ db }: Machine) => void db.exec("DELETE FROM leased_devices WHERE resource = 'ci_droid'");
+const allUnrecorded = ({ db }: Machine) => void db.exec('DELETE FROM leased_devices');
+const byItsPin = ({ db }: Machine) => void db.exec("DELETE FROM leased_devices WHERE resource = 'phone'; UPDATE leases SET resource = 'ci_droid' WHERE resource = 'phone'");
+const listedPins = (phone: string, tab: string, pin: string) =>
+  read({ devices: [{ id: 'phone', platform: 'android', type: 'sim', avd: phone }, { id: 'tab', platform: 'android', type: 'sim', avd: tab }], pin: { ci_droid: pin } });
+const phonePinned = listedPins('Pixel_10', 'Medium_Tablet', 'phone');
 const holdings: [string, typeof pinned, typeof pinned, (m: Machine) => void, string[], string[]][] = [
   ['a pin moved', pinned, moved, () => {}, ['second Pixel_10 emulator-5554'], ['ci_droid Medium_Tablet emulator-5556']],
   ['a listed id moved', listed('ci_droid'), listedMoved, () => {}, ['second Pixel_10 emulator-5554'], ['ci_droid Medium_Tablet emulator-5556']],
   ['two pins changed places', read({ pin: { ci_droid: 'Pixel_10', tablet: 'Medium_Tablet' } }), swapped, () => {}, ['tablet Pixel_10 emulator-5554'], ['ci_droid Medium_Tablet emulator-5556']],
   ['a pin moved and its lease has no recorded device', pinned, moved, unrecorded, [], ['ci_droid Medium_Tablet emulator-5556']],
+  ['a pin moved and neither lease has a recorded device', pinned, moved, allUnrecorded, [], ['ci_droid Medium_Tablet emulator-5556']],
+  ['the pin of a listed device moved and neither lease has a recorded device', phonePinned, listedPins('Pixel_10', 'Medium_Tablet', 'tab'), (m) => (byItsPin(m), allUnrecorded(m)), [], ['tab Medium_Tablet emulator-5556']],
+  // The id in the name of b's lease is on the device of a now, and the record of that lease says so.
+  ['the listed ids below a pin changed places and only its lease has no recorded device', phonePinned, listedPins('Medium_Tablet', 'Pixel_10', 'tab'), byItsPin, ['tab Pixel_10 emulator-5554'], ['phone Medium_Tablet emulator-5556']],
   // The name is all that such a lease has, and it still tells the device.
   ['nothing moved and the lease has no recorded device', pinned, pinned, unrecorded, ['ci_droid Pixel_10 emulator-5554'], ['Medium_Tablet Medium_Tablet emulator-5556']],
 ];

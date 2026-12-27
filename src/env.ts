@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { Inventory } from './inventory.ts';
+import type { Device, Inventory } from './inventory.ts';
 import { deviceKeys, keyOf } from './catalog.ts';
-import { basePorts, heldPorts, holdings, type HeldPort, type Lease, type Owner } from './registry.ts';
+import { basePorts, heldByOther, heldPorts, holdings, type HeldPort, type Lease, type Owner } from './registry.ts';
 import { bootRows } from './lifecycle.ts';
 
 export type OwnerEnv = {
@@ -12,13 +12,19 @@ export type OwnerEnv = {
 
 // What one owner holds right now, read only: a script turns it into the variables a build or a test run needs. The devices recorded with a
 // lease tell what it holds, each under the id it has now: inventory.yaml can have the name of the lease on another device by now. A lease
-// without a record is found by its name, unless the device of that name is recorded with a lease of another owner.
+// without a record is found by its name, unless another owner has a lease for that device under a name that is surer.
 export function ownerEnv(db: DatabaseSync, inv: Inventory, owner: Owner): OwnerEnv {
   const leases = db.prepare('SELECT * FROM leases WHERE owner_type = ? AND owner_id = ? ORDER BY resource').all(owner.type, owner.id) as Lease[];
   const serials = new Map(bootRows(db).flatMap((r) => (r.serial ? [[r.key, r.serial] as const] : [])));
-  const others = db.prepare('SELECT 1 FROM leases JOIN leased_devices USING (resource) WHERE key = ? AND NOT (owner_type = ? AND owner_id = ?)');
+  // Surest first: the name that the tools know never moves, then the id, then a pin over a listed id, which was the name of the lease when
+  // dibs 0.3.0 took a listed device by its class. That version recorded no device, so after a pin moved two owners can each have a lease
+  // under a name of this one.
+  const surer = (d: Device, resource: string) => {
+    const names = [keyOf(d) ?? d.id, ...deviceKeys(d)];
+    return names.slice(0, Math.max(1, names.indexOf(resource)));
+  };
   const held = holdings(db, owner).flatMap(({ resource, key }) =>
-    inv.devices.find((d) => (key ? keyOf(d) === key : deviceKeys(d).includes(resource) && !others.get(keyOf(d) ?? '', owner.type, owner.id))) ?? []);
+    inv.devices.find((d) => (key ? keyOf(d) === key : deviceKeys(d).includes(resource) && !surer(d, resource).some((n) => heldByOther(db, owner, n)))) ?? []);
   // A Set: after a rename the owner can hold one device under both names.
   const devices = [...new Set(held)].map((d) => {
     const { id, platform, type, udid, avd, serial } = d;
@@ -30,7 +36,7 @@ export function ownerEnv(db: DatabaseSync, inv: Inventory, owner: Owner): OwnerE
 }
 
 const quote = (v: string) => `'${v.replace(/'/g, `'\\''`)}'`;
-const upper = (s: string) => s.replace(/[^A-Za-z0-9]/g, '_').toUpperCase();
+export const upper = (s: string) => s.replace(/[^A-Za-z0-9]/g, '_').toUpperCase();
 
 // The groups of held ids that would be one variable name.
 export function sharedNames(e: OwnerEnv): string[][] {
@@ -68,10 +74,12 @@ export const namesIn = (env: NodeJS.ProcessEnv, key: string): string[] =>
 
 // POSIX lines, safe to eval: `unset` for what `env`, the caller's environment, still holds from earlier, then the exports.
 // `unshown` are the names of devices the owner holds that `e` cannot show, because their platform did not answer: their
-// variables are still true, so they stay.
+// variables are still true, so they stay, but not beside an export of another device under the same name.
 export function envSh(e: OwnerEnv, env: NodeJS.ProcessEnv = {}, unshown: string[] = []): string {
   const vars = envVars(e);
-  const names = new Set([...vars.map(([k]) => k), ...unshown.flatMap((n) => [`DIBS_DEVICE_${upper(n)}`, `DIBS_SERIAL_${upper(n)}`])]);
+  const set = new Set(vars.map(([k]) => k));
+  const kept = unshown.map(upper).filter((n) => !set.has(`DIBS_DEVICE_${n}`));
+  const names = new Set([...set, ...kept.flatMap((n) => [`DIBS_DEVICE_${n}`, `DIBS_SERIAL_${n}`])]);
   const stale = Object.keys(env).filter((k) => HOLDING.test(k) && !names.has(k));
   return [...(stale.length ? [`unset ${stale.join(' ')}`] : []), ...vars.map(([k, v]) => `export ${k}=${quote(v)}`)].join('\n');
 }

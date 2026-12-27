@@ -9,14 +9,14 @@ import { probeDeadline, type Platform } from './devices.ts';
 import { bootedSims, listeningPorts, runningEmulators } from './devices.ts';
 import { EXIT, MachineError } from './errors.ts';
 import { Interrupted, catchSignals, pause, signalsSeen } from './interrupt.ts';
-import { RUNS_ENV, adopt, answerCall, devices, endCall, endRun, give, holdings, holds, leasedSince, list, noteCommand, openCall, openRegistry, prune, realDeps, startRun, take, takeWaiting, tx, withStarts, type BootPlan, type Deps, type Lease } from './registry.ts';
+import { RUNS_ENV, adopt, answerCall, devices, endCall, endRun, give, heldByOther, holdings, holds, leasedSince, list, noteCommand, openCall, openRegistry, prune, realDeps, startRun, take, takeWaiting, tx, withStarts, type BootPlan, type Deps, type Lease } from './registry.ts';
 import { bootDevice, endEmulator, endableBySerial, realBootIo, type BootIo, type BootTarget, type EmulatorProcess } from './boot.ts';
 import { RESTART_DUE, START_DUE, afterGive, bootRows, capWarnings, claimBoot, claimForShutdown, emulatorLog, endLeftRunning, reap, rowOf, shutdownRows, thisProcess, type BootRow } from './lifecycle.ts';
 import { simulatorHygiene } from './hygiene.ts';
 import { run as runTool } from './devices.ts';
 import { processOwnerId, resolveOwner, type Owner } from './owner.ts';
 import { doctor } from './doctor.ts';
-import { envSh, envVars, namesIn, ownerEnv, sharedNames, type OwnerEnv } from './env.ts';
+import { envSh, envVars, namesIn, ownerEnv, sharedNames, upper, type OwnerEnv } from './env.ts';
 import { disk, runInPool, slots } from './pools.ts';
 import { skill, staleSkills } from './skill.ts';
 import { hasState, noteRestored, restoresAs, save, startMode } from './saved.ts';
@@ -537,7 +537,8 @@ async function main(argv: string[]): Promise<number> {
         if (values.format === 'sh') {
           for (const w of warnings) console.error(w);
           const unshown = holdings(db, o).filter((h) => !inv.devices.some((d) => deviceKeys(d).includes(h.key ?? h.resource)));
-          console.log(envSh(e, process.env, unshown.flatMap((h) => (h.key ? namesIn(process.env, h.key) : namesOf(inv, bootRows(db), h.resource)))));
+          const names = unshown.flatMap((h) => (h.key ? namesIn(process.env, h.key) : namesOf(inv, bootRows(db), h.resource)));
+          console.log(envSh(e, process.env, names.filter((n) => !heldByOther(db, o, process.env[`DIBS_DEVICE_${upper(n)}`] ?? ''))));
         } else out({ ...e, ...(warnings.length && { warnings }) });
         return 0;
       }
