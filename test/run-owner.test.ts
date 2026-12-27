@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { noteCommand, sweep, take, type BootPlan } from '../src/registry.ts';
+import { noteCommand, prune, take, type BootPlan } from '../src/registry.ts';
 import { cli, cliHome, cliPath, errorJson, expectExit, inv, json, scratch, setup, stubLifecycle } from './helpers.ts';
 
 const SIM = '7DFC7024-088F-46B6-80D2-15216D206FA6'; // a simulator of the recorded list
@@ -185,11 +185,12 @@ test('dibs calls made by the command of a dibs run', { concurrency: true }, asyn
   ]);
 });
 
-// Calls of one script outside git and of the runs it started. `end` ends the script (10) or a run (20, 21).
+// Calls of one script outside git and of the runs it started. `end` ends the script (10) or a run (20, 21); `reuse` then gives its pid to
+// another program.
 function script() {
   const START = 'Tue Dec 22 10:00:00 2026';
-  const live = new Set([10, 20, 21]);
-  const { db, deps } = setup({ processStart: (pid) => (live.has(pid) ? START : null) });
+  const live = new Map([10, 20, 21].map((pid) => [pid, START]));
+  const { db, deps } = setup({ processStart: (pid) => live.get(pid) ?? null });
   const phone = (runs: string[], plan?: BootPlan, resource = 'iphone-real') => take(db, inv, { type: 'process', id: `10:${START}` }, [resource], null, { ...deps, runs }, plan);
   return {
     take: () => phone([]),
@@ -199,7 +200,8 @@ function script() {
       if (command) noteCommand(db, leases, `${run}:${START}`, `${command}:${START}`);
     },
     end: (pid: number) => live.delete(pid),
-    swept: () => sweep(db, deps).map((l) => l.resource),
+    reuse: (pid: number) => live.set(pid, 'Tue Dec 22 11:30:00 2026'),
+    swept: () => prune(db, deps).map((l) => l.resource),
   };
 }
 
@@ -228,6 +230,17 @@ for (const first of ['script', 'command']) {
     assert.deepEqual(s.swept(), ['iphone-real']);
   });
 }
+
+// Source: README, "a reused pid does not count". ps is asked before the registry lock, only about the processes on record there: a run that
+// is on record for nothing but what its command took must be among them.
+test('what the command of a run took goes after that run has ended, also when another program has got its pid', () => {
+  const s = script();
+  s.commandTakes(20);
+  s.end(10);
+  s.end(20);
+  s.reuse(20);
+  assert.deepEqual(s.swept(), ['iphone-real']);
+});
 
 // A command goes on when its dibs gets SIGKILL: it leads a process group of its own.
 test('what the command of a run took stays while that command runs, also when the dibs of the run was killed', async () => {
