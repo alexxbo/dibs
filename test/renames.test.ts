@@ -1,11 +1,15 @@
 // Intent: a take --wait, or a dibs run that waits, never leases a device that another owner took under a new name while it waited. Such a
 // call goes on with the device list it read at its start, although inventory.yaml has been changed since. And dibs env names only devices
 // that its owner holds, whatever name inventory.yaml has for them by now. Nor does a take or an adopt of a moved pin lease the device of another
-// owner, whichever dibs took that lease. And an owner gets the device it holds, whatever id has moved to it.
+// owner, whichever dibs took that lease. And an owner gets the device it holds, whatever id has moved to it. A device that nobody holds is free
+// for every owner, also while another one holds the device that had its id before.
 // Intent: once an id was renamed, dibs devices and dibs doctor show the lease on its device, so that no agent is told to use a device that a
 // take refuses.
 import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { test } from 'node:test';
+import type { BootIo } from '../src/boot.ts';
 import { buildCatalog } from '../src/catalog.ts';
 import { validateInventory, type Device } from '../src/inventory.ts';
 import { doctor } from '../src/doctor.ts';
@@ -13,7 +17,8 @@ import { ownerEnv } from '../src/env.ts';
 import { claimForShutdown } from '../src/lifecycle.ts';
 import { processStart } from '../src/owner.ts';
 import { MachineError, adopt, devices, give, list, take, takeWaiting, type Owner } from '../src/registry.ts';
-import { code, setup } from './helpers.ts';
+import { save } from '../src/saved.ts';
+import { cli, cliHome, code, expectExit, json, setup } from './helpers.ts';
 
 const a: Owner = { type: 'run', id: 'a' };
 const b: Owner = { type: 'run', id: 'b' };
@@ -285,4 +290,76 @@ test('after a pin of another owner moved to a device, a take answers its holder 
   take(m.db, pinned, b, ['Medium_Tablet'], null, m.deps);
   allUnrecorded(m);
   assert.deepEqual(take(m.db, moved, b, ['ci_droid'], null, m.deps).map((l) => l.resource), ['Medium_Tablet']);
+});
+
+// Source: a device that nobody held was busy for everyone but run a, because the id that run a held for another device had moved to it. Its new
+// holder cannot have that id as the name of its lease, which is still the one of run a.
+for (const [what, before, after] of [
+  ['a pin', pinned, moved],
+  ['a listed id', listed('ci_droid'), listedMoved],
+] as const) {
+  for (const [how, call, running] of [
+    ['a take of the id', ({ db, deps }) => take(db, after, c, ['ci_droid'], null, deps), []],
+    ['a take of its AVD name', ({ db, deps }) => take(db, after, c, ['Medium_Tablet'], null, deps), []],
+    ['a take of its class', ({ db, deps }) => take(db, after, c, ['android:tablet'], null, deps), []],
+    ['an adopt', ({ db, deps }) => [adopt(db, after, c, 'ci_droid', deps)], ['Medium_Tablet']],
+  ] as [string, (m: Machine) => { resource: string; owner_id: string }[], string[]][]) {
+    test(`after ${what} of another owner moved to a free device, ${how} leases it and leaves the lease of that owner on its device`, () => {
+      const m = setup(runs(...running));
+      take(m.db, before, a, ['ci_droid'], null, m.deps);
+      assert.deepEqual(call(m).map((l) => `${l.resource} ${l.owner_id}`), ['Medium_Tablet c']);
+      assert.deepEqual(shown(m, after), { Pixel_10: 'ci_droid a', Medium_Tablet: 'Medium_Tablet c' });
+    });
+  }
+}
+
+// The run gives back by the name of its lease. By the word it was called with, it would end the lease of run a.
+test('a dibs run --take of a free device that has the id of another lease ends with only that lease left', async () => {
+  const phones = (first: string, second: string) => `devices:
+  - {id: ${first}, platform: ios, type: physical, udid: 00008030-001A2B3C4D5E802E}
+  - {id: ${second}, platform: ios, type: physical, udid: 00008101-000A1B2C3D4E001E}
+`;
+  const home = cliHome(phones('phone', 'spare'));
+  expectExit(await cli(home, ['take', 'phone', '--run', 'a']), 0);
+  writeFileSync(join(home, 'inventory.yaml'), phones('old-phone', 'phone'));
+  const r = await cli(home, ['run', '--take', 'phone', '--run', 'c', '--', '/bin/sh', '-c', 'echo $DIBS_DEVICE_PHONE']);
+  expectExit(r, 0);
+  assert.equal(r.stdout.trim(), '00008101-000A1B2C3D4E001E');
+  const { leases } = json(await cli(home, ['list']));
+  assert.deepEqual(leases.map((l: { resource: string; owner_id: string }) => `${l.resource} ${l.owner_id}`), ['phone a']);
+});
+
+// Source: a lease of dibs 0.3.0 has no recorded device, so only its name tells what it holds. In the last case the id of the tablet names a lease
+// with a record, and its pin the older lease.
+const pinnedAnew = read({ devices: [{ id: 'older', platform: 'android', type: 'sim', avd: 'Pixel_10' }, { id: 'phone', platform: 'android', type: 'sim', avd: 'Medium_Tablet' }], pin: { ci_droid: 'phone' } });
+for (const [what, after, before] of [
+  ['its pin names a lease without a record', moved, () => {}],
+  ['its listed id names a lease without a record', listedMoved, () => {}],
+  ['its pin names a lease without a record and its listed id one of another device', pinnedAnew, ({ db, deps }) => void take(db, phonePinned, a, ['phone'], null, deps)],
+] as [string, typeof pinned, (m: Machine) => void][]) {
+  test(`a device stays busy while ${what}`, () => {
+    const m = setup();
+    before(m);
+    m.db.exec("INSERT INTO leases (resource, owner_type, owner_id, note, taken_at) VALUES ('ci_droid', 'run', 'b', NULL, '2026-11-16T00:00:00Z')");
+    for (const word of ['ci_droid', 'Medium_Tablet', 'android:tablet']) assert.equal(code(() => take(m.db, after, c, [word], null, m.deps)), 'busy', word);
+    assert.equal(code(() => adopt(m.db, after, c, 'ci_droid', { ...m.deps, ...runs('Medium_Tablet') })), 'busy');
+    assert.equal(shown(m, after).Medium_Tablet, 'ci_droid b');
+  });
+}
+
+// Source: README, dibs devices prints the lease of a device or null, and save is for a device you hold.
+test('dibs devices shows a device as free after the id of a lease moved to it, and the owner of that lease cannot save it', () => {
+  const m = setup();
+  take(m.db, pinned, a, ['ci_droid'], null, m.deps);
+  assert.deepEqual(shown(m, moved), { Pixel_10: 'ci_droid a', Medium_Tablet: null });
+  const tablet = moved.devices.filter((d) => d.avd === 'Medium_Tablet');
+  assert.equal(code(() => save(m.db, tablet, a, {} as BootIo)), 'unknown-lease');
+});
+
+// Source: AGENTS.md, exit codes are a contract. A listed id can be the AVD name of another device, and then no name is left for a second lease.
+test('a free device is busy, and dibs devices says so, while its only name is the name of a lease of another device', () => {
+  const m = setup();
+  take(m.db, read({ devices: [{ id: 'Medium_Tablet', platform: 'android', type: 'sim', avd: 'Pixel_10' }] }), a, ['Medium_Tablet'], null, m.deps);
+  assert.equal(code(() => take(m.db, read({}), c, ['Medium_Tablet'], null, m.deps)), 'busy');
+  assert.equal(shown(m, read({})).Medium_Tablet, 'Medium_Tablet a');
 });
