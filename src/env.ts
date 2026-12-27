@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { Inventory } from './inventory.ts';
-import { deviceKeys } from './catalog.ts';
-import { basePorts, heldPorts, type HeldPort, type Lease, type Owner } from './registry.ts';
+import { deviceKeys, keyOf } from './catalog.ts';
+import { basePorts, heldPorts, holdings, type HeldPort, type Lease, type Owner } from './registry.ts';
 import { bootRows } from './lifecycle.ts';
 
 export type OwnerEnv = {
@@ -10,18 +10,21 @@ export type OwnerEnv = {
   ports: HeldPort[];
 };
 
-// What one owner holds right now, read only: a script turns it into the variables a build or a test run needs.
+// What one owner holds right now, read only: a script turns it into the variables a build or a test run needs. The devices recorded with a
+// lease tell what it holds, each under the id it has now: inventory.yaml can have the name of the lease on another device by now. A lease
+// without a record is found by its name, unless the device of that name is recorded with a lease of another owner.
 export function ownerEnv(db: DatabaseSync, inv: Inventory, owner: Owner): OwnerEnv {
   const leases = db.prepare('SELECT * FROM leases WHERE owner_type = ? AND owner_id = ? ORDER BY resource').all(owner.type, owner.id) as Lease[];
-  const serials = new Map(bootRows(db).flatMap((r) => (r.serial ? [[r.resource, r.serial] as const] : [])));
-  const byId = new Map(inv.devices.flatMap((d) => deviceKeys(d).map((k) => [k, d] as const)));
-  const devices = leases.flatMap((l) => {
-    const d = byId.get(l.resource);
-    if (!d) return [];
+  const serials = new Map(bootRows(db).flatMap((r) => (r.serial ? [[r.key, r.serial] as const] : [])));
+  const others = db.prepare('SELECT 1 FROM leases JOIN leased_devices USING (resource) WHERE key = ? AND NOT (owner_type = ? AND owner_id = ?)');
+  const held = holdings(db, owner).flatMap(({ resource, key }) =>
+    inv.devices.find((d) => (key ? keyOf(d) === key : deviceKeys(d).includes(resource) && !others.get(keyOf(d) ?? '', owner.type, owner.id))) ?? []);
+  // A Set: after a rename the owner can hold one device under both names.
+  const devices = [...new Set(held)].map((d) => {
     const { id, platform, type, udid, avd, serial } = d;
     // The adb serial of an emulator dibs booted: the one the caller needs for `adb -s`.
-    const booted = serials.get(l.resource);
-    return [{ id, platform, type, ...(udid && { udid }), ...(avd && { avd }), ...(serial && { serial }), ...(booted && { booted_serial: booted }) }];
+    const booted = serials.get(keyOf(d) ?? '');
+    return { id, platform, type, ...(udid && { udid }), ...(avd && { avd }), ...(serial && { serial }), ...(booted && { booted_serial: booted }) };
   });
   return { owner, devices, ports: heldPorts(leases).sort((a, b) => a.port - b.port) };
 }
@@ -59,8 +62,12 @@ export function envVars(e: OwnerEnv): [string, string][] {
 const HOLDING = /^DIBS_((DEVICE|SERIAL|PORT_PLUS)_[A-Z0-9_]+|PORT)$/;
 export const withoutHoldings = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => Object.fromEntries(Object.entries(env).filter(([k]) => !HOLDING.test(k)));
 
+// The names under which `env`, the caller's environment, has the device `key`: the end of each DIBS_DEVICE_ variable that says it.
+export const namesIn = (env: NodeJS.ProcessEnv, key: string): string[] =>
+  Object.entries(env).flatMap(([k, v]) => (v === key ? (/^DIBS_DEVICE_(.+)$/.exec(k)?.slice(1) ?? []) : []));
+
 // POSIX lines, safe to eval: `unset` for what `env`, the caller's environment, still holds from earlier, then the exports.
-// `unshown` are the names of leases the owner holds that `e` cannot show, because their platform did not answer: their
+// `unshown` are the names of devices the owner holds that `e` cannot show, because their platform did not answer: their
 // variables are still true, so they stay.
 export function envSh(e: OwnerEnv, env: NodeJS.ProcessEnv = {}, unshown: string[] = []): string {
   const vars = envVars(e);

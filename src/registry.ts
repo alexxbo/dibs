@@ -389,8 +389,13 @@ export const holds = (db: DatabaseSync, names: string[], own: Lease[]): boolean 
 export const noteDevice = (db: DatabaseSync, resource: string, key: string | undefined): void => {
   if (key) db.prepare('INSERT OR IGNORE INTO leased_devices (resource, key) VALUES (?, ?)').run(resource, key);
 };
+// The leases of an owner without its ports, a row per device recorded with one. `key` is null for a lease that has none recorded: only its
+// name tells its device.
+export const holdings = (db: DatabaseSync, owner: Owner): { resource: string; key: string | null }[] =>
+  db.prepare("SELECT resource, key FROM leases LEFT JOIN leased_devices USING (resource) WHERE owner_type = ? AND owner_id = ? AND resource NOT GLOB 'port:*' ORDER BY resource, key")
+    .all(owner.type, owner.id) as { resource: string; key: string | null }[];
 // The lease that decides whether `owner` gets a device. One of another owner counts under any name, and first: a pin can have moved to a
-// device that `owner` holds. Its own counts only under a name of `d`: dibs env could not tell the device of one under a name that is gone.
+// device that `owner` holds. Its own counts only under a name of `d`, so that a take never answers with a name that is gone.
 function leaseOn(db: DatabaseSync, d: Device, owner: Owner): Lease | undefined {
   const others = db.prepare('SELECT leases.* FROM leases JOIN leased_devices USING (resource) WHERE key = ? AND NOT (owner_type = ? AND owner_id = ?)');
   const get = db.prepare('SELECT * FROM leases WHERE resource = ?');
@@ -725,8 +730,8 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
       throw new MachineError('busy', `busy: none of ${raw.split('|').join(', ')} is free`, { resource: raw });
     });
     const named = groups.map((g) => (g.single ? g.ids[0]! : shared[several.indexOf(g)]!));
-    // The devices to boot and to record, each under the name of its lease. A lease keeps the name it was taken under, and give, reap and
-    // env look the record up by that name: under a name pinned since, a give would find no device to shut down.
+    // The devices to boot and to record, each under the name of its lease. A lease keeps the name it was taken under, and give and reap
+    // look the record up by that name: under a name pinned since, a give would find no device to shut down.
     const sims = named.map((n) => devices.get(n)!).filter((d) => simKey(d)).map((d) => ({ ...d, id: leaseOf(d.id)?.resource ?? d.id }));
     const held: Lease[] = [];
     const mine: string[] = []; // names of leases
