@@ -68,7 +68,7 @@ export function doctor(db: DatabaseSync, inv: Inventory, deps: Deps, fix: boolea
   // Leased, or booted by dibs and idle, which `reap` shuts down. Read on both sides of the probe, which holds no lock: a device
   // taken or shut down in between is not one that runs without a lease.
   const known = () => [
-    ...(db.prepare('SELECT resource FROM leases').all() as { resource: string }[]).map((r) => r.resource),
+    ...(db.prepare('SELECT resource FROM leases UNION SELECT key FROM leased_devices').all() as { resource: string }[]).map((r) => r.resource),
     ...bootRows(db).map((r) => r.key),
   ];
   try {

@@ -2,12 +2,11 @@ import type { DatabaseSync } from 'node:sqlite';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Device } from './inventory.ts';
-import { deviceKeys } from './catalog.ts';
 import { MachineError } from './errors.ts';
 import { avdNameOf, type BootIo } from './boot.ts';
 import { avdDir, readText } from './discover.ts';
 import { bootRows, type BootRow } from './lifecycle.ts';
-import type { Lease, Owner } from './registry.ts';
+import { deviceLease, type Owner } from './registry.ts';
 
 // The state `dibs save` writes and `--boot --saved` loads, one per way dibs starts an emulator: without a window it renders
 // with swiftshader, with one as the AVD says. The emulator deletes a state that it fails to load, such as one saved with
@@ -60,8 +59,7 @@ const SAVE_LIMIT_MS = 120_000;
 
 export function save(db: DatabaseSync, devices: Device[], owner: Owner, io: BootIo): { resource: string; state: string; serial: string } {
   const d = devices[0]!;
-  const get = db.prepare('SELECT * FROM leases WHERE resource = ?');
-  const lease = deviceKeys(d).map((k) => get.get(k) as Lease | undefined).find(Boolean);
+  const lease = deviceLease(db, d);
   if (!lease) throw new MachineError('unknown-lease', `no lease on: ${d.id}`, { resources: [d.id] });
   if (lease.owner_type !== owner.type || lease.owner_id !== owner.id) throw new MachineError('not-owner', `not yours: ${lease.resource} (${lease.owner_type} ${lease.owner_id})`, [lease]);
   if (d.platform !== 'android' || d.type !== 'sim') throw new Error(`save is for Android emulators only: ${d.id} is not one`);

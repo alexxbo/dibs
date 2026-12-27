@@ -121,6 +121,15 @@ All notable changes to this project are documented here. The format follows
   unless the lease of another owner tells it more surely: by its record, or by the udid, AVD name, serial or listed id of that device. When
   both leases have only an id that moved, dibs cannot tell: give such leases back before you change the file.
 - `dibs devices` prints a new field, `alias`, for a listed device with a pin, and its `id` is now the listed id, not the pin.
+- After a pin or a `devices:` id is renamed in `inventory.yaml` while its device is leased, `dibs devices` shows that lease on the device, and
+  `dibs doctor` no longer says that the device is booted without a lease. `dibs give` finds the lease by the new id, the udid, AVD name
+  or serial, or a class, and `dibs save` by the new id. Before, `devices` showed the device as free, `save` exited 9, and so did `give`
+  unless dibs had booted the device. When a pin moved to a device that another owner holds, `devices` now shows that owner.
+- After a pin moved to another device, `dibs give` of one of the two devices no longer gives back the lease of the other one, which with
+  `--force` could be the lease of another owner. When one lease holds both devices, a `give` of only one of them exits 1 and names the lease:
+  give it back by its own name.
+- A `take --boot` or `run --boot` whose device was given back while it booted, and then leased by another owner under a new name, no longer
+  shuts that device down when it fails.
 - `run --pool constructor` no longer passes for a pool that `inventory.yaml` does not name, and `dibs devices` no longer
   prints `"tags": [null]` for a device named like a built-in property, such as an emulator called `constructor`.
 - `inventory.yaml`: **a file that loaded before may now be refused**, with exit 1 and a message that names the fault. Until you fix

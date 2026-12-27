@@ -204,7 +204,8 @@ A device is named by its id (a simulator's udid, an AVD name, a phone's serial, 
 | `tag:<name>` | a device you tagged in `inventory.yaml` |
 
 Give back leases held under a `devices:` id or a pin before you remove or rename it in `inventory.yaml`. While such a
-lease is held, `dibs env` and `dibs run` name its device by the id that the device has now, not the device that got the old id.
+lease is held, it keeps the old name: the device stays busy for others, `devices` shows that lease on it, and `give` and `save` take
+the new name. `dibs env` and `dibs run` name its device by the id that the device has now, not the device that got the old id.
 If you rename the id of a device you hold and take it again, you hold it under both ids, and dibs shuts it down only after you give both back.
 If you move the id to another device and take it again, one lease holds both devices, and its give shuts down each that dibs booted.
 
@@ -273,7 +274,9 @@ udid, AVD name or serial.
 `give` also takes the other words of a `take`: a class, `tag:<name>`, `a|b`, `port` and `port+4000`. Such a word means only leases of
 the owner that gives them back. `--force` without `--run`, `--checkout` or `--human` has no owner, so it needs the device or port
 itself. If more of your leases match than you named, `give` exits 1, names them and gives nothing back. After
-`dibs take ios:iphone ios:iphone`, give both back with `dibs give ios:iphone ios:iphone`, or name one by its id.
+`dibs take ios:iphone ios:iphone`, give both back with `dibs give ios:iphone ios:iphone`, or name one by its id. When you moved a pin
+to another device and took it again, one lease holds both devices: a `give` of only one of them also exits 1 and names the lease, which
+you give back by its own name.
 
 A process owner is the parent of `dibs`, which is usually a shell. A tool that runs each command in a fresh shell
 should use `--run <id>` or work inside a git worktree. Outside git, a `dibs` call inside `$(...)` or in the background can
@@ -507,7 +510,7 @@ Success prints JSON on stdout:
 
 - `take` and `give` print `{ "leases": [...] }` with the leases taken or given. `take --boot` adds `"booted": [ { "resource", "platform", "serial" } ]` for the devices it booted (`serial` is null for iOS), and `"warnings": [...]` when the cap could not count the running devices of a platform the call takes no device of (`dibs run` prints them on stderr); `give` adds `"shutdown": [ { "resource", "ok", "error"? } ]` when it shut down a device. A shutdown that failed exits 8 and is retried by the next `reap`. The `resource` of a shutdown is the id the device was leased under; it is the udid or AVD name when that lease held more than one booted device, or when somebody has leased another device under that id since. One of several devices that is also leased under its udid or AVD name keeps the id. A port lease has `resource` `port:<number>`.
 - `list` prints `{ "leases": [...], "pools": [ { "pool", "pid", "owner_type", "owner_id", "command", "started_at" } ] }`.
-- `devices` prints `{ "devices": [ { "id", "platform", "type", "class", "name", "runtime"?, "state", "udid"?, "avd"?, "serial"?, "tags"?, "alias"?, "lease": <lease or null> } ], "warnings": [...] }`. `class` is null when the device fits no class; `state` is `booted`, `shutdown` or `transitional`, and `unknown` for a device of a `devices:` list that discovery does not find, whose `class` is `null` and `name` is its `id`; `alias` is the `pin` of a device of a `devices:` list, whose `id` stays the listed one; a platform whose tool is not installed, or does not answer, is left out with a warning.
+- `devices` prints `{ "devices": [ { "id", "platform", "type", "class", "name", "runtime"?, "state", "udid"?, "avd"?, "serial"?, "tags"?, "alias"?, "lease": <lease or null> } ], "warnings": [...] }`. `class` is null when the device fits no class; `state` is `booted`, `shutdown` or `transitional`, and `unknown` for a device of a `devices:` list that discovery does not find, whose `class` is `null` and `name` is its `id`; `alias` is the `pin` of a device of a `devices:` list, whose `id` stays the listed one; the `resource` of `lease` is the name that the device was leased under, which differs from its `id` after a rename; a platform whose tool is not installed, or does not answer, is left out with a warning.
 - `adopt` prints `{ "leases": [<lease>] }`.
 - `save` prints `{ "resource", "state", "serial" }`; `state` is `dibs_headless` or `dibs_window`.
 - `env` prints `{ "owner", "devices": [ { "id", "platform", "type", "udid"?, "avd"?, "serial"?, "booted_serial"? } ], "ports": [ { "port", "derived_from" } ] }`, plus `"warnings"` when a platform of a lease could not be listed; with `--format sh` it prints `export` lines, after one `unset` line for the `DIBS_DEVICE_*`, `DIBS_SERIAL_*`, `DIBS_PORT` and `DIBS_PORT_PLUS_*` variables of the caller that the owner no longer holds. Two held ids that differ only in case or punctuation would share a variable: neither is set, and `dibs` says so on stderr.
