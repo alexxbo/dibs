@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { openRegistry } from '../src/registry.ts';
-import { cli, cliHome, doomedWorktree, errorJson, expectExit, json, stubLifecycle, until } from './helpers.ts';
+import { bothWaitFor, cli, cliHome, doomedWorktree, errorJson, expectExit, json, stubLifecycle, until } from './helpers.ts';
 
 const SIM = '7DFC7024-088F-46B6-80D2-15216D206FA6'; // a simulator of the recorded list
 const SERIAL = 'emulator-5554';
@@ -223,10 +223,6 @@ test('a call that ends before its devices are ready, while another call of its o
     return call;
   };
   const emulatorReady = (m: Machine) => rmSync(join(m.tools.state, 'still-booting.txt'));
-  const bothWaitFor = async (m: Machine, resource: string) => {
-    const calls = openRegistry(m.home).prepare('SELECT count(*) AS n FROM open_calls WHERE resource = ?');
-    await until(`two calls boot ${resource}`, () => (calls.get(resource) as { n: number }).n === 2);
-  };
   const starts = (m: Machine) => m.tools.callLog().match(/emulator -avd/g)!.length;
   // A dibs run of the simulator whose command goes on until `end`, or for 30 s: if a test fails before that, the command must still end.
   const runOfSimulator = async (m: Machine, ...flags: string[]) => {
