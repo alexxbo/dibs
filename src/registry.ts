@@ -331,6 +331,7 @@ export function deadLeases(db: DatabaseSync, deps: Pick<Deps, 'pathExists' | 'pr
 // Deletes the leases whose owner is gone, and returns them. Call it inside the write transaction of the caller, with the answers of
 // withStarts, so a lease is never judged dead by one process and handed out by another in between.
 export function sweep(db: DatabaseSync, deps: Pick<Deps, 'pathExists' | 'processStart'> & Partial<Pick<Deps, 'now'>>, ends = new Set<Platform>()): Lease[] {
+  dropMovedNames(db);
   const gone = deadLeases(db, deps, ends);
   const del = db.prepare('DELETE FROM leases WHERE resource = ?');
   for (const l of gone) del.run(l.resource);
@@ -352,6 +353,18 @@ function renameRecords(db: DatabaseSync): void {
   const held = 'resource NOT IN (SELECT resource FROM leases) AND key IN (SELECT key FROM leased_devices)';
   db.prepare(`DELETE FROM booted WHERE due = ? AND ${held}`).run(START_DUE);
   db.prepare(`UPDATE booted SET idle_since = NULL, resource = (SELECT resource FROM leased_devices WHERE key = booted.key) WHERE due <> 1 AND ${held}`).run();
+}
+
+// An id of inventory.yaml can move to another device and be leased for that one while the record of the first device still has it as its name.
+// A give would then find the record of the wrong device, and a reap would take the first device for held. So a record whose name is leased
+// for other devices only is named by its key. Only leased_devices tells which devices a name is leased for: this runs before leases are deleted.
+// A lease of dibs 0.3.0 or older has no device there. Those booted under its name that have no idle time are noted first: when its owner takes
+// the moved id again, it may still use them.
+function dropMovedNames(db: DatabaseSync): void {
+  db.exec(`INSERT INTO leased_devices (resource, key) SELECT resource, key FROM booted JOIN leases USING (resource)
+      WHERE idle_since IS NULL AND resource NOT IN (SELECT resource FROM leased_devices);
+    UPDATE booted SET resource = key
+      WHERE resource IN (SELECT resource FROM leased_devices) AND (resource, key) NOT IN (SELECT resource, key FROM leased_devices);`);
 }
 
 const same = (l: Lease, o: Owner) => l.owner_type === o.type && l.owner_id === o.id;
@@ -498,6 +511,7 @@ export function drop(db: DatabaseSync, leases: Lease[]): Lease[] {
   const derived = db.prepare("SELECT * FROM leases WHERE 'port:' || base_port = ? AND owner_type = ? AND owner_id = ?");
   const all = leases.flatMap((l) => [l, ...(derived.all(l.resource, l.owner_type, l.owner_id) as Lease[])]);
   const gone = [...new Map(all.map((l) => [l.resource, l])).values()];
+  dropMovedNames(db);
   for (const l of gone) db.prepare('DELETE FROM leases WHERE resource = ?').run(l.resource);
   renameRecords(db);
   return gone;

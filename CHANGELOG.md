@@ -110,6 +110,10 @@ All notable changes to this project are documented here. The format follows
   until you give both back. Before, a `give` of the new id or the end of a `dibs run --take` of it shut the device down, and after
   `--keep-booted` the next `reap`, `take`, `give` or `doctor` past `limits.idle_minutes` did, although you still held the device under the
   old id.
+- After you move a pin or a `devices:` id to another device in `inventory.yaml`, `dibs give` and the end of a `dibs run` shut down the device
+  that was leased. Before, they could shut down the device that had the id earlier and leave the leased one running. When you took the
+  moved id again without a `give`, one lease holds both devices and its `give` now shuts down both, not only the first. `reap` now also ends an
+  idle device while somebody holds another device under its old id. In these two cases `shutdown` names a device by its udid or AVD name.
 - `dibs devices` prints a new field, `alias`, for a listed device with a pin, and its `id` is now the listed id, not the pin.
 - `run --pool constructor` no longer passes for a pool that `inventory.yaml` does not name, and `dibs devices` no longer
   prints `"tags": [null]` for a device named like a built-in property, such as an emulator called `constructor`.
