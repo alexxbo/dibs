@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-27
+
 ### Added
 
 - `dibs doctor` flags the lease of a `dibs run` or `take --boot` that was killed before it could give the lease back
