@@ -108,6 +108,33 @@ test('an owner that renamed the pin of a device it holds gets the device under t
   assert.deepEqual(take(db, renamed, a, ['second'], null, deps).map((l) => l.resource), ['second']);
 });
 
+// Source: a run that adopted an emulator and renamed its pin was told that someone else may be using it (exit 6), and its class was busy.
+const runs = (...avds: string[]) => ({ booted: () => new Set(avds) });
+const notBootedByDibs: [string, (m: Machine, inv: typeof pinned) => void][] = [
+  ['adopted', ({ db, deps }, inv) => void adopt(db, inv, a, 'ci_droid', { ...deps, ...runs('Pixel_10') })],
+  ['took before it was started by hand', ({ db, deps }, inv) => void take(db, inv, a, ['ci_droid'], null, deps)],
+];
+for (const [how, hold] of notBootedByDibs) {
+  for (const [what, before, after] of [['pin', pinned, renamed], ['listed id', listed('ci_droid'), listed('second')]] as const) {
+    for (const wanted of ['second', 'android:phone', 'second|Medium_Tablet']) {
+      test(`an owner gets the running device it ${how} as ${wanted} after its ${what} was renamed`, () => {
+        const m = setup();
+        hold(m, before);
+        assert.deepEqual(take(m.db, after, a, [wanted], null, { ...m.deps, ...runs('Pixel_10') }).map((l) => l.resource), ['second']);
+      });
+    }
+  }
+}
+
+// Source: README, exit 6 is a device booted without a lease.
+test('an owner that renamed a device it adopted is still refused a running device that it does not hold', () => {
+  const m = setup(runs('Pixel_10', 'Medium_Tablet'));
+  adopt(m.db, pinned, a, 'ci_droid', m.deps);
+  assert.equal(code(() => take(m.db, renamed, a, ['Medium_Tablet'], null, m.deps)), 'booted-without-lease');
+  give(m.db, a, ['ci_droid'], false);
+  assert.equal(code(() => take(m.db, renamed, a, ['second'], null, m.deps)), 'booted-without-lease');
+});
+
 // Source: dibs env told a run the emulator of another run, because a pin had moved to it. `b` holds Medium_Tablet in every case.
 const listedMoved = read({ devices: [{ id: 'second', platform: 'android', type: 'sim', avd: 'Pixel_10' }, { id: 'ci_droid', platform: 'android', type: 'sim', avd: 'Medium_Tablet' }] });
 const swapped = read({ pin: { ci_droid: 'Medium_Tablet', tablet: 'Pixel_10' } });
