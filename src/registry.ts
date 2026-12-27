@@ -949,7 +949,6 @@ export async function takeWaiting(
 export function give(db: DatabaseSync, owner: Owner | null, resources: string[], force: boolean, namesOf: (word: string) => string[] = () => []): Lease[] {
   return tx(db, () => {
     const get = db.prepare('SELECT * FROM leases WHERE resource = ?');
-    const bootedAs = db.prepare('SELECT key FROM booted WHERE resource = ?');
     let targets: Lease[];
     if (resources.length === 0) {
       if (!owner || force) throw new Error('name the resources, or an owner without --force');
@@ -963,7 +962,7 @@ export function give(db: DatabaseSync, owner: Owner | null, resources: string[],
         for (const n of names) asked.add(n);
         return leases.filter((l) => {
           const devices = recordedDevices(db, l.resource);
-          const known = devices.length ? devices : [l.resource, ...(bootedAs.all(l.resource) as { key: string }[]).map((r) => r.key)];
+          const known = devices.length ? devices : [l.resource];
           return known.some((n) => names.includes(n));
         });
       };
