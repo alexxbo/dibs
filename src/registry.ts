@@ -516,12 +516,15 @@ function answer(db: DatabaseSync, resource: string, deps: Pick<Deps, 'processSta
 }
 
 // What a call that fails now may undo under a lease. Null: nothing, the lease is gone. `last`: no other call boots under it any more.
-// `alone`: nor uses the device, but for the runs around this call, which wait for it. `goes`: no other call needs the lease.
+// `alone`: nor uses the device, but for the runs around this call, which wait for it, also under the lease that its owner has on it by an
+// older id. `goes`: no other call needs the lease.
 export function openCall(db: DatabaseSync, l: Lease, call: string, deps: Pick<Deps, 'processStart' | 'runs'>): { since: string; last: boolean; alone: boolean; goes: boolean } | null {
   const own = holds(db, [l.resource], [l]) && openCalls(db, l.resource).find((c) => c.call === call);
   if (!own) return null;
   const others = otherCalls(db, l.resource, call, deps);
-  return { since: own.since, last: !others.some(boots), alone: others.every((c) => deps.runs?.includes(c.call)), goes: own.gives === 1 && !others.length };
+  const twins = db.prepare('SELECT DISTINCT resource FROM leased_devices WHERE resource <> ? AND key IN (SELECT key FROM leased_devices WHERE resource = ?)').all(l.resource, l.resource) as { resource: string }[];
+  const users = [...others, ...twins.flatMap((t) => otherCalls(db, t.resource, call, deps))];
+  return { since: own.since, last: !others.some(boots), alone: users.every((c) => deps.runs?.includes(c.call)), goes: own.gives === 1 && !others.length };
 }
 
 // After a rename of its id in inventory.yaml an owner can hold a device under two leases, each with calls of its own. Only the calls of the
@@ -863,7 +866,7 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
       // A holder's own mark stays when it takes the device again without --boot: another call of it may be restarting it now.
       const was = rows.find((r) => r.key === simKey(d))?.due;
       const restart = (heldAs.get(d.id)!.length > 0 && was === RESTART_DUE) || plan?.targets.some((t) => t.restart && t.key === simKey(d));
-      const unchecked = booted.has(simKey(d)!) && (was === 1 || was === CHECK_DUE);
+      const unchecked = was === CHECK_DUE || (was === 1 && booted.has(simKey(d)!));
       const due = restart ? RESTART_DUE : unchecked ? CHECK_DUE : 0;
       db.prepare('UPDATE booted SET idle_since = NULL, due = CASE due WHEN ? THEN due ELSE ? END, resource = ? WHERE key = ?').run(START_DUE, due, d.id, simKey(d)!);
     }
@@ -907,9 +910,8 @@ function planBoots(
   // A device whose row is within its boot window may still be booting for an earlier call of this owner (a retry after a
   // command timeout): wait for it instead of starting it a second time. An emulator that already runs and that this owner did
   // not hold before this take was used by the holder before, whose apps still run in it: that one is restarted.
-  // A row whose shutdown has begun (due 1, CHECK_DUE) is no boot in progress: without a running device it counts for nothing here.
-  const unchecked = (r: BootRow) => r.due === 1 || r.due === CHECK_DUE;
-  const rows = new Map(bootRows(db).filter((r) => !unchecked(r) || booted.has(r.key)).map((r) => [r.key, r]));
+  // A row whose shutdown has begun (due 1) is no boot in progress: without a running device it counts for nothing here.
+  const rows = new Map(bootRows(db).filter((r) => r.due !== 1 || booted.has(r.key)).map((r) => [r.key, r]));
   const age = (r: { booted_at: string }) => Date.parse(now) - Date.parse(r.booted_at);
   const planned = new Set<string>();
   for (const d of sims) {
@@ -925,7 +927,8 @@ function planBoots(
     if (!r || r.due === START_DUE) continue;
     const young = age(r) < plan.limits.boot_timeout_sec * 1000;
     const left = r.due === RESTART_DUE || (young && d.platform === 'android' && booted.has(r.key) && !heldAs.get(d.id)!.length);
-    if (!left && !unchecked(r) && !(young && (d.platform === 'android' || booted.has(r.key)))) continue;
+    const unfinished = booted.has(r.key) && (r.due === 1 || r.due === CHECK_DUE);
+    if (!left && !unfinished && !(young && (d.platform === 'android' || booted.has(r.key)))) continue;
     planned.add(r.key);
     plan.targets.push({ resource: d.id, platform: r.platform, key: r.key, serial: r.serial, port: r.port, ...(left ? { restart: true } : { resume: true }) });
   }
@@ -956,7 +959,7 @@ function planBoots(
     // but until then the row stays the one of that boot: a call that fails first ends or drops only boots of its own.
     const r = rows.get(simKey(d)!);
     const booting = r && r.due !== START_DUE && age(r) < plan.limits.boot_timeout_sec * 1000;
-    insert.run(simKey(d)!, d.id, d.platform, serial, port, booting ? r.booted_at : now, booting ? 0 : START_DUE);
+    insert.run(simKey(d)!, d.id, d.platform, serial, port, booting ? r.booted_at : now, booting ? r.due : START_DUE);
     plan.targets.push({ resource: d.id, platform: d.platform, key: simKey(d)!, serial, port });
   }
 }

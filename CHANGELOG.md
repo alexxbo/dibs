@@ -221,6 +221,10 @@ All notable changes to this project are documented here. The format follows
 - When a `take --boot` of a device you already hold fails and the shutdown after it fails too, the next `take`, `give`, `doctor` or `reap`
   tries the shutdown again, and your lease stays. Before, these calls skipped the device, and your next `take --boot` exited 0 with a
   device whose boot had failed. While the shutdown goes on failing, `take --boot` now waits until the device has booted, or exits 13.
+- `take --boot` no longer exits 0 with a device whose boot no `dibs` call has seen finish. That happened when a `take --boot` was killed
+  during the boot, or when you got the device by a `take` or an `adopt` before the boot failed, and `limits.boot_timeout_sec` had passed since
+  the boot began. Now `take --boot` waits until the device has booted. When that takes longer than `limits.boot_timeout_sec`, it exits 13 and
+  shuts the device down, unless another call of yours uses it, and the next `take --boot` boots it again.
 
 ### Changed
 

@@ -361,7 +361,7 @@ serial's AVD name before it answers.
 
 `--boot` boots a device only when it is shut down, or when it is an emulator its last holder left running (below). A
 device someone else booted is still refused with exit 6, and a device you hold that already runs is left alone, except
-that `--saved` restarts an emulator from its state, and that a device whose boot failed is not taken for booted (both below). dibs
+that `--saved` restarts an emulator from its state, and that a device whose boot has not finished is not taken for booted (both below). dibs
 records each device it boots in the registry before the boot starts, with the emulator's console port and serial
 (`dibs env` prints it as `DIBS_SERIAL_<ID>`). If a boot fails, dibs shuts down what that call started, gives back what
 it leased and exits 13. A device that was already running stays on, and its idle time starts again, unless the call had
@@ -401,9 +401,13 @@ answers ends the device and the lease. `list`, `devices`, `prune` and `adopt` le
 After a failed boot the lease stays with its owner until the device is down, and a take or an adopt is busy for that owner too.
 
 When a boot fails and the shutdown after it fails too, a lease that its owner had before that call stays. The next `take`, `give`, `doctor`
-or `reap`, of any owner, then tries the shutdown again under that lease. If that fails as well, `take --boot` waits until the running device
-has booted. When that takes longer than `limits.boot_timeout_sec`, it shuts the device down and exits 13. A `take` without `--boot` and an
-`adopt` answer with the device as it runs, and from then on `reap` leaves it to its holder.
+or `reap`, of any owner, then tries the shutdown again under that lease.
+
+A device can also run on although no call has seen its boot finish: when that shutdown fails as well, when dibs got SIGKILL during the boot,
+or when another call of the owner got the device before the boot failed. `take --boot` then waits until the device has booted, however long
+ago the boot began. When that takes longer than `limits.boot_timeout_sec`, it exits 13 and shuts the device down, unless another call of the
+owner uses it; the next `take --boot` boots it again. A `take` without `--boot` and an `adopt` answer with the device as it runs, and `reap`
+leaves it to its holder.
 
 No daemon watches the clock: `take`, `give`, `doctor` and `reap` shut down idle devices first. When `simctl` or `adb` does not
 answer, the devices of the other platform are still shut down, and `reap` then exits 8. An emulator that `adb` leaves out of one
