@@ -133,7 +133,8 @@ All notable changes to this project are documented here. The format follows
 - After a pin or a `devices:` id is renamed in `inventory.yaml` while its device is leased, `dibs devices` shows that lease on the device, and
   `dibs doctor` no longer says that the device is booted without a lease. `dibs give` finds the lease by the new id, the udid, AVD name
   or serial, or a class, and `dibs save` by the new id. Before, `devices` showed the device as free, `save` exited 9, and so did `give`
-  unless dibs had booted the device. When a pin moved to a device that another owner holds, `devices` now shows that owner.
+  unless dibs had booted the device. When a pin or a `devices:` id moved to a device that another owner holds, `devices` now shows that owner
+  and `save` goes by its lease, also when dibs 0.3.0 or older took that lease under the udid, AVD name or serial of the device.
 - After a pin moved to another device, `dibs give` of one of the two devices no longer gives back the lease of the other one, which with
   `--force` could be the lease of another owner. When one lease holds both devices, a `give` of only one of them exits 1 and names the lease:
   give it back by its own name.

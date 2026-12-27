@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import type { ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { hasState } from '../src/saved.ts';
@@ -52,6 +53,28 @@ test('save writes the state of the way the emulator runs, under a name of dibs',
   expectExit(r, 0);
   assert.deepEqual(json(r), { resource: 'Pixel_10', state: 'dibs_headless', serial: 'emulator-5554' });
   assert.match(m.tools.callLog(), /adb -s emulator-5554 emu avd snapshot save dibs_headless/);
+});
+
+// Source: after a pin moved to the emulator of another run, save went by the lease of the run that held the pin. dibs 0.3.0 took both leases:
+// it recorded no device with them.
+test('after a pin moved to an emulator, only the run that holds the emulator can save it', async () => {
+  const m = machine();
+  const limits = readFileSync(join(m.home, 'inventory.yaml'), 'utf8');
+  const pin = (avd: string) => writeFileSync(join(m.home, 'inventory.yaml'), `${limits}pin: {droid: ${avd}}\n`);
+  pin('Pixel_10');
+  expectExit(await m.dibs('take', 'droid', '--run', 'a'), 0);
+  expectExit(await m.dibs('take', 'Medium_Tablet', '--boot', '--headless', '--run', 'b'), 0);
+  const db = new DatabaseSync(join(m.home, 'leases.db'));
+  db.exec('DELETE FROM leased_devices');
+  db.close();
+  pin('Medium_Tablet');
+  const refused = await m.dibs('save', 'droid', '--run', 'a');
+  expectExit(refused, 4);
+  assert.match(errorJson(refused).message, /Medium_Tablet \(run b\)/);
+  assert.doesNotMatch(m.tools.callLog(), /snapshot save/);
+  const kept = await m.dibs('save', 'droid', '--run', 'b');
+  expectExit(kept, 0);
+  assert.deepEqual(json(kept), { resource: 'Medium_Tablet', state: 'dibs_headless', serial: 'emulator-5554' });
 });
 
 test('take --boot --saved ends an emulator the last holder left running and starts it from the saved state', async () => {
