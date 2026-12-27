@@ -336,9 +336,22 @@ export function sweep(db: DatabaseSync, deps: Pick<Deps, 'pathExists' | 'process
   for (const l of gone) del.run(l.resource);
   // A recorded device that no call has started is started only under its lease. Left behind, its row would pass for a device dibs booted.
   db.prepare('DELETE FROM booted WHERE due = ? AND resource NOT IN (SELECT resource FROM leases)').run(START_DUE);
+  renameRecords(db);
   // A device dibs booted for a dead owner keeps running; its idle time starts when the lease is swept.
   markIdle(db, gone.map((l) => l.resource), deps.now?.() ?? new Date().toISOString());
   return gone;
+}
+
+// A boot record has the name of one lease, and a give or a reap asks only whether that name is leased. An owner that renamed the id of a
+// device it holds and took it again holds it under both names. When the lease that names the record ends first, the record takes the name of
+// the other one, or the device is shut down under its owner. The holder of that lease has not left the device, so no idle time runs. A device
+// that no call has started was recorded for the ended lease only, so its record goes. One whose shutdown has begun (due 1) keeps its name:
+// under a leased one a give would not claim it, and reap would not try a shutdown that failed again.
+// Runs in the transaction that deletes the leases, before anything looks a record up by its name.
+function renameRecords(db: DatabaseSync): void {
+  const held = 'resource NOT IN (SELECT resource FROM leases) AND key IN (SELECT key FROM leased_devices)';
+  db.prepare(`DELETE FROM booted WHERE due = ? AND ${held}`).run(START_DUE);
+  db.prepare(`UPDATE booted SET idle_since = NULL, resource = (SELECT resource FROM leased_devices WHERE key = booted.key) WHERE due <> 1 AND ${held}`).run();
 }
 
 const same = (l: Lease, o: Owner) => l.owner_type === o.type && l.owner_id === o.id;
@@ -346,10 +359,11 @@ const sameOwner = (a: Lease, b: Lease) => a.owner_type === b.owner_type && a.own
 // The owner does not tell one lease from another: it can give a device back and take it again. No update changes taken_at.
 const sameLease = (a: Lease, b: Lease) => a.resource === b.resource && sameOwner(a, b) && a.taken_at === b.taken_at;
 // A call can outlive its leases (`own`): the owner dies or gives the device back, and another owner or a later call of the same one
-// leases it while the call still runs. From then on that call must not restart the device, end it or give it back.
+// leases it while the call still runs. From then on that call must not restart the device, end it or give it back. A lease that the same
+// owner had before, under another id of the device, is no such lease: the record of a boot goes over to it, see renameRecords.
 export const leasedSince = (db: DatabaseSync, resource: string, own: Lease[]): boolean => {
   const l = db.prepare('SELECT * FROM leases WHERE resource = ?').get(resource) as Lease | undefined;
-  return !!l && !own.some((o) => sameLease(o, l));
+  return !!l && !own.some((o) => sameLease(o, l) || (sameOwner(o, l) && l.taken_at < o.taken_at));
 };
 // Whether one of `own` still stands for a device. `names`: a lease keeps the name the device had when it was taken, see deviceKeys.
 export const holds = (db: DatabaseSync, names: string[], own: Lease[]): boolean => {
@@ -485,6 +499,7 @@ export function drop(db: DatabaseSync, leases: Lease[]): Lease[] {
   const all = leases.flatMap((l) => [l, ...(derived.all(l.resource, l.owner_type, l.owner_id) as Lease[])]);
   const gone = [...new Map(all.map((l) => [l.resource, l])).values()];
   for (const l of gone) db.prepare('DELETE FROM leases WHERE resource = ?').run(l.resource);
+  renameRecords(db);
   return gone;
 }
 

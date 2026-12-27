@@ -217,6 +217,52 @@ for (const [call, args] of [
   });
 }
 
+// Source: README, a failed boot shuts down what the call started. The owner also holds the emulator under the id it had before a rename: the
+// record of the failed boot stayed under that id, and the next take waited boot_timeout_sec for a boot that nobody made.
+test('a take --boot whose emulator fails to boot after its new id was given back leaves no boot to wait for under the old id', async () => {
+  const inventory = (id: string) => withBudget(`pin: {${id}: Pixel_10}\nlimits: {boot_timeout_sec: 10}\n`);
+  const m = machine(inventory('phone'));
+  expectExit(await m.dibs(['take', 'phone', '--run', 'a']), 0);
+  writeFileSync(join(m.home, 'inventory.yaml'), inventory('second'));
+  m.tools.set('hold.txt', 'emulator -avd');
+  const booting = m.dibs(['take', 'second', '--boot', '--run', 'a']);
+  await until('the emulator starts', () => calls(m, /^emulator -avd/).length === 1);
+  expectExit(await m.dibs(['give', 'second', '--run', 'a']), 0);
+  m.tools.set('fail-emulator.txt');
+  m.tools.set('hold.txt');
+  expectExit(await booting, 13);
+  rmSync(join(m.tools.state, 'fail-emulator.txt'));
+  expectExit(await m.dibs(['take', 'second', '--boot', '--run', 'a']), 0);
+  assert.equal(calls(m, /^emulator -avd/).length, 2);
+});
+
+// Source: README, after a shutdown that failed the next reap tries again. The owner also holds the simulator under the id it had before a
+// rename: the record of the failed boot got that id, and reap left the simulator running for as long as that lease stood.
+for (const [when, given] of [
+  ['', null],
+  [' after its new id was given back', []],
+  [' after its new id was given back --keep-booted', ['--keep-booted']],
+] as const) {
+  test(`a simulator held under its old id that fails to boot under its new one${when}, and then to shut down, is ended by the next reap`, async () => {
+    const m = machine(`pin: {phone: ${SE}}\n`);
+    expectExit(await m.dibs(['take', 'phone', '--run', 'a']), 0);
+    writeFileSync(join(m.home, 'inventory.yaml'), withBudget(`pin: {second: ${SE}}\n`));
+    m.tools.set('hold.txt', 'simctl bootstatus');
+    m.tools.set('fail-bootstatus.txt');
+    m.tools.set('shutdown-already.txt', '1'); // not 164: simctl failed, and the simulator runs on
+    const booting = m.dibs(['take', 'second', '--boot', '--run', 'a']);
+    await until('the boot', () => calls(m, /simctl bootstatus/).length === 1);
+    if (given) expectExit(await m.dibs(['give', 'second', '--run', 'a', ...given]), 0);
+    m.tools.set('hold.txt');
+    expectExit(await booting, 13);
+    assert.deepEqual(m.tools.booted(), [SE]);
+    rmSync(join(m.tools.state, 'shutdown-already.txt'));
+    expectExit(await m.dibs(['reap']), 0);
+    assert.deepEqual(m.tools.booted(), []);
+    assert.deepEqual(await holders(m), ['phone a']);
+  });
+}
+
 // Source: a failed take --boot gave a running device back and started its idle time only after its shutdowns; a kill in between left it for good.
 test('a failed take --boot starts the idle time of a running device as it gives it back, before it shuts anything down', async (t) => {
   const m = machine();

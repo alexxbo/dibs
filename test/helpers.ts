@@ -230,7 +230,7 @@ export function stubDiscovery(o: { simctl: unknown; capabilities: Record<string,
 
 // Stand-ins that keep state, so a boot and a shutdown change what the next probe answers. State lives in <bin>/state:
 // ios-booted.txt (udids), emus.json (serial -> avd name), listening.txt (ports), session.txt (launchctl managername),
-// and the switches fail-boot.txt, hang-bootstatus.txt, still-booting.txt (empty, or the one serial that does not finish booting), name-of-<serial>.txt, slow-end.txt (ms an emulator stays
+// and the switches fail-boot.txt, fail-bootstatus.txt, hang-bootstatus.txt, still-booting.txt (empty, or the one serial that does not finish booting), name-of-<serial>.txt, slow-end.txt (ms an emulator stays
 // listed after a kill, silent on its console, as a real one does for about 1500, and longer while its process runs on), slow-exit.txt
 // (ms its process runs on after a SIGTERM or a kill; a real one takes about 2000 after a kill), fail-adb.txt (adb exits 1), hold-listing.txt (while it exists, a started emulator runs but neither adb nor its ports show it), fail-load.txt and silent-load.txt (a saved state that exists does not load, or the emulator
 // starts without saying it loaded one), refuse-save.txt (what the console answers to a save), fail-delete.txt (the udid or runtime id that simctl cannot delete), hold-shutdown.txt (while it exists, a
@@ -267,7 +267,7 @@ else if (cmd === 'simctl runtime list -j') console.log(fs.readFileSync(data + '/
 else if (cmd === 'xctrace list devices') console.log(fs.readFileSync(data + '/xctrace.txt', 'utf8'));
 else if (cmd === 'simctl help') { /* the real-device suite asks whether there is a simctl */ }
 else if (args[1] === 'boot') { if (has('fail-boot.txt')) { console.error('Unable to boot device'); process.exit(1); } saveBooted([...booted(), args[2]]); if (has('boot-raced.txt')) { console.error('Unable to boot device in current state: Booted'); process.exit(149); } }
-else if (args[1] === 'bootstatus') { if (has('hang-bootstatus.txt')) setTimeout(() => {}, 60000); else { if (args.includes('-b') && !booted().includes(args[2])) saveBooted([...booted(), args[2]]); process.exit(0); } }
+else if (args[1] === 'bootstatus') { if (has('fail-bootstatus.txt')) { console.error('The device did not boot'); process.exit(1); } if (has('hang-bootstatus.txt')) setTimeout(() => {}, 60000); else { if (args.includes('-b') && !booted().includes(args[2])) saveBooted([...booted(), args[2]]); process.exit(0); } }
 else if (args[1] === 'shutdown') { if (has('shutdown-already.txt')) { console.error('Unable to shutdown device in current state: Shutdown'); process.exit(Number(read('shutdown-already.txt'))); } heldShutdown(); saveBooted(booted().filter((u) => u !== args[2])); }
 else if (args[1] === 'delete' || (args[1] === 'runtime' && args[2] === 'delete')) { // only logged
   // What simctl answers for a simulator whose folder it may not move (Xcode 27, 2026-12-26).
