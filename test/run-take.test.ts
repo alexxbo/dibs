@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { errorJson, expectExit, isRunning, json, until, watched, type Run } from './helpers.ts';
-import { PRO_MAX, SE, calls, holders, machine } from './machine.ts';
+import { PRO_MAX, SE, calls, holders, machine, withBudget } from './machine.ts';
 
 test('run --take holds the lease and sets the device variables while the command runs, then gives and shuts down', async () => {
   const m = machine();
@@ -145,6 +145,42 @@ test('the command of run --wait gets a device that its owner took in another she
   expectExit(r, 0);
   assert.deepEqual(deviceVars(r), [SE_VAR, 'DIBS_DEVICE_PIXEL_10=Pixel_10']);
 });
+
+// Source: the command of a run was told the emulator of another run, because a pin had moved to it. `phone` moves from the simulator to
+// Pixel_10, or from Pixel_10 to the tablet of run b.
+const pin = (m: ReturnType<typeof machine>, pins: string) => writeFileSync(join(m.home, 'inventory.yaml'), withBudget(`pin: {${pins}}\n`));
+
+test('the command of run gets the device that its owner holds under a moved pin, not the one the pin has now', async () => {
+  const m = machine('pin: {phone: Pixel_10}\n');
+  expectExit(await m.dibs(['take', 'phone', '--run', 'a']), 0);
+  expectExit(await m.dibs(['take', 'Medium_Tablet', '--run', 'b']), 0);
+  pin(m, 'second: Pixel_10, phone: Medium_Tablet');
+  const r = await m.dibs(['run', '--take', SE, '--run', 'a', '--', 'env']);
+  expectExit(r, 0);
+  assert.deepEqual(deviceVars(r), [SE_VAR, 'DIBS_DEVICE_SECOND=Pixel_10']);
+});
+
+// The run knows `phone` as the simulator, from its start. Its command gets the emulator too, and `phone` stays with the simulator only
+// where the run itself leased that one under the name.
+const MOVED_IN_WAIT: [string, string, string[]][] = [
+  ['another device', SE, [SE_VAR, 'DIBS_DEVICE_PHONE=Pixel_10']],
+  ['the same pin', 'phone', [`DIBS_DEVICE_PHONE=${PRO_MAX}`, 'DIBS_DEVICE_PIXEL_10=Pixel_10']],
+];
+for (const [what, wanted, vars] of MOVED_IN_WAIT) {
+  test(`the command of run gets the new device of a pin that its owner took while the run waited for ${what}`, async () => {
+    const m = machine();
+    expectExit(await m.dibs(['take', SE, PRO_MAX, '--run', 'c']), 0); // before the pin, so that no lease of c has its name
+    pin(m, `phone: ${PRO_MAX}`);
+    const run = watched(m.home, ['run', '--take', wanted, '--wait', '60', '--run', 'a', '--', 'env'], { env: m.tools.env });
+    await until('the run was refused and waits', () => run.refused() > 0);
+    pin(m, 'phone: Pixel_10');
+    expectExit(await m.dibs(['take', 'phone', '--run', 'a']), 0);
+    expectExit(await m.dibs(['give', '--run', 'c']), 0);
+    const r = await run.ended;
+    expectExit(r, 0);
+    assert.deepEqual(deviceVars(r), vars);
+  });
+}
 
 // Source: the README on a signal before the command starts, with or without --boot.
 test('a SIGTERM while run --take waits without --boot stops it as it stops a boot, and it leaves no lease', async () => {

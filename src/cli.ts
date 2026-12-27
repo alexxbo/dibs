@@ -9,14 +9,14 @@ import { probeDeadline, type Platform } from './devices.ts';
 import { bootedSims, listeningPorts, runningEmulators } from './devices.ts';
 import { EXIT, MachineError } from './errors.ts';
 import { Interrupted, catchSignals, pause, signalsSeen } from './interrupt.ts';
-import { RUNS_ENV, adopt, answerCall, devices, endCall, endRun, give, holds, leasedSince, list, noteCommand, openCall, openRegistry, prune, realDeps, startRun, take, takeWaiting, tx, withStarts, type BootPlan, type Deps, type Lease } from './registry.ts';
+import { RUNS_ENV, adopt, answerCall, devices, endCall, endRun, give, heldByOther, holdings, holds, leasedSince, list, noteCommand, openCall, openRegistry, prune, realDeps, startRun, take, takeWaiting, tx, withStarts, type BootPlan, type Deps, type Lease } from './registry.ts';
 import { bootDevice, endEmulator, endableBySerial, realBootIo, type BootIo, type BootTarget, type EmulatorProcess } from './boot.ts';
 import { RESTART_DUE, START_DUE, afterGive, bootRows, capWarnings, claimBoot, claimForShutdown, emulatorLog, endLeftRunning, reap, rowOf, shutdownRows, thisProcess, type BootRow } from './lifecycle.ts';
 import { simulatorHygiene } from './hygiene.ts';
 import { run as runTool } from './devices.ts';
 import { processOwnerId, resolveOwner, type Owner } from './owner.ts';
 import { doctor } from './doctor.ts';
-import { envSh, envVars, ownerEnv, sharedNames, type OwnerEnv } from './env.ts';
+import { envSh, envVars, namesIn, ownerEnv, sharedNames, upper, type OwnerEnv } from './env.ts';
 import { disk, runInPool, slots } from './pools.ts';
 import { skill, staleSkills } from './skill.ts';
 import { hasState, noteRestored, restoresAs, save, startMode } from './saved.ts';
@@ -217,10 +217,10 @@ async function main(argv: string[]): Promise<number> {
   };
 
   const out = (v: unknown) => console.log(JSON.stringify(v, null, 2));
-  // A pin leaves the id of a listed device as it is, so only a rename helps there. A lease held under a listed id or a pin names no
-  // device after the rename, so dibs env would leave the device out: hence the give first, and the look at dibs list, since anyone may
-  // have taken the device after the give. The lease of a device without a pin is found by its udid, AVD name or serial, so that one can
-  // be pinned while it is held.
+  // A pin leaves the id of a listed device as it is, so only a rename helps there. A lease held under a listed id or a pin keeps the old
+  // name after the rename, and a take of its owner under the new one adds a second lease: hence the give first, and the look at dibs list,
+  // since anyone may have taken the device after the give. The lease of a device without a pin is found by its udid, AVD name or serial, so
+  // that one can be pinned while it is held.
   const warnShared = (e: OwnerEnv, { listed, pin }: Inventory) => {
     const rename = (key: string) => `give one of them back and, once dibs list shows no lease of it, rename its id under ${key}: in inventory.yaml`;
     for (const ids of sharedNames(e)) {
@@ -464,8 +464,8 @@ async function main(argv: string[]): Promise<number> {
   }
 
   const db = openRegistry(home);
-  const heldBy = (o: Owner) => (db.prepare('SELECT resource FROM leases WHERE owner_type = ? AND owner_id = ?').all(o.type, o.id) as Lease[])
-    .map((l) => l.resource).filter((r) => !r.startsWith('port:'));
+  // The devices an owner holds, each by a name that `resolve` finds.
+  const heldBy = (o: Owner) => holdings(db, o).map((h) => h.key ?? h.resource);
   // The devices of what an owner holds, for its variables. A lease that only a failed platform could name is left out, with a
   // warning. When nothing the owner holds can be named, the failure is the answer.
   const withHeld = (o: Owner): Inventory => {
@@ -536,8 +536,9 @@ async function main(argv: string[]): Promise<number> {
         warnShared(e, inv);
         if (values.format === 'sh') {
           for (const w of warnings) console.error(w);
-          const shown = new Set(inv.devices.filter((d) => e.devices.some((x) => x.id === d.id)).flatMap(deviceKeys));
-          console.log(envSh(e, process.env, heldBy(o).filter((r) => !shown.has(r)).flatMap((r) => namesOf(inv, bootRows(db), r))));
+          const unshown = holdings(db, o).filter((h) => !inv.devices.some((d) => deviceKeys(d).includes(h.key ?? h.resource)));
+          const names = unshown.flatMap((h) => (h.key ? namesIn(process.env, h.key) : namesOf(inv, bootRows(db), h.resource)));
+          console.log(envSh(e, process.env, names.filter((n) => !heldByOther(db, o, process.env[`DIBS_DEVICE_${upper(n)}`] ?? ''))));
         } else out({ ...e, ...(warnings.length && { warnings }) });
         return 0;
       }
@@ -569,7 +570,7 @@ async function main(argv: string[]): Promise<number> {
               reapDue();
               return take(db, inv, o, takes, values.note ?? null, deps, p);
             };
-            // The leases of the owner that would give the command no variable, since no device in `known` has their name. Each is looked up
+            // The devices of the owner that would get no variable for the command, since `known` does not have them. Each is looked up
             // once: a platform that failed, or a phone that was unplugged, is not asked about it again.
             let known = inv;
             const looked = new Set<string>();
@@ -578,8 +579,14 @@ async function main(argv: string[]): Promise<number> {
             const look = () => {
               const held = unknown();
               for (const r of held) looked.add(r);
-              // What is known stays, whatever this look answers, and the run goes on without what it does not find.
-              const more = withDevices(held, []).devices.filter((d) => !known.devices.some((x) => x.id === d.id));
+              const mine = heldBy(o);
+              // What is known stays, whatever this look answers, and the run goes on without what it does not find. This look reads
+              // inventory.yaml again, which can have moved an id since the start: when the owner holds the device that had it, that one keeps
+              // the id and the other goes by its udid, AVD name or serial.
+              const kept = new Set(known.devices.filter((d) => deviceKeys(d).some((k) => mine.includes(k))).map((d) => d.id));
+              const more = withDevices(held, []).devices
+                .filter((d) => !known.devices.some((x) => deviceKeys(x).includes(keyOf(d) ?? d.id)))
+                .map((d) => (kept.has(d.id) ? { ...d, id: keyOf(d) ?? d.id } : d));
               known = { ...known, devices: [...known.devices, ...more] };
               for (const w of warnings.slice(printed)) console.error(w);
               printed = warnings.length; // they stay in the list: the error of a device that is not found names them

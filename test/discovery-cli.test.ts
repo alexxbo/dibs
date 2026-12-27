@@ -244,6 +244,54 @@ test('CLI: env --format sh with a broken adb keeps the variables of a held emula
   assert.deepEqual(r.stdout.split('\n').filter((l) => l.startsWith('unset ')), ['unset DIBS_DEVICE_MEDIUM_TABLET']);
 });
 
+// Source: dibs env told a run the emulator of another run, because a pin had moved to it. With a broken adb only the caller's value tells
+// whose device a variable names. The leases of dibs 0.3.0 have no recorded device.
+const setEarlier = async ({ tools, home }: ReturnType<typeof machine>, value: string, id = 'DROID') => {
+  const earlier = { [`DIBS_DEVICE_${id}`]: value, [`DIBS_SERIAL_${id}`]: 'emulator-5554' };
+  const r = await cli(home, ['env', '--run', 'a', '--format', 'sh'], { env: { ...tools.env, ANDROID_AVD_HOME: join(home, 'avd'), ...earlier } });
+  expectExit(r, 0);
+  return r.stdout.split('\n').filter((l) => /^unset |_(DROID|SECOND)=/.test(l));
+};
+for (const recorded of [true, false]) {
+  test(`CLI: after a pin moved, env --format sh with a broken adb keeps only the variables of its own emulator${recorded ? '' : ', also without recorded devices'}`, async () => {
+    const m = machine('pin: {droid: Pixel_10}\n');
+    expectExit(await m.dibs(['take', 'droid', SE, '--run', 'a']), 0);
+    expectExit(await m.dibs(['take', 'Medium_Tablet', '--run', 'b']), 0);
+    if (!recorded) {
+      const db = new DatabaseSync(join(m.home, 'leases.db'));
+      db.exec('DELETE FROM leased_devices');
+      db.close();
+    }
+    writeFileSync(join(m.home, 'inventory.yaml'), 'pin: {second: Pixel_10, droid: Medium_Tablet}\n');
+    m.script('adb', 'echo "cannot connect to daemon" >&2; exit 1');
+    assert.deepEqual(await setEarlier(m, 'Pixel_10'), []);
+    assert.deepEqual(await setEarlier(m, 'Medium_Tablet'), ['unset DIBS_DEVICE_DROID DIBS_SERIAL_DROID']);
+    // Set after the move. Without a record nothing tells that the lease is for this device.
+    if (recorded) assert.deepEqual(await setEarlier(m, 'Pixel_10', 'SECOND'), []);
+  });
+}
+
+// Source: review of this change; DIBS_SERIAL_ is the serial of the device in DIBS_DEVICE_ (README). The owner holds both devices of the pin.
+test('CLI: env --format sh with a broken adb unsets the serial of an emulator whose pin is exported for a simulator', async () => {
+  const m = machine('pin: {droid: Pixel_10}\n');
+  expectExit(await m.dibs(['take', 'droid', '--run', 'a']), 0);
+  writeFileSync(join(m.home, 'inventory.yaml'), `pin: {droid: ${SE}}\n`);
+  expectExit(await m.dibs(['take', 'droid', '--run', 'a']), 0);
+  m.script('adb', 'echo "cannot connect to daemon" >&2; exit 1');
+  assert.deepEqual(await setEarlier(m, 'Pixel_10'), ['unset DIBS_SERIAL_DROID', `export DIBS_DEVICE_DROID='${SE}'`]);
+});
+
+// Source: the same report. The name of the lease is on a simulator now, and only the Android tools can name the emulator.
+test('CLI: env names the emulator of a lease whose pin moved to a simulator of another run', async () => {
+  const { dibs, home } = machine('pin: {phone: Pixel_10}\n');
+  expectExit(await dibs(['take', 'phone', '--run', 'a']), 0);
+  expectExit(await dibs(['take', SE, '--run', 'b']), 0);
+  writeFileSync(join(home, 'inventory.yaml'), `pin: {phone: ${SE}}\n`);
+  const r = await dibs(['env', '--run', 'a']);
+  expectExit(r, 0);
+  assert.deepEqual(json(r).devices.map((d: { id: string; avd?: string }) => [d.id, d.avd]), [['Pixel_10', 'Pixel_10']]);
+});
+
 // Source: review of the same change; a missing tool is only a warning, so it must not hide that nothing could be listed.
 test('CLI: devices exits 8 when simctl fails and there are no Android tools, so it could list nothing', async () => {
   const { dibs, script, tools } = machine();

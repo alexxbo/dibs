@@ -203,7 +203,8 @@ A device is named by its id (a simulator's udid, an AVD name, a phone's serial, 
 | `android:tablet` | an AVD with 600 dp or more; an AVD whose `config.ini` cannot be read has no class |
 | `tag:<name>` | a device you tagged in `inventory.yaml` |
 
-Give back leases held under a `devices:` id or a pin before you remove or rename it in `inventory.yaml`.
+Give back leases held under a `devices:` id or a pin before you remove or rename it in `inventory.yaml`. While such a
+lease is held, `dibs env` and `dibs run` name its device by the id that the device has now, not the device that got the old id.
 If you rename the id of a device you hold and take it again, you hold it under both ids, and dibs shuts it down only after you give both back.
 If you move the id to another device and take it again, one lease holds both devices, and its give shuts down each that dibs booted.
 

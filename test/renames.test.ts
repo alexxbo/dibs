@@ -1,9 +1,11 @@
 // Intent: a take --wait, or a dibs run that waits, never leases a device that another owner took under a new name while it waited. Such a
-// call goes on with the device list it read at its start, although inventory.yaml has been changed since.
+// call goes on with the device list it read at its start, although inventory.yaml has been changed since. And dibs env names only devices
+// that its owner holds, whatever name inventory.yaml has for them by now.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { buildCatalog } from '../src/catalog.ts';
 import { validateInventory, type Device } from '../src/inventory.ts';
+import { ownerEnv } from '../src/env.ts';
 import { claimForShutdown } from '../src/lifecycle.ts';
 import { processStart } from '../src/owner.ts';
 import { MachineError, adopt, give, list, take, takeWaiting, type Owner } from '../src/registry.ts';
@@ -95,9 +97,62 @@ test('a device that a waiting take leased under its old name is busy under the n
   assert.equal(code(() => adopt(db, renamed, a, 'second', { ...deps, booted: () => new Set(['Pixel_10']) })), 'busy');
 });
 
-// Source: AGENTS.md, behaviour is a contract. dibs env finds a lease by the names in inventory.yaml, so the old lease would show no device.
+// Source: AGENTS.md, behaviour is a contract. A take that answered with the lease under the old name would name a pin that is gone.
 test('an owner that renamed the pin of a device it holds gets the device under the new name', () => {
   const { db, deps } = setup();
   take(db, pinned, a, ['ci_droid'], null, deps);
   assert.deepEqual(take(db, renamed, a, ['second'], null, deps).map((l) => l.resource), ['second']);
+});
+
+// Source: dibs env told a run the emulator of another run, because a pin had moved to it. `b` holds Medium_Tablet in every case.
+const listedMoved = read({ devices: [{ id: 'second', platform: 'android', type: 'sim', avd: 'Pixel_10' }, { id: 'ci_droid', platform: 'android', type: 'sim', avd: 'Medium_Tablet' }] });
+const swapped = read({ pin: { ci_droid: 'Medium_Tablet', tablet: 'Pixel_10' } });
+const holds = (m: Machine, inv: typeof pinned, o: Owner) => ownerEnv(m.db, inv, o).devices.map((d) => [d.id, d.avd, d.booted_serial].filter(Boolean).join(' '));
+// As dibs 0.3.0 left them: it recorded no device, and a take by class named the lease of a listed device by its pin.
+const unrecorded = ({ db }: Machine) => void db.exec("DELETE FROM leased_devices WHERE resource = 'ci_droid'");
+const allUnrecorded = ({ db }: Machine) => void db.exec('DELETE FROM leased_devices');
+const byItsPin = ({ db }: Machine) => void db.exec("DELETE FROM leased_devices WHERE resource = 'phone'; UPDATE leases SET resource = 'ci_droid' WHERE resource = 'phone'");
+const listedPins = (phone: string, tab: string, pin: string) =>
+  read({ devices: [{ id: 'phone', platform: 'android', type: 'sim', avd: phone }, { id: 'tab', platform: 'android', type: 'sim', avd: tab }], pin: { ci_droid: pin } });
+const phonePinned = listedPins('Pixel_10', 'Medium_Tablet', 'phone');
+const holdings: [string, typeof pinned, typeof pinned, (m: Machine) => void, string[], string[]][] = [
+  ['a pin moved', pinned, moved, () => {}, ['second Pixel_10 emulator-5554'], ['ci_droid Medium_Tablet emulator-5556']],
+  ['a listed id moved', listed('ci_droid'), listedMoved, () => {}, ['second Pixel_10 emulator-5554'], ['ci_droid Medium_Tablet emulator-5556']],
+  ['two pins changed places', read({ pin: { ci_droid: 'Pixel_10', tablet: 'Medium_Tablet' } }), swapped, () => {}, ['tablet Pixel_10 emulator-5554'], ['ci_droid Medium_Tablet emulator-5556']],
+  ['a pin moved and its lease has no recorded device', pinned, moved, unrecorded, [], ['ci_droid Medium_Tablet emulator-5556']],
+  ['a pin moved and neither lease has a recorded device', pinned, moved, allUnrecorded, [], ['ci_droid Medium_Tablet emulator-5556']],
+  ['the pin of a listed device moved and neither lease has a recorded device', phonePinned, listedPins('Pixel_10', 'Medium_Tablet', 'tab'), (m) => (byItsPin(m), allUnrecorded(m)), [], ['tab Medium_Tablet emulator-5556']],
+  // The id in the name of b's lease is on the device of a now, and the record of that lease says so.
+  ['the listed ids below a pin changed places and only its lease has no recorded device', phonePinned, listedPins('Medium_Tablet', 'Pixel_10', 'tab'), byItsPin, ['tab Pixel_10 emulator-5554'], ['phone Medium_Tablet emulator-5556']],
+  // The name is all that such a lease has, and it still tells the device.
+  ['nothing moved and the lease has no recorded device', pinned, pinned, unrecorded, ['ci_droid Pixel_10 emulator-5554'], ['Medium_Tablet Medium_Tablet emulator-5556']],
+];
+for (const [what, before, after, meanwhile, ofA, ofB] of holdings) {
+  test(`env names to each owner its own device: ${what}`, () => {
+    const m = setup();
+    take(m.db, before, a, ['ci_droid'], null, m.deps);
+    const [lease] = take(m.db, before, b, ['Medium_Tablet'], null, m.deps);
+    const boot = m.db.prepare("INSERT INTO booted (key, resource, platform, serial, port, booted_at, due) VALUES (?, ?, 'android', ?, ?, '2026-11-16T00:00:00Z', 0)");
+    boot.run('Pixel_10', 'ci_droid', 'emulator-5554', 5554);
+    boot.run('Medium_Tablet', lease!.resource, 'emulator-5556', 5556);
+    meanwhile(m);
+    assert.deepEqual([holds(m, after, a), holds(m, after, b)], [ofA, ofB]);
+  });
+}
+
+// Source: README, a take of what you already hold succeeds. The same lease then stands for the old and the new device of the pin.
+test('env names both devices of a moved pin that its owner took again, and only the first before that', () => {
+  const m = setup();
+  take(m.db, pinned, a, ['ci_droid'], null, m.deps);
+  assert.deepEqual(holds(m, moved, a), ['second Pixel_10']);
+  take(m.db, moved, a, ['ci_droid'], null, m.deps);
+  assert.deepEqual(holds(m, moved, a).sort(), ['ci_droid Medium_Tablet', 'second Pixel_10']);
+});
+
+// Source: README, two held ids that would share a variable get none. One device named twice would lose its own variable that way.
+test('env names a device once that its owner holds under its old and its new pin', () => {
+  const m = setup();
+  take(m.db, pinned, a, ['ci_droid'], null, m.deps);
+  take(m.db, renamed, a, ['second'], null, m.deps);
+  assert.deepEqual(holds(m, renamed, a), ['second Pixel_10']);
 });
