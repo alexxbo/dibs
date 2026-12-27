@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { hasState } from '../src/saved.ts';
-import { cli, cliPath, errorJson, expectExit, json, scratch, stubLifecycle, until } from './helpers.ts';
+import { bothWaitFor, cli, cliPath, errorJson, expectExit, json, scratch, stubLifecycle, until } from './helpers.ts';
 
 const fixture = (name: string) => readFileSync(fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url)), 'utf8');
 const PLAIN = '-no-snapshot-save -no-window -gpu swiftshader_indirect';
@@ -102,7 +102,7 @@ test('a second take --saved joins the restore its owner is still making', async 
   const first = m.dibs('take', 'Pixel_10', '--boot', '--headless', '--saved', '--run', 'b');
   await until('the restore began', () => m.starts().length === 2);
   const second = m.dibs('take', 'Pixel_10', '--boot', '--headless', '--saved', '--run', 'b');
-  await until('the second call waits for the boot', () => m.tools.callLog().split('\n').filter((l) => l === 'emulator -list-avds').length >= 4);
+  await Promise.race([bothWaitFor(m, 'Pixel_10'), second]); // a refused second call never joins, and the first one boots for up to 300 s
   rmSync(join(m.tools.state, 'still-booting.txt'));
   expectExit(await first, 0);
   expectExit(await second, 0);
