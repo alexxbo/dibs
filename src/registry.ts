@@ -417,10 +417,10 @@ export const noteDevice = (db: DatabaseSync, resource: string, key: string | und
 export const holdings = (db: DatabaseSync, owner: Owner): { resource: string; key: string | null }[] =>
   db.prepare("SELECT resource, key FROM leases LEFT JOIN leased_devices USING (resource) WHERE owner_type = ? AND owner_id = ? AND resource NOT GLOB 'port:*' ORDER BY resource, key")
     .all(owner.type, owner.id) as { resource: string; key: string | null }[];
-// Whether another owner has a lease for the device or id `name`. The name of a lease counts only when it has no recorded device: it can have
+// The lease that another owner has for the device or id `name`. The name of a lease counts only when it has no recorded device: it can have
 // moved to another device.
-export const heldByOther = (db: DatabaseSync, owner: Owner, name: string): boolean =>
-  !!db.prepare('SELECT 1 FROM leases LEFT JOIN leased_devices USING (resource) WHERE coalesce(key, resource) = ? AND NOT (owner_type = ? AND owner_id = ?)').get(name, owner.type, owner.id);
+export const heldByOther = (db: DatabaseSync, owner: Owner, name: string): Lease | undefined =>
+  db.prepare('SELECT leases.* FROM leases LEFT JOIN leased_devices USING (resource) WHERE coalesce(key, resource) = ? AND NOT (owner_type = ? AND owner_id = ?)').get(name, owner.type, owner.id) as Lease | undefined;
 // The devices recorded with a lease: none for a port, for a listed phone without a serial, and for a lease of an older dibs until
 // dropMovedNames finds a device booted under its name.
 export const recordedDevices = (db: DatabaseSync, resource: string): string[] =>
@@ -433,8 +433,9 @@ const namedOn = (db: DatabaseSync, d: Device): Lease | undefined => {
   return deviceKeys(d).map((k) => get.get(k) as Lease | undefined).find(Boolean);
 };
 // The lease that decides whether `owner` gets a device. One of another owner counts under any name, and first: a pin can have moved to a
-// device that `owner` holds. Its own counts only under a name of `d`, so that a take never answers with a name that is gone.
-const leaseOn = (db: DatabaseSync, d: Device, owner: Owner): Lease | undefined => recordedOn(db, d).find((l) => !same(l, owner)) ?? namedOn(db, d);
+// device that `owner` holds. When that lease has no recorded device, it comes first only if its name is the udid, AVD name or serial, which no
+// other device can get. Its own counts only under a name of `d`, so that a take never answers with a name that is gone.
+const leaseOn = (db: DatabaseSync, d: Device, owner: Owner): Lease | undefined => heldByOther(db, owner, keyOf(d) ?? '') ?? namedOn(db, d);
 // The lease of a device, whoever holds it. The record counts before the name, as in leaseOn, or a device whose id a pin took over from
 // another one would show the owner of that other one. An owner can hold a device twice, under its old name and the new one: then the new.
 export const deviceLease = (db: DatabaseSync, d: Device): Lease | undefined => {
