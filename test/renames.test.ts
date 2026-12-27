@@ -1,6 +1,7 @@
 // Intent: a take --wait, or a dibs run that waits, never leases a device that another owner took under a new name while it waited. Such a
 // call goes on with the device list it read at its start, although inventory.yaml has been changed since. And dibs env names only devices
-// that its owner holds, whatever name inventory.yaml has for them by now.
+// that its owner holds, whatever name inventory.yaml has for them by now. Nor does a take or an adopt of a moved pin lease the device of another
+// owner, whichever dibs took that lease.
 // Intent: once an id was renamed, dibs devices and dibs doctor show the lease on its device, so that no agent is told to use a device that a
 // take refuses.
 import assert from 'node:assert/strict';
@@ -187,3 +188,18 @@ test('dibs devices shows the lease under the new name when an owner holds a devi
   take(m.db, renamed, a, ['second'], null, m.deps);
   assert.equal(shown(m, renamed).Pixel_10, 'second a');
 });
+
+// Source: a take of a moved pin answered with the own lease of its caller while another run held the device under a lease of dibs 0.3.0.
+for (const [what, call] of [
+  ['a take of the pin', ({ db, deps }) => take(db, moved, a, ['ci_droid'], null, deps)],
+  ['a take of its class', ({ db, deps }) => take(db, moved, a, ['android:tablet'], null, deps)],
+  ['an adopt of the pin', ({ db, deps }) => adopt(db, moved, a, 'ci_droid', { ...deps, booted: () => new Set(['Medium_Tablet']) })],
+] as [string, (m: Machine) => unknown][]) {
+  test(`after a pin moved, ${what} is busy while another owner has a lease of the device without a record`, () => {
+    const m = setup();
+    take(m.db, pinned, a, ['ci_droid'], null, m.deps);
+    take(m.db, pinned, b, ['Medium_Tablet'], null, m.deps);
+    allUnrecorded(m);
+    assert.equal(code(() => call(m)), 'busy');
+  });
+}
