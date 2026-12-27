@@ -217,6 +217,25 @@ for (const [call, args] of [
   });
 }
 
+// Source: README, a failed boot shuts down what the call started. The owner also holds the emulator under the id it had before a rename: the
+// record of the failed boot stayed under that id, and the next take waited boot_timeout_sec for a boot that nobody made.
+test('a take --boot whose emulator fails to boot after its new id was given back leaves no boot to wait for under the old id', async () => {
+  const inventory = (id: string) => withBudget(`pin: {${id}: Pixel_10}\nlimits: {boot_timeout_sec: 10}\n`);
+  const m = machine(inventory('phone'));
+  expectExit(await m.dibs(['take', 'phone', '--run', 'a']), 0);
+  writeFileSync(join(m.home, 'inventory.yaml'), inventory('second'));
+  m.tools.set('hold.txt', 'emulator -avd');
+  const booting = m.dibs(['take', 'second', '--boot', '--run', 'a']);
+  await until('the emulator starts', () => calls(m, /^emulator -avd/).length === 1);
+  expectExit(await m.dibs(['give', 'second', '--run', 'a']), 0);
+  m.tools.set('fail-emulator.txt');
+  m.tools.set('hold.txt');
+  expectExit(await booting, 13);
+  rmSync(join(m.tools.state, 'fail-emulator.txt'));
+  expectExit(await m.dibs(['take', 'second', '--boot', '--run', 'a']), 0);
+  assert.equal(calls(m, /^emulator -avd/).length, 2);
+});
+
 // Source: a failed take --boot gave a running device back and started its idle time only after its shutdowns; a kill in between left it for good.
 test('a failed take --boot starts the idle time of a running device as it gives it back, before it shuts anything down', async (t) => {
   const m = machine();

@@ -358,10 +358,11 @@ const sameOwner = (a: Lease, b: Lease) => a.owner_type === b.owner_type && a.own
 // The owner does not tell one lease from another: it can give a device back and take it again. No update changes taken_at.
 const sameLease = (a: Lease, b: Lease) => a.resource === b.resource && sameOwner(a, b) && a.taken_at === b.taken_at;
 // A call can outlive its leases (`own`): the owner dies or gives the device back, and another owner or a later call of the same one
-// leases it while the call still runs. From then on that call must not restart the device, end it or give it back.
+// leases it while the call still runs. From then on that call must not restart the device, end it or give it back. A lease that the same
+// owner had before, under another id of the device, is no such lease: the record of a boot goes over to it, see renameRecords.
 export const leasedSince = (db: DatabaseSync, resource: string, own: Lease[]): boolean => {
   const l = db.prepare('SELECT * FROM leases WHERE resource = ?').get(resource) as Lease | undefined;
-  return !!l && !own.some((o) => sameLease(o, l));
+  return !!l && !own.some((o) => sameLease(o, l) || (sameOwner(o, l) && l.taken_at < o.taken_at));
 };
 // Whether one of `own` still stands for a device. `names`: a lease keeps the name the device had when it was taken, see deviceKeys.
 export const holds = (db: DatabaseSync, names: string[], own: Lease[]): boolean => {
