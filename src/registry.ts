@@ -507,10 +507,13 @@ export function openCall(db: DatabaseSync, l: Lease, call: string, deps: Pick<De
 
 // After a rename of its id in inventory.yaml an owner can hold a device under two leases, each with calls of its own. Only the calls of the
 // lease that names the boot record end the device. So the last call under the other lease (`resource`) passes its `since` on to them, or a
-// device it booted would run on after they have all failed. Calls of one lease share their `since` already.
+// device it booted would run on after they have all failed. Calls of one lease share their `since` already. Nothing is passed on while the
+// device may be in use: the lease stands without its calls, a dibs run uses it, or there is a third lease, whose calls are not looked at.
 export const passOnSince = (db: DatabaseSync, resource: string, since: string): void => {
-  db.prepare(`UPDATE open_calls SET since = ? WHERE since > ? AND since NOT IN ('run', 'never') AND resource IN
-    (SELECT booted.resource FROM booted JOIN leased_devices USING (key) WHERE leased_devices.resource = ? AND booted_at >= ?)`).run(since, since, resource, since);
+  db.prepare(`UPDATE open_calls SET since = ? WHERE since > ? AND since <> 'never' AND gives = 1
+    AND resource NOT IN (SELECT resource FROM open_calls WHERE since = 'run')
+    AND resource IN (SELECT booted.resource FROM booted JOIN leased_devices USING (key) WHERE leased_devices.resource = ? AND booted_at >= ?
+      AND (SELECT count(*) FROM leased_devices AS held WHERE held.key = booted.key) = 2)`).run(since, since, resource, since);
 };
 
 // A call answers with these leases. One without a row of this call is not its own any more.
