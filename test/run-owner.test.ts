@@ -48,7 +48,7 @@ function machine() {
     // Runs a script of its own shell outside git and answers with its pid once it has ended. `$DIBS_HOME/run` is to get the pid of the
     // dibs run it leaves behind.
     script: async (body: string, cwd = plain): Promise<number> => {
-      const p = spawn('/bin/sh', ['-c', body], { cwd, stdio: 'ignore', env: { ...process.env, ...tools.env, DIBS_RUNS: '', DIBS_HOME: home, MACHINE_HOME: home, HOLD } });
+      const p = spawn('/bin/sh', ['-c', body], { cwd, stdio: 'ignore', env: { ...process.env, ...tools.env, DIBS_HOME: home, MACHINE_HOME: home, HOLD } });
       await once(p, 'exit');
       return p.pid!;
     },
