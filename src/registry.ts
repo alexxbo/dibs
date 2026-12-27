@@ -807,9 +807,8 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
 
     // The leases the owner has on each device before this take: after a rename of its id in inventory.yaml also the one under the old id,
     // which `mine` does not name. While a failed call shuts the device down under such a lease, there is no boot to wait for.
-    const recorded = db.prepare('SELECT leases.* FROM leases JOIN leased_devices USING (resource) WHERE key = ? AND owner_type = ? AND owner_id = ?');
     const heldAs = new Map(sims.map((d) => {
-      const known = (recorded.all(simKey(d)!, owner.type, owner.id) as Lease[]).filter((l) => !ending(db, l, deps)).map((l) => l.resource);
+      const known = recordedOn(db, d).filter((l) => same(l, owner) && !ending(db, l, deps)).map((l) => l.resource);
       return [d.id, [...new Set([...mine.filter((n) => n === d.id), ...known])]];
     }));
 
