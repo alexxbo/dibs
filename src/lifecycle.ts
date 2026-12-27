@@ -102,20 +102,25 @@ export function claimForShutdown(db: DatabaseSync, r: BootRow, now: string): voi
   noteDevice(db, r.resource, r.key);
 }
 
-// After a give: a device dibs booted that nobody holds now. With keep it stays running and starts its idle time;
-// otherwise it is claimed and returned for shutdown. A lease taken again in between keeps its device.
+// One lease can have held several devices, see LEASED_DEVICES in registry.ts. Then each goes by its udid or AVD name: it needs a lease of its
+// own until it is down, and the answer has to tell them apart.
+const namedApart = (rows: BootRow[]): BootRow[] => rows.map((r) => (rows.some((x) => x !== r && x.resource === r.resource) ? { ...r, resource: r.key } : r));
+
+// After a give: the devices dibs booted that nobody holds now. With keep they stay running and start their idle time;
+// otherwise they are claimed and returned for shutdown. A lease taken again in between keeps its devices.
 export function afterGive(db: DatabaseSync, given: Lease[], keep: boolean, now: string): BootRow[] {
   return tx(db, () => {
     const out: BootRow[] = [];
     const lease = db.prepare('SELECT 1 FROM leases WHERE resource = ?');
-    const row = db.prepare(`${ROWS} AND resource = ?`);
+    const rows = db.prepare(`${ROWS} AND resource = ?`);
     for (const l of given) {
-      const r = row.get(l.resource) as BootRow | undefined;
-      if (!r || lease.get(l.resource)) continue;
+      if (lease.get(l.resource)) continue;
       if (keep) markIdle(db, [l.resource], now);
       else {
-        claimForShutdown(db, r, now);
-        out.push(r);
+        for (const r of namedApart(rows.all(l.resource) as BootRow[])) {
+          claimForShutdown(db, r, now);
+          out.push(r);
+        }
       }
     }
     return out;
@@ -235,10 +240,9 @@ export function reap(
     const out: BootRow[] = [];
     // Nobody holds it and no idle time runs: whatever should have started one did not get there, and nothing else would ever end it.
     db.prepare('UPDATE booted SET idle_since = ? WHERE idle_since IS NULL AND resource NOT IN (SELECT resource FROM leases)').run(now);
-    for (const r of bootRows(db)) {
+    for (const r of namedApart(bootRows(db).filter((x) => !lease.get(x.resource)))) {
       if (!probed.has(r.platform)) continue;
       const idle = r.idle_since !== null && ((l.idle_minutes > 0 && Date.parse(now) - Date.parse(r.idle_since) >= l.idle_minutes * 60_000) || r.due === 1);
-      if (lease.get(r.resource)) continue;
       const unlisted = isUnlisted(r);
       if (gone.has(boot(r))) db.prepare('DELETE FROM booted WHERE key = ?').run(r.key);
       // One that runs although adb does not list it cannot be killed by its serial now: a later pass gets it. But one whose shutdown has
