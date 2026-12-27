@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { openRegistry } from '../src/registry.ts';
-import { cli, cliPath, errorJson, expectExit, json, until } from './helpers.ts';
+import { bothWaitFor, cli, cliPath, errorJson, expectExit, json, until } from './helpers.ts';
 import { PRO_MAX, SE, calls, emulatorSteps, holders, machine, withBudget } from './machine.ts';
 
 type Machine = ReturnType<typeof machine>;
@@ -46,24 +46,24 @@ const shutdownFailed = async (held = true): Promise<Machine> => {
   return m;
 };
 // An emulator that a dibs has started ends by its process, so its shutdown fails only in a call that waited for the boot of another one.
+// No time limit may decide here: on a slow GitHub runner the second call started later than a boot limit of 10 s. So the first call may boot for
+// as long as ci.yml lets the whole job run (timeout-minutes), and the boot of the second one fails by the name its emulator answers with.
 const emulatorLeftUp = async (): Promise<Machine> => {
-  const m = machine('limits: {boot_timeout_sec: 10}\n');
+  const m = machine('limits: {boot_timeout_sec: 1800}\n');
   expectExit(await m.dibs(['take', 'Pixel_10', '--run', 'a']), 0);
   m.tools.set('still-booting.txt');
-  const db = openRegistry(m.home);
-  const waiting = () => (db.prepare('SELECT call FROM open_calls').all() as { call: string }[]).map((c) => Number(c.call.split(':')[0]));
-  const first = m.dibs(['take', 'Pixel_10', '--boot', '--run', 'a']);
+  let starter!: ChildProcess;
+  const first = cli(m.home, ['take', 'Pixel_10', '--boot', '--run', 'a'], { env: m.tools.env, spawned: (p) => (starter = p) });
   await until('the emulator starts', () => 'emulator-5554' in m.tools.emus());
-  const [starter] = waiting();
   const second = m.dibs(['take', 'Pixel_10', '--boot', '--run', 'a']);
-  await until('the second call waits for the same boot', () => waiting().length === 2);
-  db.close();
-  process.kill(starter!, 'SIGKILL');
-  m.tools.set('name-of-emulator-5554.txt', 'Someone_Elses_AVD'); // so dibs may not kill it by its serial
+  await Promise.race([bothWaitFor(m, 'Pixel_10'), second]); // one that ends without joining must fail the test now, not when the first gives up
+  starter.kill('SIGKILL');
   await first;
+  m.tools.set('name-of-emulator-5554.txt', 'Someone_Elses_AVD'); // so dibs may not kill it by its serial either
+  off(m, 'still-booting.txt');
   expectExit(await second, 13);
   assert.deepEqual([dueOf(m), m.tools.emus()], [1, { 'emulator-5554': 'Pixel_10' }]);
-  off(m, 'name-of-emulator-5554.txt', 'still-booting.txt');
+  off(m, 'name-of-emulator-5554.txt');
   return m;
 };
 // A command of a dibs run that waits for the file, 60 s at the longest.
