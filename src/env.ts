@@ -10,10 +10,6 @@ export type OwnerEnv = {
   ports: HeldPort[];
 };
 
-// Whether the owner holds a device that `e`, built from a catalog of some selectors only, does not show.
-export const missesDevices = (db: DatabaseSync, e: OwnerEnv): boolean =>
-  (db.prepare("SELECT count(*) AS n FROM leases WHERE owner_type = ? AND owner_id = ? AND resource NOT LIKE 'port:%'").get(e.owner.type, e.owner.id) as { n: number }).n > e.devices.length;
-
 // What one owner holds right now, read only: a script turns it into the variables a build or a test run needs.
 export function ownerEnv(db: DatabaseSync, inv: Inventory, owner: Owner): OwnerEnv {
   const leases = db.prepare('SELECT * FROM leases WHERE owner_type = ? AND owner_id = ? ORDER BY resource').all(owner.type, owner.id) as Lease[];

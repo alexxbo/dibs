@@ -72,7 +72,8 @@ Rules:
   shuts down.
 - Exit 14 means the boot would pass the cap on running devices or the memory budget. Give back what you do not need and
   try again later; `--wait` does not retry it. Exit 13 means the device did not boot, or its lease ended while it
-  booted; a failed boot gives back only what that take leased, so a device you already held and still hold stays yours.
+  booted or before the command of `dibs run` started; a failed boot gives back only what that take leased, so a device you
+  already held and still hold stays yours.
 - Exit 11 means other `dibs` calls kept the registry locked. A `take` without `--boot` took nothing: run it again; `take --wait`
   does it for you. A `give` that exits 11 may have left your leases: run it again. After a `take --boot` or `dibs run`, check
   `dibs list` and give back what is still yours. The command of `dibs run` may have run already: check before you repeat it.

@@ -16,7 +16,7 @@ import { simulatorHygiene } from './hygiene.ts';
 import { run as runTool } from './devices.ts';
 import { processOwnerId, resolveOwner, type Owner } from './owner.ts';
 import { doctor } from './doctor.ts';
-import { envSh, envVars, missesDevices, ownerEnv, sharedNames, type OwnerEnv } from './env.ts';
+import { envSh, envVars, ownerEnv, sharedNames, type OwnerEnv } from './env.ts';
 import { disk, runInPool, slots } from './pools.ts';
 import { skill, staleSkills } from './skill.ts';
 import { hasState, noteRestored, restoresAs, save, startMode } from './saved.ts';
@@ -317,8 +317,9 @@ async function main(argv: string[]): Promise<number> {
   // Boots what a take planned. A call that fails, or gets a signal before the end, shuts down what it started and gives back what it
   // leased, so a refused take leaves nothing behind. Two things stay: a device whose lease it had lost by then, and whatever another call
   // of this owner has answered with or still boots. The last such call to fail cleans up for all. `own`: every lease the take answered.
-  // `answer` records that the call has them: with --boot, in one transaction with the check that all of them still stand.
-  const bootPlanned = async <T>(plan: BootPlan, own: Lease[], answer: () => T): Promise<T> => {
+  // `ready` runs once all are up. `answer` records that the call has them: with --boot and for a run, in one transaction with the check
+  // that all of them still stand.
+  const bootPlanned = async <T>(plan: BootPlan, own: Lease[], answer: () => T, ready?: () => Promise<void>): Promise<T> => {
     // The boot this call is in the middle of: `row` once it has claimed the start, `proc` once its emulator runs.
     let boot = null as { target: BootTarget; row: BootRow | null; proc?: EmulatorProcess } | null;
     const started: { row: BootRow; proc: EmulatorProcess }[] = [];
@@ -343,14 +344,15 @@ async function main(argv: string[]): Promise<number> {
         if (values.saved && current.row) noteRestored(db, current.row);
         boot = null;
       }
+      if (!stop.signal.aborted) await ready?.();
     } catch (e) {
       failure = e;
     }
     await signalsSeen();
     if (stop.signal.aborted) failure = stop.signal.reason;
     if (!failure) {
-      if (!values.boot) return answer();
-      // A give or a sweep can end a lease while its device, or a later one, boots.
+      if (!plan.call) return answer();
+      // A give or a sweep can end a lease while its device, or a later one, boots, or while a run looks up what else its owner holds.
       try {
         const done = tx(db, (): { lost: Lease } | { value: T } => {
           const lost = own.find((l) => !holds(db, [l.resource], [l]));
@@ -358,7 +360,7 @@ async function main(argv: string[]): Promise<number> {
         });
         if ('value' in done) return done.value;
         const { resource } = done.lost;
-        failure = new MachineError('boot-failed', `${resource} is not yours any more: its lease ended while dibs booted`, { resource });
+        failure = new MachineError('boot-failed', `${resource} is not yours any more: its lease ended before this call was done`, { resource });
       } catch (e) {
         failure = e; // a registry that stayed locked: what was booted must not stay up unanswered
       }
@@ -556,20 +558,21 @@ async function main(argv: string[]): Promise<number> {
               reapDue();
               return take(db, inv, o, takes, values.note ?? null, deps, p);
             };
-            // The owner can hold devices these selectors did not discover. Discovered before the take: it lasts seconds, in which a signal
-            // ends dibs, and the check below holds the write lock. The run goes on without them if the probe fails.
+            // The leases of the owner that would give the command no variable, since no device in `known` has their name. Each is looked up
+            // once: a platform that failed, or a phone that was unplugged, is not asked about it again.
             let known = inv;
-            if (missesDevices(db, ownerEnv(db, inv, o))) {
-              try {
-                // What the take has already found stays, whatever this second look answers.
-                const more = withDevices(null).devices.filter((d) => !inv.devices.some((x) => x.id === d.id));
-                known = { ...inv, devices: [...inv.devices, ...more] };
-              } catch (e) {
-                if (!(e instanceof MachineError)) throw e;
-                console.error(`dibs: the command gets no variable for some devices its owner holds: ${e.message}`);
-              }
-            }
-            for (const w of warnings) console.error(w);
+            const looked = new Set<string>();
+            const unknown = () => heldBy(o).filter((r) => !looked.has(r) && !known.devices.some((d) => deviceKeys(d).includes(r)));
+            const look = () => {
+              const held = unknown();
+              for (const r of held) looked.add(r);
+              // What is known stays, whatever this look answers, and the run goes on without what it does not find.
+              const more = withDevices(held, []).devices.filter((d) => !known.devices.some((x) => x.id === d.id));
+              known = { ...known, devices: [...known.devices, ...more] };
+              for (const w of warnings.splice(0)) console.error(w);
+            };
+            // Before the take: a look lasts seconds, in which a signal ends dibs, and the check below holds the write lock.
+            look();
             if (values.boot) catchSignals(stop);
             const taken = await takeUntilStop(attempt, wait);
             // bootPlanned gives back by itself what a failed boot leased, and only what no other call still uses.
@@ -577,6 +580,12 @@ async function main(argv: string[]): Promise<number> {
             const held = await bootPlanned(p, taken, () => {
               own = startRun(db, leases, call);
               return ownerEnv(db, known, o); // read with the check, or a give in between leaves the command without its variables
+            }, async () => {
+              // The owner can have taken more in another shell while this run waited, took or booted.
+              if (unknown().length === 0) return;
+              // Without --boot a signal still ends dibs here, and this run has leases by now.
+              if (!values.boot) catchSignals(stop);
+              for (await signalsSeen(); !stop.signal.aborted && unknown().length; await signalsSeen()) look();
             });
             warnShared(held, inv);
             return { ...Object.fromEntries(envVars(held)), [RUNS_ENV]: [...(deps.runs ?? []), call].join(',') };

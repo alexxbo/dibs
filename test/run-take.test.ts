@@ -1,12 +1,13 @@
 // Intent: `dibs run --take` holds its leases for the life of its command, kills the command's process group, and then gives back what it
-// took and nothing that its owner took since.
+// took and nothing that its owner took since. Its command gets the variables of every device its owner holds, whatever the run takes.
 // The tools are stateful stand-ins (stubLifecycle): no test boots a real simulator or emulator.
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import type { ChildProcess } from 'node:child_process';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { expectExit, isRunning, json, until } from './helpers.ts';
+import { errorJson, expectExit, isRunning, json, until, watched, type Run } from './helpers.ts';
 import { PRO_MAX, SE, calls, holders, machine } from './machine.ts';
 
 test('run --take holds the lease and sets the device variables while the command runs, then gives and shuts down', async () => {
@@ -104,5 +105,90 @@ for (const [how, before] of [['took', []], ['gave back and took again', [['give'
     expectExit(await run, 0);
     assert.deepEqual(await holders(m), [`${SE} a`]);
     assert.deepEqual(m.tools.booted(), [SE]);
+  });
+}
+
+const deviceVars = (r: Run) => r.stdout.split('\n').filter((l) => /^DIBS_(DEVICE|SERIAL)_/.test(l)).sort();
+const SE_VAR = `DIBS_DEVICE_7DFC7024_088F_46B6_80D2_15216D206FA6=${SE}`;
+
+// Source: the audit of dibs found that a run started its command without some devices of its owner, and said nothing.
+test('the command of run gets a device that its owner took and booted in another shell while the run booted', async () => {
+  const m = machine();
+  m.tools.set('hold.txt', 'simctl bootstatus\n');
+  const run = m.dibs(['run', '--take', SE, '--boot', '--run', 'a', '--', 'env']);
+  try {
+    await until('the run waits for its simulator', () => calls(m, /simctl bootstatus/).length === 1);
+    expectExit(await m.dibs(['take', 'Pixel_10', '--boot', '--headless', '--run', 'a']), 0);
+  } finally {
+    m.tools.set('hold.txt');
+  }
+  const r = await run;
+  expectExit(r, 0);
+  assert.deepEqual(deviceVars(r), [SE_VAR, 'DIBS_DEVICE_PIXEL_10=Pixel_10', 'DIBS_SERIAL_PIXEL_10=emulator-5554']);
+});
+
+// A run of owner a that waits for the simulator of b, while a takes an emulator in another shell.
+const waitingRun = async (m: ReturnType<typeof machine>, flags: string[], command: string[]) => {
+  expectExit(await m.dibs(['take', SE, '--run', 'b']), 0);
+  let dibs!: ChildProcess;
+  const run = watched(m.home, ['run', '--take', SE, '--wait', '60', ...flags, '--run', 'a', '--', ...command], { env: m.tools.env, spawned: (p) => (dibs = p) });
+  await until('the run was refused and waits', () => run.refused() > 0);
+  expectExit(await m.dibs(['take', 'Pixel_10', '--run', 'a']), 0);
+  return { ended: run.ended, kill: () => dibs.kill('SIGTERM') };
+};
+
+test('the command of run --wait gets a device that its owner took in another shell while the run waited', async () => {
+  const m = machine();
+  const run = await waitingRun(m, [], ['env']);
+  expectExit(await m.dibs(['give', '--run', 'b']), 0);
+  const r = await run.ended;
+  expectExit(r, 0);
+  assert.deepEqual(deviceVars(r), [SE_VAR, 'DIBS_DEVICE_PIXEL_10=Pixel_10']);
+});
+
+// Source: what a run leased goes back when it is stopped (README). The run looks up the emulator while it holds the simulator.
+const DURING_LOOK: [string, string[], (m: ReturnType<typeof machine>, kill: () => void) => unknown, number, string][] = [
+  ['a SIGTERM', [], (_, kill) => kill(), 143, 'interrupted'],
+  ['a SIGTERM after a boot', ['--boot'], (_, kill) => kill(), 143, 'interrupted'],
+  ['a give of its lease', [], async (m) => expectExit(await m.dibs(['give', SE, '--run', 'a']), 0), 13, 'boot-failed'],
+];
+for (const [what, flags, happens, exit, error] of DURING_LOOK) {
+  test(`${what} while run looks up what its owner took meanwhile starts no command and leaves only the other lease`, async () => {
+    const m = machine();
+    const marker = join(m.home, 'ran.txt');
+    const run = await waitingRun(m, flags, ['touch', marker]);
+    const looks = () => calls(m, /^emulator -list-avds/).length;
+    const before = looks();
+    m.tools.set('hold.txt', 'emulator -list-avds\n');
+    try {
+      expectExit(await m.dibs(['give', '--run', 'b']), 0);
+      await until('the run looks up the emulator', () => looks() > before);
+      await happens(m, run.kill);
+    } finally {
+      m.tools.set('hold.txt');
+    }
+    const r = await run.ended;
+    expectExit(r, exit);
+    assert.equal(errorJson(r).error, error);
+    assert.equal(existsSync(marker), false);
+    assert.deepEqual(await holders(m), ['Pixel_10 a']);
+    assert.deepEqual(m.tools.booted(), []);
+  });
+}
+
+// Source: the same audit; without adb nothing can name the emulator, and the command must not lose the simulator with it.
+const NO_ADB: [string, (m: ReturnType<typeof machine>) => void, RegExp][] = [
+  ['fails', (m) => m.tools.set('fail-adb.txt'), /android not listed: adb probe failed/],
+  ['is missing', (m) => rmSync(join(m.tools.bin, 'adb')), /android not listed: adb probe missing/],
+];
+for (const [how, breakAdb, warning] of NO_ADB) {
+  test(`a run that takes only a port keeps the simulator of its owner when adb ${how}, and names the platform it could not list`, async () => {
+    const m = machine();
+    expectExit(await m.dibs(['take', SE, 'Pixel_10', '--run', 'a']), 0);
+    breakAdb(m);
+    const r = await m.dibs(['run', '--take', 'port', '--run', 'a', '--', 'env']);
+    expectExit(r, 0);
+    assert.deepEqual(deviceVars(r), [SE_VAR]);
+    assert.match(r.stderr, warning);
   });
 }
