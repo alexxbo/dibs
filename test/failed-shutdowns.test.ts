@@ -45,6 +45,27 @@ const shutdownFailed = async (held = true): Promise<Machine> => {
   assert.deepEqual(await holders(m), held ? [`${SE} a`] : []);
   return m;
 };
+// An emulator that a dibs has started ends by its process, so its shutdown fails only in a call that waited for the boot of another one.
+const emulatorLeftUp = async (): Promise<Machine> => {
+  const m = machine('limits: {boot_timeout_sec: 10}\n');
+  expectExit(await m.dibs(['take', 'Pixel_10', '--run', 'a']), 0);
+  m.tools.set('still-booting.txt');
+  const db = openRegistry(m.home);
+  const waiting = () => (db.prepare('SELECT call FROM open_calls').all() as { call: string }[]).map((c) => Number(c.call.split(':')[0]));
+  const first = m.dibs(['take', 'Pixel_10', '--boot', '--run', 'a']);
+  await until('the emulator starts', () => 'emulator-5554' in m.tools.emus());
+  const [starter] = waiting();
+  const second = m.dibs(['take', 'Pixel_10', '--boot', '--run', 'a']);
+  await until('the second call waits for the same boot', () => waiting().length === 2);
+  db.close();
+  process.kill(starter!, 'SIGKILL');
+  m.tools.set('name-of-emulator-5554.txt', 'Someone_Elses_AVD'); // so dibs may not kill it by its serial
+  await first;
+  expectExit(await second, 13);
+  assert.deepEqual([dueOf(m), m.tools.emus()], [1, { 'emulator-5554': 'Pixel_10' }]);
+  off(m, 'name-of-emulator-5554.txt', 'still-booting.txt');
+  return m;
+};
 // A command of a dibs run that waits for the file, 60 s at the longest.
 const waitFor = (file: string) => ['/bin/sh', '-c', 'i=0; while [ ! -e "$1" ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done', 'sh', file];
 
@@ -67,6 +88,17 @@ test('after a boot and a shutdown that both failed', { concurrency: true }, asyn
       assert.deepEqual(m.tools.booted(), []);
       assert.equal((await holders(m)).includes(`${SE} a`), kept);
     })),
+
+    // Source: README, give takes the serial of a leased emulator. Here only adb and the record of the boot knew which lease that is, and the
+    // emulator was already down when give looked for it: exit 9, and the lease stayed.
+    t.test('the next give of its holder that names an emulator by its serial ends the emulator and the lease', async () => {
+      const m = await emulatorLeftUp();
+      const r = await m.dibs(['give', 'emulator-5554', '--run', 'a']);
+      expectExit(r, 0);
+      assert.deepEqual(json(r).shutdown, [{ resource: 'Pixel_10', ok: true }]);
+      assert.deepEqual(m.tools.emus(), {});
+      assert.deepEqual(await holders(m), []);
+    }),
 
     // Source: README, a shutdown that failed exits 8. The give has tried it twice by then.
     t.test('a give of its holder that cannot shut the simulator down either lists it once and exits 8', async () => {
@@ -267,25 +299,8 @@ test('after a boot and a shutdown that both failed', { concurrency: true }, asyn
       await waiting;
     }),
 
-    // An emulator that a dibs has started ends by its process, so its shutdown fails only in a call that waited for the boot of another one.
     t.test('the next reap ends an emulator too, and the next take --boot starts it again', async () => {
-      const m = machine('limits: {boot_timeout_sec: 10}\n');
-      expectExit(await m.dibs(['take', 'Pixel_10', '--run', 'a']), 0);
-      m.tools.set('still-booting.txt');
-      const db = openRegistry(m.home);
-      const waiting = () => (db.prepare('SELECT call FROM open_calls').all() as { call: string }[]).map((c) => Number(c.call.split(':')[0]));
-      const first = m.dibs(['take', 'Pixel_10', '--boot', '--run', 'a']);
-      await until('the emulator starts', () => 'emulator-5554' in m.tools.emus());
-      const [starter] = waiting();
-      const second = m.dibs(['take', 'Pixel_10', '--boot', '--run', 'a']);
-      await until('the second call waits for the same boot', () => waiting().length === 2);
-      db.close();
-      process.kill(starter!, 'SIGKILL');
-      m.tools.set('name-of-emulator-5554.txt', 'Someone_Elses_AVD'); // so dibs may not kill it by its serial
-      await first;
-      expectExit(await second, 13);
-      assert.deepEqual([dueOf(m), m.tools.emus()], [1, { 'emulator-5554': 'Pixel_10' }]);
-      off(m, 'name-of-emulator-5554.txt', 'still-booting.txt');
+      const m = await emulatorLeftUp();
       assert.deepEqual(json(await m.dibs(['reap'])).shutdown, [{ resource: 'Pixel_10', ok: true }]);
       const r = await m.dibs(['take', 'Pixel_10', '--boot', '--run', 'a']);
       expectExit(r, 0);

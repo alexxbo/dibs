@@ -290,7 +290,8 @@ async function main(argv: string[]): Promise<number> {
   };
   // The names each word given to give stands for. An emulator serial is asked of adb first, since it moves to another AVD with the next
   // start, and a class needs discovery. Both before the write lock, which a slow tool must not hold. Only a class asks discovery: a held
-  // device that it misses, such as an unplugged phone, would drop out of the matches unseen.
+  // device that it misses, such as an unplugged phone, would drop out of the matches unseen. All of it before the reap that opens the give:
+  // that can end an emulator, and then neither adb nor a record leads from its serial to the lease.
   const giveNames = (words: string[]): ((word: string) => string[]) => {
     // Read once, at its first use: a broken inventory.yaml must not stop a give of all leases, of a port or of a leased name.
     let read: Inventory | undefined;
@@ -308,14 +309,14 @@ async function main(argv: string[]): Promise<number> {
     const classes = parts.filter(isClassSelector);
     const found = classes.length ? withDevices(classes).devices : [];
     // Without the name a device was booted under: the file can have it on another device by now, and the two would count as one.
-    const booted = () => bootRows(db).map((r) => ({ ...r, resource: r.key }));
+    const booted = bootRows(db).map((r) => ({ ...r, resource: r.key }));
     return (word) => partsOf(word).flatMap((part) => {
-      if (isClassSelector(part)) return resolve(found, part).flatMap((d) => [d.id, ...namesOf(inv(), booted(), keyOf(d) ?? d.id)]);
+      if (isClassSelector(part)) return resolve(found, part).flatMap((d) => [d.id, ...namesOf(inv(), booted, keyOf(d) ?? d.id)]);
       // The name of a lease means that lease here too, as when it is the whole word, whatever device the file has under it now.
       const held = recordedDevices(db, part);
       if (held.length) return held;
       const avd = [...running].find(([, serial]) => serial === part)?.[0];
-      return namesOf(inv(), avd ? [] : booted(), avd ?? part);
+      return namesOf(inv(), avd ? [] : booted, avd ?? part);
     });
   };
   // Boots what a take planned. A call that fails, or gets a signal before the end, shuts down what it started and gives back what it
@@ -490,6 +491,7 @@ async function main(argv: string[]): Promise<number> {
     return found;
   };
   try {
+    const namesOfWord = cmd === 'give' ? giveNames(rest) : undefined;
     const reaped = cmd === 'take' || cmd === 'give' || cmd === 'doctor' ? reapIdle(false) : [];
     switch (cmd) {
       case 'take': {
@@ -514,9 +516,7 @@ async function main(argv: string[]): Promise<number> {
       case 'give': {
         const explicit = values.run !== undefined || values.checkout !== undefined || values.human;
         const by = values.force && !explicit ? null : owner(true);
-        // Before the lock: the one may ask adb, the other ps.
-        const namesOfWord = giveNames(rest);
-        thisProcess();
+        thisProcess(); // before the lock, because it may ask ps
         // One transaction: a dibs that stops between the two would leave a device with neither a lease nor an idle time.
         const { given, claimed, names } = again(() => tx(db, () => {
           const leased = db.prepare('SELECT resource, key FROM leased_devices').all() as { resource: string; key: string }[]; // goes with the leases
