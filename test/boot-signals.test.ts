@@ -223,7 +223,7 @@ test('a call that ends before its devices are ready, while another call of its o
     return call;
   };
   const emulatorReady = (m: Machine) => rmSync(join(m.tools.state, 'still-booting.txt'));
-  const renameEmulator = (m: Machine) => writeFileSync(join(m.home, 'inventory.yaml'), INVENTORY.replace('id: emu,', 'id: warm-emu,'));
+  const renameDevices = (m: Machine) => writeFileSync(join(m.home, 'inventory.yaml'), INVENTORY.replace(/id: (sim|emu),/g, 'id: warm-$1,'));
   const starts = (m: Machine) => m.tools.callLog().match(/emulator -avd/g)!.length;
   // A dibs run of the simulator whose command goes on until `end`, or for 30 s: if a test fails before that, the command must still end.
   const runOfSimulator = async (m: Machine, ...flags: string[]) => {
@@ -368,7 +368,7 @@ test('a call that ends before its devices are ready, while another call of its o
       t.test(`SIGTERM to both, the ${sooner} call first, after the second one took the emulator under its new id: nothing is left`, async () => {
         const m = machine();
         const first = await waitingForEmulator(m, 'take', 'emu', '--boot', '--run', 'x');
-        renameEmulator(m);
+        renameDevices(m);
         const second = m.start('take', 'warm-emu', '--boot', '--run', 'x');
         await bothWaitFor(m, 'emu', 'warm-emu');
         const [one, other] = sooner === 'first' ? [first, second] : [second, first];
@@ -378,6 +378,20 @@ test('a call that ends before its devices are ready, while another call of its o
         assert.equal(alive(m.emulator()), false);
         assert.deepEqual([await m.leases(), m.tools.emus(), starts(m)], [[], {}, 1]);
       })),
+
+    t.test('SIGTERM to both, with the emulator ready and the simulator still booting, after the second one took them under new ids: nothing is left', async () => {
+      const m = machine();
+      m.tools.set('hang-bootstatus.txt');
+      const first = m.start('take', 'emu', 'sim', '--boot', '--run', 'x');
+      await until('simctl waits', () => m.tools.callLog().includes('bootstatus'));
+      renameDevices(m);
+      const second = m.start('take', 'warm-emu', 'warm-sim', '--boot', '--run', 'x');
+      await bothWaitFor(m, 'sim', 'warm-sim');
+      interrupted(await first.signal('SIGTERM'), 143);
+      assert.deepEqual([m.tools.booted(), Object.keys(m.tools.emus())], [[SIM], [SERIAL]]);
+      interrupted(await second.signal('SIGTERM'), 143);
+      assert.deepEqual([await m.leases(), m.tools.booted(), m.tools.emus()], [[], [], {}]);
+    }),
 
     // Source: a failed boot gave its lease back while its emulator still ran. The second call has only the serial of that emulator, which
     // adb lists until it has ended.
@@ -432,17 +446,20 @@ test('a call that ends before its devices are ready, while another call of its o
     }),
 
     // Source: the take exited 0 although the run had shut its simulator down and given the lease back.
-    t.test('SIGTERM after a dibs run left it the simulator of the run: nothing is left', async () => {
-      const m = machine();
-      const run = await runOfSimulator(m, '--boot');
-      const take = await waitingForEmulator(m, 'take', 'sim', 'emu', '--boot', '--run', 'x');
-      await run.end();
-      assert.deepEqual(await m.leases(), [['emu', 'x'], ['sim', 'x']]);
-      assert.deepEqual(m.tools.booted(), [SIM]);
-      interrupted(await take.signal('SIGTERM'), 143);
-      assert.deepEqual(await m.leases(), []);
-      assert.deepEqual([m.tools.booted(), m.tools.emus()], [[], {}]);
-    }),
+    ...(['sim', 'warm-sim'] as const).map((id) =>
+      t.test(`SIGTERM after a dibs run left it the simulator of the run${id === 'sim' ? '' : ', which it took under its new id'}: nothing is left`, async () => {
+        const m = machine();
+        const run = await runOfSimulator(m, '--boot');
+        if (id !== 'sim') renameDevices(m);
+        const emulator = id === 'sim' ? 'emu' : 'warm-emu';
+        const take = await waitingForEmulator(m, 'take', id, emulator, '--boot', '--run', 'x');
+        await run.end();
+        assert.deepEqual((await m.leases()).sort(), [[emulator, 'x'], [id, 'x']].sort());
+        assert.deepEqual(m.tools.booted(), [SIM]);
+        interrupted(await take.signal('SIGTERM'), 143);
+        assert.deepEqual(await m.leases(), []);
+        assert.deepEqual([m.tools.booted(), m.tools.emus()], [[], {}]);
+      })),
 
     // Source: README, a boot that fails shuts down what the call started. Left half booted, the device would pass for a ready one.
     ...[false, true].map((shared) =>

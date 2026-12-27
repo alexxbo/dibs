@@ -9,7 +9,7 @@ import { probeDeadline, type Platform } from './devices.ts';
 import { bootedSims, listeningPorts, runningEmulators } from './devices.ts';
 import { EXIT, MachineError } from './errors.ts';
 import { Interrupted, catchSignals, pause, signalsSeen } from './interrupt.ts';
-import { adopt, answerCall, devices, endCall, endRun, give, heldByOther, holdings, holds, leasedSince, list, noteCommand, openCall, openRegistry, prune, realDeps, recordedDevices, runEnv, runOwner, startRun, take, takeWaiting, tx, withStarts, type BootPlan, type Deps, type Lease } from './registry.ts';
+import { adopt, answerCall, devices, endCall, endRun, give, heldByOther, holdings, holds, leasedSince, list, noteCommand, openCall, openRegistry, passOnSince, prune, realDeps, recordedDevices, runEnv, runOwner, startRun, take, takeWaiting, tx, withStarts, type BootPlan, type Deps, type Lease } from './registry.ts';
 import { bootDevice, endEmulator, endableBySerial, realBootIo, type BootIo, type BootTarget, type EmulatorProcess } from './boot.ts';
 import { RESTART_DUE, START_DUE, afterGive, bootRows, capWarnings, claimBoot, claimForShutdown, emulatorLog, endLeftRunning, reap, rowOf, shutdownRows, thisProcess, type BootRow } from './lifecycle.ts';
 import { simulatorHygiene } from './hygiene.ts';
@@ -426,11 +426,9 @@ async function main(argv: string[]): Promise<number> {
         if (r.due === START_DUE ? held && plan.rows.some((p) => same(r, p)) : !held && ending.includes(r)) db.prepare('DELETE FROM booted WHERE key = ?').run(r.key);
         else if (ending.includes(r)) db.prepare('UPDATE booted SET due = 1 WHERE key = ?').run(r.key);
       }
-      // A boot that stays can go over to a call that waits for it under a lease of its own, taken after the id of the device was renamed. If
-      // that call fails too, it is the last one and has to end the boot, so its time starts where that of the calls of this lease did.
-      const open = stays && endable ? own.filter((l) => names(boot!.target).includes(l.resource)).map((l) => openCall(db, l, call, known)).find(Boolean) : null;
-      if (open?.last && boot!.row!.booted_at >= open.since) {
-        db.prepare("UPDATE open_calls SET since = ? WHERE since > ? AND since NOT IN ('run', 'never') AND resource = (SELECT resource FROM booted WHERE key = ?)").run(open.since, open.since, boot!.target.key);
+      for (const l of own) {
+        const open = openCall(db, l, call, known);
+        if (open?.last) passOnSince(db, l.resource, open.since);
       }
       const busy = own.filter((l) => ending.some((r) => names(r).includes(l.resource)));
       free(own.filter((l) => !busy.includes(l)));

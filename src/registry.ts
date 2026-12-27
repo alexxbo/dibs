@@ -505,6 +505,14 @@ export function openCall(db: DatabaseSync, l: Lease, call: string, deps: Pick<De
   return { since: own.since, last: !others.some(boots), goes: own.gives === 1 && !others.length };
 }
 
+// After a rename of its id in inventory.yaml an owner can hold a device under two leases, each with calls of its own. Only the calls of the
+// lease that names the boot record end the device. So the last call under the other lease (`resource`) passes its `since` on to them, or a
+// device it booted would run on after they have all failed. Calls of one lease share their `since` already.
+export const passOnSince = (db: DatabaseSync, resource: string, since: string): void => {
+  db.prepare(`UPDATE open_calls SET since = ? WHERE since > ? AND since NOT IN ('run', 'never') AND resource IN
+    (SELECT booted.resource FROM booted JOIN leased_devices USING (key) WHERE leased_devices.resource = ? AND booted_at >= ?)`).run(since, since, resource, since);
+};
+
 // A call answers with these leases. One without a row of this call is not its own any more.
 export const answerCall = (db: DatabaseSync, leases: Lease[], call: string, deps: Pick<Deps, 'processStart' | 'runs'>): void => tx(db, () => {
   for (const { resource } of leases) {
@@ -550,7 +558,9 @@ export const endRun = (db: DatabaseSync, leases: Lease[], own: Lease[], call: st
   const others = otherCalls(db, l.resource, call, deps);
   db.prepare('UPDATE open_calls SET gives = 1 WHERE resource = ?').run(l.resource);
   if (others.every(boots)) db.prepare('UPDATE open_calls SET since = ? WHERE resource = ?').run(now.taken_at, l.resource);
-  return others.length ? [] : [now];
+  if (others.length) return [];
+  passOnSince(db, l.resource, now.taken_at);
+  return [now];
 })));
 
 // A base port takes the ports derived from it along: left behind, they would stand beside the pair of the owner's next take. The owner is
