@@ -94,6 +94,11 @@ All notable changes to this project are documented here. The format follows
   dash. Before, a lower-case `exclude` excluded nothing, and a simulator listed in lower case was handed out while someone else ran it:
   that take now exits 6. `dibs devices` and `dibs env` print the udid of a listed device as `simctl` does. Two pins of one udid
   in different case are refused, and so is a pin named as the udid of another device in different case.
+- A `take --wait` or a waiting `dibs run` no longer leases a device that another owner took under a new name during the wait. When a
+  pin or a `devices:` id was renamed in `inventory.yaml` in that time, the call did not see the lease under the new name, so two owners
+  got one device. A `take` or `adopt` under the new name is now also busy while another owner holds the device under the old one.
+  When you move a pin to another device and take it again without a `give`, your lease now keeps both devices from other owners until you
+  give it back.
 - `dibs devices` prints a new field, `alias`, for a listed device with a pin, and its `id` is now the listed id, not the pin.
 - `run --pool constructor` no longer passes for a pool that `inventory.yaml` does not name, and `dibs devices` no longer
   prints `"tags": [null]` for a device named like a built-in property, such as an emulator called `constructor`.

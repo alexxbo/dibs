@@ -375,7 +375,7 @@ test('two held discovered ids that would share a variable get none, and the pin 
   assert.match(after.stdout, /^export DIBS_DEVICE_CI_DROID='Pixel\.10'\nexport DIBS_DEVICE_PIXEL_10='Pixel_10'$/m);
 });
 
-// A lease held under a pin names no device once the pin is renamed, and another owner could take the device: the message must not lead there.
+// A lease held under a pin names no device once the pin is renamed, so dibs env would leave the device out: the message must not lead there.
 const pinnedAs = (pins: string) => {
   const home = cliHome(`pin: ${pins}\n`);
   const { env } = stubDiscovery({ simctl: { devices: {} }, capabilities: {}, xctrace: '', avds: ['Pixel_10', 'Pixel_9'] });
