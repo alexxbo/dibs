@@ -561,7 +561,8 @@ test('a simulator held under its old and its new id that dibs planned to boot an
 });
 
 // Run a boots the simulator SE under the id phone. Then phone is the simulator PRO_MAX in inventory.yaml.
-const phoneIs = (udid: string) => validateInventory({ devices: [{ id: 'phone', platform: 'ios', type: 'sim', udid }] });
+const idIs = (id: string, udid: string) => validateInventory({ devices: [{ id, platform: 'ios', type: 'sim', udid }] });
+const phoneIs = (udid: string) => idIs('phone', udid);
 const movedId = () => {
   const { db, deps } = setup();
   const log: string[] = [];
@@ -569,7 +570,7 @@ const movedId = () => {
   takeAndStart(db, { type: 'run', id: 'a' }, ['phone'], deps, phoneIs(SE));
   const takeMoved = (owner: Owner) => takeAndStart(db, owner, ['phone'], deps, phoneIs(PRO_MAX));
   const giveBack = (owner: Owner, keep: boolean, time: string) => shutdownRows(db, afterGive(db, give(db, owner, [], false), keep, time), io(log), time);
-  return { db, log, reapAt, takeMoved, giveBack };
+  return { db, deps, log, reapAt, takeMoved, giveBack };
 };
 
 // Source: while run b held the moved id, reap never ended the simulator that run a had left, and the give of run b ended that one, not its own.
@@ -611,6 +612,31 @@ test('two simulators of one lease given back with --keep-booted are both ended b
   assert.deepEqual(reapAt('2026-11-16T10:29:59Z'), []);
   assert.deepEqual(reapAt('2026-11-16T10:30:00Z'), [{ resource: SE, ok: true }, { resource: PRO_MAX, ok: true }]);
 });
+
+// Source: README, after a shutdown that failed the next reap tries again. Here the owner also leased each simulator by its udid, and the claim
+// under that name failed: with "UNIQUE constraint failed" in the give, or in every call after a give --keep-booted.
+for (const keep of [false, true]) {
+  test(`two simulators of one lease that are also leased by udid and failed to shut down are ended after its give${keep ? ' --keep-booted' : ''}`, () => {
+    const { db, deps, log, reapAt } = movedId();
+    const a: Owner = { type: 'run', id: 'a' };
+    const time = '2026-11-16T10:00:00Z';
+    // As a failed boot leaves it when its shutdown fails too.
+    const failToEnd = (udid: string) => {
+      take(db, idIs(udid, udid), a, [udid], null, deps);
+      takeAndStart(db, a, ['phone'], deps, phoneIs(udid));
+      db.prepare('UPDATE booted SET due = 1 WHERE key = ?').run(udid);
+      const res = shutdownRows(db, bootRows(db).filter((r) => r.key === udid), { ...io([]), tool: () => { throw new Error('simctl failed'); } }, time);
+      assert.deepEqual(res, [{ resource: 'phone', ok: false, error: 'simctl failed' }]);
+    };
+    failToEnd(SE);
+    failToEnd(PRO_MAX);
+    shutdownRows(db, afterGive(db, give(db, a, ['phone'], false), keep, time), io(log), time);
+    reapAt(time);
+    reapAt(time);
+    assert.deepEqual(log, [SE, PRO_MAX].map((udid) => `xcrun simctl shutdown ${udid}`));
+    assert.deepEqual(db.prepare('SELECT owner_id FROM leases').all().map((l) => l.owner_id), ['a', 'a']);
+  });
+}
 
 // Source: CHANGELOG, a moved id that its owner takes again without a give keeps both devices. A lease of dibs 0.3.0 has no device recorded.
 test('a lease of dibs 0.3.0 whose owner takes the moved id again keeps both simulators up until its give', () => {
