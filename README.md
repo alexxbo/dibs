@@ -305,8 +305,10 @@ When a device of `--take` is busy, the call fails at once with exit 2; `--wait <
 `--note <text>` is stored with the leases. `--timeout` is only the wait for the pool slot; it does not end the command. A flag that would do
 nothing is refused with exit 1: `--timeout` without `--pool`, and `--wait`, `--note`, `--boot` or `--keep-booted` without `--take`.
 
-With `--take`, the command gets the `DIBS_` variables of everything its owner holds, and none that it would inherit for a
-device or port.
+With `--take`, the command gets the `DIBS_` variables of everything its owner holds when it starts, and none that it would
+inherit for a device or port. That includes a device the owner took in another shell while the run waited or booted. When the
+tools of one platform do not answer, the command starts without the variables of the devices that only they can name, and
+stderr names the platform.
 
 When the command ends, `dibs run` gives back what `--take` leased, and shuts down the devices among it that dibs booted,
 unless you pass `--keep-booted`. That includes a device that the command itself gave back and took again for the same
@@ -330,11 +332,12 @@ if you passed one, gives them back.
 If the registry stays locked for 15 seconds while `dibs run` records the command it just started in the pool, it ends the
 command in the same way, gives back its leases and exits 11, whatever the command's own code is.
 
-SIGTERM, SIGINT (Ctrl-C), SIGHUP or SIGQUIT while `take --boot` or `run --boot` waits for a device or boots it stops the call. dibs
-shuts down what the call started, gives back what it leased and exits 143, 130, 129 or 131; `run` does not start its command. A
-device that another owner has leased since, or that a later call of the same owner took again after a give, stays with that
-holder. A device or port that another call of the same owner uses stays too (see "Overlapping calls" below). This takes a few
-seconds, so a caller that also sends SIGKILL should wait 15 seconds first.
+SIGTERM, SIGINT (Ctrl-C), SIGHUP or SIGQUIT stops a `take --boot` that waits for a device or boots it, and a
+`dibs run --take`, with or without `--boot`, that has not started its command yet. dibs shuts down what the call started, gives back
+what it leased and exits 143, 130, 129 or 131; `run` does not start its command. A device that another owner has leased
+since, or that a later call of the same owner took again after a give, stays with that holder. A device or port that another
+call of the same owner uses stays too (see "Overlapping calls" below). This takes a few seconds, so a caller that also sends
+SIGKILL should wait 15 seconds first.
 
 ### Booting, limits and idle shutdown
 
@@ -351,8 +354,8 @@ it leased and exits 13. A device that was already running stays on, and its idle
 already ended it to start it again. dibs leaves alone a
 device that another owner has leased since, or that a later call of the same owner took again after a give. The devices
 the call had not started yet are free for the next take. A call whose lease is gone starts nothing more and exits 13, also
-when the lease ends while the last device boots; `run` then does not start its command. After `give --keep-booted`, or when the
-owner is gone, the device stays running until a take gets it or `limits.idle_minutes` pass.
+when the lease ends while the last device boots; `run`, also without `--boot`, then does not start its command. After
+`give --keep-booted`, or when the owner is gone, the device stays running until a take gets it or `limits.idle_minutes` pass.
 
 Overlapping calls of one owner share a lease: the second call, a `take`, an `adopt` or a `dibs run`, gets the one that the
 first call took. If the first call then fails, gets a signal or is a `dibs run` that ends, it leaves the leases and devices
@@ -480,10 +483,10 @@ listed or pinned twice, or when a udid, AVD name or number is not one that dibs 
 | 10 | `doctor` has findings |
 | 11 | The registry stayed locked for 15 s; run the call again. After `take --boot` or `dibs run`, check `dibs list` first and give back what is still yours; the command of `dibs run` may have run already |
 | 12 | `adopt` of a device that is not booted; `save` of an emulator that dibs did not start or that has not finished booting |
-| 13 | `take --boot`: the device did not boot, its lease ended while dibs booted, or with `--saved` it could not be started from its saved state; nothing it started or leased is left, except a device whose lease it had lost by then, or what another call of the same owner uses |
+| 13 | `take --boot` or `dibs run`: the device did not boot, its lease ended while dibs booted or before the command started, or with `--saved` it could not be started from its saved state; nothing it started or leased is left, except a device whose lease it had lost by then, or what another call of the same owner uses |
 | 14 | `take --boot`: the boot would pass `limits.max_booted` or the memory budget |
 | 15 | `save`: the emulator did not save its state |
-| 129, 130, 131, 143 | SIGHUP, SIGINT, SIGQUIT or SIGTERM ended `take --boot` or `run --boot` before the device was ready; what is left is as for 13 |
+| 129, 130, 131, 143 | SIGHUP, SIGINT, SIGQUIT or SIGTERM ended `take --boot` before the device was ready, or `dibs run --take` before its command started; what is left is as for 13 |
 
 `dibs run` otherwise exits with the command's code, or 128 plus the signal number when a signal ended it.
 

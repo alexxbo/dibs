@@ -16,7 +16,7 @@ dibs is a macOS CLI (Node.js 24+, TypeScript compiled to `dist/`, command entry 
   `adb`) and listening ports (`lsof`); a probe that cannot answer is an error.
 - `src/skill.ts` — `dibs skill install|remove`. `skills/dibs/SKILL.md` — the agent skill it writes (ships in the npm
   package). `.claude-plugin/marketplace.json` and `plugins/dibs-guard` — the optional Claude Code hook plugin.
-- `src/interrupt.ts` — what a signal does to a call that boots.
+- `src/interrupt.ts` — what a signal does to a `take --boot`, and to a `run --take` before its command starts.
 - `src/boot.ts` — boot and shutdown of a device, console ports. `src/lifecycle.ts` — the table of devices dibs booted,
   the cap and memory budget, idle `reap`. `src/hygiene.ts` — `doctor`'s read of unavailable simulators and unusable
   runtime images.

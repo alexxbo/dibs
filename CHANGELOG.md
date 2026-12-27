@@ -73,7 +73,12 @@ All notable changes to this project are documented here. The format follows
 - `eval "$(dibs env --format sh)"` now unsets the `DIBS_DEVICE_*`, `DIBS_SERIAL_*`, `DIBS_PORT` and `DIBS_PORT_PLUS_*`
   variables of leases that you gave back.
 - The command of a `dibs run --take` no longer inherits such variables, and also gets those of the devices its owner holds
-  on the other platform.
+  on the other platform, and of a device that its owner took in another shell while the run waited or booted.
+- A `dibs run` without `--boot` whose lease ends before its command starts exits 13, as with `--boot`. Before, it started the
+  command without the variables of that device.
+- A `dibs run --take` without `--boot` that gets SIGTERM, SIGINT, SIGHUP or SIGQUIT before its command starts gives back what it leased and
+  exits 143, 130, 129 or 131, as with `--boot`. Before, a signal right after the take could leave the lease. A program that started dibs
+  sees that exit code where it saw a death by signal.
 - Two held ids that differ only in case or punctuation get no `DIBS_DEVICE_` variable, and dibs says so on stderr. Before,
   they shared one, so a script could use the wrong device. The message says what to do: pin one that has no pin yet
   under another id or, when both are pins or are ids of a `devices:` list, give one back and rename its id once `dibs list` shows no
