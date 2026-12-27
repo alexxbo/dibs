@@ -959,7 +959,7 @@ function planBoots(
     // but until then the row stays the one of that boot: a call that fails first ends or drops only boots of its own.
     const r = rows.get(simKey(d)!);
     const booting = r && r.due !== START_DUE && age(r) < plan.limits.boot_timeout_sec * 1000;
-    insert.run(simKey(d)!, d.id, d.platform, serial, port, booting ? r.booted_at : now, booting ? r.due : START_DUE);
+    insert.run(simKey(d)!, d.id, d.platform, serial, port, booting ? r.booted_at : now, booting ? 0 : START_DUE);
     plan.targets.push({ resource: d.id, platform: d.platform, key: simKey(d)!, serial, port });
   }
 }
