@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { openRegistry } from '../src/registry.ts';
 import { doomedWorktree, errorJson, expectExit, json, until } from './helpers.ts';
-import { SE, calls, emulatorSteps, holders, leftRunning, machine } from './machine.ts';
+import { LONG_BOOTS, SE, calls, emulatorSteps, holders, leftRunning, machine, strangerOn } from './machine.ts';
 
 // Source: a caller of `take --boot` got an emulator another run had booted minutes before, listed as booted, with that run's app still open.
 test('an emulator its last holder left running is ended and booted again for the next take --boot, and the new holder\'s own retry leaves it alone', async () => {
@@ -172,7 +172,7 @@ test('a take --boot whose owner is gone and that stops before the next holder ha
 
 // Source: the same window, for the rule that the next take boots a device whose boot has failed.
 test('a take --boot whose owner is gone and whose emulator fails to boot before the next holder has leased it leaves no boot to wait for', async () => {
-  const m = machine('limits: {boot_timeout_sec: 10}\n');
+  const m = machine(LONG_BOOTS);
   m.tools.set('still-booting.txt');
   const owner = doomedWorktree(m.home);
   const a = m.dibs(['take', 'Pixel_10', '--boot', '--checkout', owner.path]);
@@ -180,7 +180,7 @@ test('a take --boot whose owner is gone and whose emulator fails to boot before 
   owner.remove();
   const b = await nextTake(m, 'Pixel_10');
   process.kill(Number(readFileSync(join(m.tools.state, 'pid-emulator-5554.txt'), 'utf8')));
-  m.tools.set('emus.json', '{}');
+  strangerOn(m, 5554); // where the next holder would wait for the boot that failed
   expectExit(await a, 13);
   rmSync(join(m.tools.state, 'still-booting.txt'));
   b.release();

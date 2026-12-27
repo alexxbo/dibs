@@ -10,7 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { openRegistry } from '../src/registry.ts';
 import { bothWaitFor, cli, cliPath, errorJson, expectExit, json, until } from './helpers.ts';
-import { PRO_MAX, SE, calls, emulatorSteps, holders, machine, withBudget } from './machine.ts';
+import { LONG_BOOTS, PRO_MAX, SE, calls, emulatorSteps, holders, machine, withBudget } from './machine.ts';
 
 type Machine = ReturnType<typeof machine>;
 const BOOTED = [{ resource: SE, platform: 'ios', serial: null }];
@@ -46,10 +46,9 @@ const shutdownFailed = async (held = true): Promise<Machine> => {
   return m;
 };
 // An emulator that a dibs has started ends by its process, so its shutdown fails only in a call that waited for the boot of another one.
-// No time limit may decide here: on a slow GitHub runner the second call started later than a boot limit of 10 s. So the first call may boot for
-// as long as ci.yml lets the whole job run (timeout-minutes), and the boot of the second one fails by the name its emulator answers with.
+// The boot of the second call fails by the name its emulator answers with.
 const emulatorLeftUp = async (): Promise<Machine> => {
-  const m = machine('limits: {boot_timeout_sec: 1800}\n');
+  const m = machine(LONG_BOOTS);
   expectExit(await m.dibs(['take', 'Pixel_10', '--run', 'a']), 0);
   m.tools.set('still-booting.txt');
   let starter!: ChildProcess;

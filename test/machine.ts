@@ -55,6 +55,15 @@ export const idleSince = (home: string) => {
   return row.idle_since;
 };
 
+// For a test in which a dibs call must find the boot of an earlier one still going on. On a slow GitHub runner a dibs started later than a limit
+// of 10 s, so no time limit may decide: a boot may last as long as ci.yml lets the whole job run (timeout-minutes), and the test ends it by an event.
+export const LONG_BOOTS = 'limits: {boot_timeout_sec: 1800}\n';
+// Someone else's emulator takes a console port. A dibs that waits there for a boot nobody makes then fails at once, not at the limit above.
+export const strangerOn = (m: ReturnType<typeof machine>, port: number) => {
+  m.tools.set('listening.txt', `${port}\n`);
+  m.tools.set('emus.json', JSON.stringify({ ...m.tools.emus(), [`emulator-${port}`]: 'Someone_Elses_AVD' }));
+};
+
 export const emulatorSteps = (m: ReturnType<typeof machine>) => calls(m, /^emulator -avd|emu kill/).map((l) => (l.startsWith('emulator') ? 'start' : 'kill'));
 export const leftRunning = async (m: ReturnType<typeof machine>) => {
   expectExit(await m.dibs(['take', 'Pixel_10', '--boot', '--run', 'a']), 0);
