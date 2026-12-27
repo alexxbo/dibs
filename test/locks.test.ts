@@ -92,10 +92,11 @@ test('CLI: dibs starts no tool while it holds the registry lock, but for the kil
   const bin = scratch('dibs watch ');
   const log = join(bin, 'tools.log');
   writeFileSync(log, '');
+  // dibs does not wait for an emulator it starts (-avd), so that one can meet a later transaction of the same call.
   for (const tool of ['xcrun', 'adb', 'lsof', 'ps', 'emulator', 'launchctl']) {
     const real = tool === 'ps' ? '/bin/ps' : join(m.tools.bin, tool);
     const locked = `/usr/bin/sqlite3 -cmd '.timeout 0' "${join(m.home, 'leases.db')}" 'BEGIN IMMEDIATE' 2>&1`;
-    writeFileSync(join(bin, tool), `#!/bin/sh\ncase "$(${locked})" in "") s=free ;; *locked*) s=locked ;; *) s=unknown ;; esac\necho "$s ${tool} $*" >> "${log}"\nexec "${real}" "$@"\n`, { mode: 0o755 });
+    writeFileSync(join(bin, tool), `#!/bin/sh\n[ "$1" = -avd ] && exec "${real}" "$@"\ncase "$(${locked})" in "") s=free ;; *locked*) s=locked ;; *) s=unknown ;; esac\necho "$s ${tool} $*" >> "${log}"\nexec "${real}" "$@"\n`, { mode: 0o755 });
   }
   const dibs = async (args: string[], exit = 0) => expectExit(await m.dibs(args, { PATH: `${bin}:${m.tools.env.PATH}` }), exit);
   // A registry with a process owner in each call: every sweep has a process to ask ps about.
