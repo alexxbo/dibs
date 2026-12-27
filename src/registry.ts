@@ -827,8 +827,9 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
       }
     }
 
-    // The leases the owner has on each device before this take: after a rename of its id in inventory.yaml also the one under the old id,
-    // which `mine` does not name. While a failed call shuts the device down under such a lease, there is no boot to wait for.
+    // The names of the leases the owner has on each device: after a rename of its id in inventory.yaml also the one under the old id, which
+    // `mine` does not name. While a failed call shuts the device down under such a lease, there is no boot to wait for. The name in `mine` can
+    // be that of a lease this take has yet to add (answerName): it stands for the one that leaseOn found.
     const heldAs = new Map(sims.map((d) => {
       const known = recordedOn(db, d).filter((l) => same(l, owner) && !ending(db, l, deps)).map((l) => l.resource);
       return [d.id, [...new Set([...mine.filter((n) => n === d.id), ...known])]];
