@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { bootDevice, endEmulator, freeConsolePort, type BootIo, type BootTarget, type EmulatorProcess } from '../src/boot.ts';
 import { doctor } from '../src/doctor.ts';
 import { DEFAULT_LIMITS, validateInventory } from '../src/inventory.ts';
-import { RESTART_DUE, afterGive, bootRows, capWarnings, checkCapacity, claimBoot, endLeftRunning, memoryBudgetGb, reap, shutdownRows } from '../src/lifecycle.ts';
+import { RESTART_DUE, afterGive, bootRows, capWarnings, checkCapacity, CHECK_DUE, claimBoot, endLeftRunning, memoryBudgetGb, noteBooted, reap, shutdownRows } from '../src/lifecycle.ts';
 import { adopt, devices, give, list, MachineError, openRegistry, prune, sweep, take, type BootPlan, type Deps, type Owner } from '../src/registry.ts';
 import { alive, code, inv, scratch, setup } from './helpers.ts';
 import { PRO_MAX, SE } from './machine.ts';
@@ -60,11 +60,14 @@ test('limits in inventory.yaml: defaults, user values, and a value that is not a
 
 const plan = (over: Partial<BootPlan> = {}): BootPlan => ({ limits: DEFAULT_LIMITS, boot: true, totalBytes: mac36, targets: [], created: [], rows: [], ...over });
 
-// A take --boot that has got as far as starting its devices.
+// A take --boot whose devices have booted, up to its answer.
 const takeAndStart = (db: DatabaseSync, owner: Owner, wanted: string[], deps: Deps, catalog = inv) => {
   const p = plan();
   const own = take(db, catalog, owner, wanted, null, deps, p);
-  for (const t of p.targets) claimBoot(db, t, own, undefined, deps.now());
+  for (const t of p.targets) {
+    const row = claimBoot(db, t, own, undefined, deps.now());
+    if (row) noteBooted(db, row);
+  }
 };
 
 test('take with a boot plan records a row and a console port for each shut-down device, and plans no boot for a running one', () => {
@@ -454,6 +457,18 @@ test('a boot older than boot_timeout_sec is not resumed: the device is started a
   assert.equal(later.targets[0]!.resume, undefined);
 });
 
+// Source: a killed take --boot left a simulator that a later one answered with, unbooted. Here the second call plans the boot again before
+// simctl reports the simulator, and neither call sees the boot finish.
+test('a simulator whose boot two calls of its holder began, both killed since, is waited for by a take --boot after boot_timeout_sec', () => {
+  const { db, deps } = setup();
+  const a = { type: 'run', id: 'a' } as const;
+  const [first, second, later] = [plan(), plan(), plan()];
+  claimBoot(db, { resource: 'iphone-16', platform: 'ios', key: 'B7E4D21A-3C58-4F09-9D6E-1A2F8C40B7D3', serial: null, port: null }, take(db, inv, a, ['iphone-16'], null, deps, first), first.rows[0], deps.now());
+  take(db, inv, a, ['iphone-16'], null, deps, second);
+  take(db, inv, a, ['iphone-16'], null, { ...deps, booted: () => new Set(['B7E4D21A-3C58-4F09-9D6E-1A2F8C40B7D3']), now: () => '2026-11-16T00:06:00Z' }, later);
+  assert.deepEqual(later.targets.map((t) => [t.resource, t.resume]), [['iphone-16', true]]);
+});
+
 // Source: a caller of `take --boot` got an emulator another run had booted minutes before, listed as booted, with that run's app still open.
 const leftRunning = () => {
   const s = setup();
@@ -764,7 +779,7 @@ test('a restart claims the new boot once adb no longer lists the old emulator an
   };
   const done = await restart(steps);
   assert.equal(done.polls, 3); // claimed at the fourth answer, not before
-  assert.deepEqual([done.claimed!.booted_at, done.claimed!.port, done.claimed!.due], ['2026-11-16T00:02:00Z', 5554, 0]);
+  assert.deepEqual([done.claimed!.booted_at, done.claimed!.port, done.claimed!.due], ['2026-11-16T00:02:00Z', 5554, CHECK_DUE]);
   assert.deepEqual(done.rows.map((r) => ({ ...r })), [done.claimed]); // SQLite rows have no prototype
   await assert.rejects(restart(steps.slice(0, 2)), (e: MachineError) => e.code === 'boot-failed' && /not seen to end within 30s: port 5554 is still in use/.test(e.message));
 });

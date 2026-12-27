@@ -29,8 +29,9 @@ export const RESTART_DUE = 2;
 // again, and of several calls of one owner the first to reach it starts it.
 export const START_DUE = 3;
 
-// `due` of a device that a take or an adopt got although its shutdown had failed. Its holder keeps it as it runs, so no reap ends it, but its
-// boot may never have finished: `take --boot` answers with it only once it has booted. The mark stays until then, whoever holds the device.
+// `due` of a device whose boot no call has seen to finish: from the start of that boot, so that a dibs killed during it leaves the mark, and of
+// one that a take or an adopt got although its shutdown had failed. Its holder keeps it as it runs, so no reap ends it, but `take --boot`
+// answers with it only once it has booted. The mark stays until then, whoever holds the device.
 export const CHECK_DUE = 4;
 
 // `simctl` reads these two words as many devices at once, so a row of leases.db with one as its key is no record of a device: dibs never
@@ -186,13 +187,18 @@ export function claimBoot(db: DatabaseSync, t: BootTarget, own: Lease[], planned
     if (r?.due === 1) throw failed('another call gave up on it');
     if (r && r.due !== START_DUE && r.booted_at !== planned?.booted_at) return null;
     const { serial, port } = r ?? t;
-    const next = { key: t.key, resource: t.resource, platform: t.platform, serial, port, booted_at: now, idle_since: null, due: 0 };
+    const next = { key: t.key, resource: t.resource, platform: t.platform, serial, port, booted_at: now, idle_since: null, due: CHECK_DUE };
     putRow(db, next);
     // In the same transaction: a call that finds the start claimed must also find how it was made.
     if (start && t.platform === 'android') noteStart(db, next, start.mode, start.restored);
     return next;
   });
 }
+
+// A call has seen the boot of `r` finish. By its time: a boot that another call has started since keeps its mark.
+export const noteBooted = (db: DatabaseSync, r: BootRow): void => tx(db, () => {
+  db.prepare('UPDATE booted SET due = 0 WHERE key = ? AND booted_at = ? AND due = ?').run(r.key, r.booted_at, CHECK_DUE);
+});
 
 // Ends a running emulator that a take restarts (RESTART_DUE) and claims the boot that follows on the same console port: the claimed row is
 // returned. Two calls that share one lease can both be here (a retry while the first call still runs), so only one claims it;
@@ -225,12 +231,12 @@ export async function endLeftRunning(db: DatabaseSync, t: BootTarget, own: Lease
     const claim = tx(db, () => {
       const left = unclaimed();
       if (!left || why !== null) return left;
-      const next = { ...left, booted_at: now(), idle_since: null, due: 0 };
+      const next = { ...left, booted_at: now(), idle_since: null, due: CHECK_DUE };
       putRow(db, next);
       if (start) noteStart(db, next, start.mode, start.restored);
       return next;
     });
-    if (!claim || claim.due === 0) return claim;
+    if (claim?.due !== RESTART_DUE) return claim;
     if (io.now() >= deadline) throw failed(res.error ?? `${t.serial} was not seen to end within ${timeoutSec}s: ${why}`);
     await io.sleep(500);
   }
