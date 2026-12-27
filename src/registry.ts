@@ -773,7 +773,7 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
     const saved = plan?.saved;
     const emulator = (d: Device) => d.platform === 'android' && d.type === 'sim';
     const several = groups.filter((g) => !g.single);
-    // Own lease, then a free device dibs booted, then a shut-down one: a device someone else booted is never free.
+    // Own lease, then one of `ours`, then a shut-down one: any other device that runs is never free.
     const ranks = new Map(several.flatMap((g) => g.ids).map((n) => {
       const d = devices.get(n)!;
       const s = state(n);
