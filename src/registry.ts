@@ -438,9 +438,11 @@ const namedOn = (db: DatabaseSync, d: Device): Lease | undefined => {
 const leaseOn = (db: DatabaseSync, d: Device, owner: Owner): Lease | undefined => heldByOther(db, owner, keyOf(d) ?? '') ?? namedOn(db, d);
 // The lease of a device, whoever holds it. The record counts before the name, as in leaseOn, or a device whose id a pin took over from
 // another one would show the owner of that other one. An owner can hold a device twice, under its old name and the new one: then the new.
+// Without a record, the lease that a take by the holder of the name would meet: another owner's under the udid, AVD name or serial goes first.
 export const deviceLease = (db: DatabaseSync, d: Device): Lease | undefined => {
   const recorded = recordedOn(db, d);
-  return recorded.find((l) => deviceKeys(d).includes(l.resource)) ?? recorded[0] ?? namedOn(db, d);
+  const named = namedOn(db, d);
+  return recorded.find((l) => deviceKeys(d).includes(l.resource)) ?? recorded[0] ?? (named && leaseOn(db, d, { type: named.owner_type, id: named.owner_id }));
 };
 function insertLease(db: DatabaseSync, l: Lease, deps: Pick<Deps, 'runs' | 'mountPoint'>): Lease {
   const runs = deps.runs ?? [];

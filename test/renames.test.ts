@@ -181,12 +181,34 @@ test('dibs devices shows who holds each device after a pin moved from one held d
   assert.deepEqual(shown(m, moved), { Pixel_10: 'ci_droid a', Medium_Tablet: 'Medium_Tablet b' });
 });
 
+// Source: dibs devices named the run that held the moved id for a device that another run held under a lease of dibs 0.3.0, so an agent asked
+// the wrong run to give it back.
+for (const [what, before, after] of [
+  ['pin', pinned, moved],
+  ['listed id', listed('ci_droid'), listedMoved],
+] as const) {
+  test(`dibs devices shows who holds a device without a record after a ${what} moved to it`, () => {
+    const m = setup();
+    take(m.db, before, a, ['ci_droid'], null, m.deps);
+    take(m.db, before, b, ['Medium_Tablet'], null, m.deps);
+    allUnrecorded(m);
+    assert.equal(shown(m, after).Medium_Tablet, 'Medium_Tablet b');
+  });
+}
+
 // Source: AGENTS.md, the JSON is a contract. dibs devices has always answered with the lease under the id it prints.
 test('dibs devices shows the lease under the new name when an owner holds a device under both names', () => {
   const m = setup();
   take(m.db, pinned, a, ['ci_droid'], null, m.deps);
   take(m.db, renamed, a, ['second'], null, m.deps);
   assert.equal(shown(m, renamed).Pixel_10, 'second a');
+});
+test('dibs devices shows the lease under the id when an owner holds a device without a record under its id and its AVD name', () => {
+  const m = setup();
+  take(m.db, pinned, a, ['ci_droid'], null, m.deps);
+  take(m.db, read({}), a, ['Pixel_10'], null, m.deps);
+  allUnrecorded(m);
+  assert.equal(shown(m, pinned).Pixel_10, 'ci_droid a');
 });
 
 // Source: a take of a moved pin answered with the own lease of its caller while another run held the device under a lease of dibs 0.3.0.
