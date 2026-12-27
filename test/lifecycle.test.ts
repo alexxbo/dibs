@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { bootDevice, endEmulator, freeConsolePort, type BootIo, type BootTarget, type EmulatorProcess } from '../src/boot.ts';
 import { doctor } from '../src/doctor.ts';
 import { DEFAULT_LIMITS, validateInventory } from '../src/inventory.ts';
-import { afterGive, bootRows, capWarnings, checkCapacity, claimBoot, endLeftRunning, memoryBudgetGb, reap, shutdownRows } from '../src/lifecycle.ts';
+import { RESTART_DUE, afterGive, bootRows, capWarnings, checkCapacity, claimBoot, endLeftRunning, memoryBudgetGb, reap, shutdownRows } from '../src/lifecycle.ts';
 import { adopt, devices, give, list, MachineError, openRegistry, prune, sweep, take, type BootPlan, type Deps, type Owner } from '../src/registry.ts';
 import { alive, code, inv, scratch, setup } from './helpers.ts';
 import { PRO_MAX, SE } from './machine.ts';
@@ -493,16 +493,43 @@ test('a take --boot of the new id of an emulator its owner holds under the old o
 
 // Source: a take of a device its owner holds succeeds as before once the id of another owner has moved to it. Before, a retry with --boot left
 // the emulator running.
-test('a take --boot of an emulator its owner holds leaves it running after its id changed places with the one of another owner', () => {
-  const ids: Record<string, string> = { 'pixel-emu': 'pixel-emu-2', 'pixel-emu-2': 'pixel-emu' };
-  const exchanged = { ...inv, devices: inv.devices.map((d) => ({ ...d, id: ids[d.id] ?? d.id })) };
+const newIds: Record<string, string> = { 'pixel-emu': 'pixel-emu-2', 'pixel-emu-2': 'pixel-emu' };
+const exchanged = { ...inv, devices: inv.devices.map((d) => ({ ...d, id: newIds[d.id] ?? d.id })) };
+const heldByB = () => {
   const { db, deps } = setup();
   const b = { type: 'run', id: 'b' } as const;
   take(db, inv, { type: 'run', id: 'a' }, ['pixel-emu-2'], null, deps);
   takeAndStart(db, b, ['pixel-emu'], deps);
+  return { db, b, deps: { ...deps, booted: () => new Set(['pixel_avd']) } };
+};
+const TARGET = { resource: 'pixel_avd', platform: 'android', key: 'pixel_avd', serial: 'emulator-5554', port: 5554 };
+
+test('a take --boot of an emulator its owner holds leaves it running after its id changed places with the one of another owner', () => {
+  const { db, b, deps } = heldByB();
   const p = plan();
-  take(db, exchanged, b, ['pixel-emu-2'], null, { ...deps, booted: () => new Set(['pixel_avd']) }, p);
-  assert.deepEqual(p.targets, [{ resource: 'pixel_avd', platform: 'android', key: 'pixel_avd', serial: 'emulator-5554', port: 5554, resume: true }]);
+  take(db, exchanged, b, ['pixel-emu-2'], null, deps, p);
+  assert.deepEqual(p.targets, [{ ...TARGET, resume: true }]);
+});
+
+// Source: README, an adopt answers with a device whose shutdown failed as it runs, and from then on reap leaves it to its holder.
+test('after its id changed places with the one of another owner, reap leaves an emulator that its owner adopted once its shutdown had failed', () => {
+  const { db, b, deps } = heldByB();
+  db.exec('UPDATE booted SET due = 1');
+  adopt(db, exchanged, b, 'pixel-emu-2', deps);
+  const log: string[] = [];
+  assert.deepEqual(reap(db, DEFAULT_LIMITS, new Set(['pixel_avd']), new Set(['android']), io(log), deps.now(), alive), []);
+  assert.deepEqual(log, []);
+});
+
+// Source: README, take --boot restarts an emulator that its last holder left running. An adopt of the same owner, made while a call has that
+// restart still to do, leaves it to that call, as it does before the ids change places.
+test('after its id changed places with the one of another owner, an adopt of an emulator its owner holds keeps the restart that is due', () => {
+  const { db, b, deps } = heldByB();
+  db.prepare('UPDATE booted SET due = ?').run(RESTART_DUE);
+  adopt(db, exchanged, b, 'pixel-emu-2', deps);
+  const p = plan();
+  take(db, exchanged, b, ['pixel-emu-2'], null, deps, p);
+  assert.deepEqual(p.targets, [{ ...TARGET, restart: true }]);
 });
 
 // Source: README, the lease of a failed boot stays with its owner until the device is down. That lease is no boot to wait for.
