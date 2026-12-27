@@ -10,7 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { openRegistry } from '../src/registry.ts';
 import { cli, cliPath, errorJson, expectExit, json, until } from './helpers.ts';
-import { SE, calls, emulatorSteps, holders, machine } from './machine.ts';
+import { PRO_MAX, SE, calls, emulatorSteps, holders, machine, withBudget } from './machine.ts';
 
 type Machine = ReturnType<typeof machine>;
 const BOOTED = [{ resource: SE, platform: 'ios', serial: null }];
@@ -50,16 +50,48 @@ const waitFor = (file: string) => ['/bin/sh', '-c', 'i=0; while [ ! -e "$1" ] &&
 
 test('after a boot and a shutdown that both failed', { concurrency: true }, async (t) => {
   await Promise.all([
+    // Source of the answers: README, reap prints the devices it shut down, and give adds them when it shut down a device.
     ...([
-      ['reap', ['reap']],
-      ['take of another owner', ['take', 'port', '--run', 'b']],
-      ['doctor', ['doctor']],
-    ] as const).map(([what, next]) => t.test(`the next ${what} shuts the simulator down, and its holder keeps the lease`, async () => {
+      ['reap', ['reap'], true, [{ resource: SE, ok: true }]],
+      ['take of another owner', ['take', 'port', '--run', 'b'], true, undefined],
+      ['doctor', ['doctor'], true, undefined],
+      ['give of its holder', ['give', '--run', 'a'], false, [{ resource: SE, ok: true }]],
+      ['give of another lease of its holder', ['give', PRO_MAX, '--run', 'a'], true, undefined],
+    ] as const).map(([what, next, kept, answer]) => t.test(`the next ${what} shuts the simulator down, and its holder ${kept ? 'keeps' : 'gives back'} the lease`, async () => {
       const m = await shutdownFailed();
+      if (next.some((w) => w === PRO_MAX)) expectExit(await m.dibs(['take', PRO_MAX, '--run', 'a']), 0);
       off(m, 'shutdown-already.txt');
-      expectExit(await m.dibs([...next]), 0);
+      const r = await m.dibs([...next]);
+      expectExit(r, 0);
+      assert.deepEqual(json(r).shutdown, answer);
       assert.deepEqual(m.tools.booted(), []);
-      assert.ok((await holders(m)).includes(`${SE} a`));
+      assert.equal((await holders(m)).includes(`${SE} a`), kept);
+    })),
+
+    // Source: README, a shutdown that failed exits 8. The give has tried it twice by then.
+    t.test('a give of its holder that cannot shut the simulator down either lists it once and exits 8', async () => {
+      const m = await shutdownFailed();
+      const r = await m.dibs(['give', '--run', 'a']);
+      expectExit(r, 8);
+      assert.deepEqual(json(r).shutdown.map((s: { resource: string; ok: boolean }) => [s.resource, s.ok]), [[SE, false]]);
+      assert.deepEqual(await holders(m), []);
+    }),
+
+    // Source: README, a shutdown names a device by its udid when its lease held more than one booted device. The id moved while it was leased.
+    ...([
+      ['reap', ['reap'], [{ resource: SE, ok: true }], [PRO_MAX]],
+      ['give', ['give', '--run', 'a'], [{ resource: SE, ok: true }, { resource: 'phone', ok: true }], []],
+    ] as const).map(([what, next, answer, booted]) => t.test(`the next ${what} tells the simulator from the other one of the same lease`, async () => {
+      const m = machine(`pin: {phone: ${SE}}\n`);
+      expectExit(await m.dibs(['take', 'phone', '--run', 'a']), 0);
+      await failBoth(m, 'take', 'phone', '--boot', '--run', 'a');
+      off(m, 'fail-bootstatus.txt');
+      writeFileSync(join(m.home, 'inventory.yaml'), withBudget(`pin: {phone: ${PRO_MAX}}\n`));
+      expectExit(await m.dibs(['take', 'phone', '--boot', '--run', 'a']), 0);
+      assert.deepEqual(m.tools.booted(), [SE, PRO_MAX]);
+      off(m, 'shutdown-already.txt');
+      assert.deepEqual(json(await m.dibs([...next])).shutdown, answer);
+      assert.deepEqual(m.tools.booted(), booted);
     })),
 
     t.test('the next take --boot of its holder boots the simulator again', async () => {

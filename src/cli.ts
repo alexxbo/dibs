@@ -490,7 +490,7 @@ async function main(argv: string[]): Promise<number> {
     return found;
   };
   try {
-    if (cmd === 'take' || cmd === 'give' || cmd === 'doctor') reapIdle(false);
+    const reaped = cmd === 'take' || cmd === 'give' || cmd === 'doctor' ? reapIdle(false) : [];
     switch (cmd) {
       case 'take': {
         const inv = withDevices(rest);
@@ -518,11 +518,14 @@ async function main(argv: string[]): Promise<number> {
         const namesOfWord = giveNames(rest);
         thisProcess();
         // One transaction: a dibs that stops between the two would leave a device with neither a lease nor an idle time.
-        const { given, claimed } = again(() => tx(db, () => {
+        const { given, claimed, names } = again(() => tx(db, () => {
+          const leased = db.prepare('SELECT resource, key FROM leased_devices').all() as { resource: string; key: string }[]; // goes with the leases
           const given = give(db, by, rest, values.force, namesOfWord);
-          return { given, claimed: afterGive(db, given, values['keep-booted'], deps.now()) };
+          const names = given.flatMap((l) => [l.resource, ...leased.filter((d) => d.resource === l.resource).map((d) => d.key)]);
+          return { given, claimed: afterGive(db, given, values['keep-booted'], deps.now()), names };
         }));
-        const shut = claimed.length ? shutdownRows(db, claimed, io(), deps.now()) : [];
+        // The reap above may have ended a device under a lease given here, after a failed boot. One it could not end is tried again below.
+        const shut = [...reaped.filter((r) => r.ok && names.includes(r.resource)), ...(claimed.length ? shutdownRows(db, claimed, io(), deps.now()) : [])];
         out({ leases: given, ...(shut.length && { shutdown: shut }) });
         if (shut.some((r) => !r.ok)) throw new MachineError('probe-failed', `could not shut down: ${shut.filter((r) => !r.ok).map((r) => `${r.resource} (${r.error})`).join('; ')}`, shut);
         return 0;

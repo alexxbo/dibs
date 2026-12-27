@@ -246,6 +246,7 @@ export function reap(
   const known = withStarts(db, deps);
   const lease = db.prepare('SELECT * FROM leases WHERE resource = ?');
   const under: Lease[] = []; // the leases that stay while their device is ended
+  const apart = new Map<string, string>(); // the names their devices go by in the answer; a record keeps that of its lease, or no later call finds it
   const isUnlisted = (r: BootRow) => probed.has(r.platform) && !running.has(r.key) && Date.parse(now) - Date.parse(r.booted_at) > BOOT_GRACE_MS;
   const deadline = probeDeadline(); // one budget for all second looks
   // For a record to be dropped, "cannot tell" is not "gone".
@@ -266,11 +267,14 @@ export function reap(
     // Of the leased devices, one whose boot and shutdown both failed: its owner had the lease before that boot, so the lease stays, with a note
     // that makes a take busy until the device is down. Not while another call shuts it down: a second shutdown could end its next boot.
     const note = db.prepare('INSERT INTO open_calls (resource, call, since, gives) VALUES (?, ?, ?, 0)');
-    for (const r of bootRows(db)) {
+    const rows = bootRows(db);
+    const names = namedApart(db, rows);
+    for (const [i, r] of rows.entries()) {
       const held = lease.get(r.resource) as Lease | undefined;
       if (!held || r.due !== 1 || !probed.has(r.platform) || held.note === CLAIM_NOTE || ending(db, held, known)) continue;
       note.run(r.resource, thisProcess(), now);
       under.push(held);
+      apart.set(r.key, names[i]!.resource);
       out.push(r);
     }
     // Nobody holds it and no idle time runs: whatever should have started one did not get there, and nothing else would ever end it.
@@ -290,7 +294,8 @@ export function reap(
     return out;
   });
   // By endCall, because a dibs run of the owner that ended meanwhile has left it to this call to give the lease back.
-  return shutdownRows(db, claimed, io, now, SHUTDOWN_SEC, (r) => endCall(db, under.filter((h) => h.resource === r.resource), thisProcess(), known));
+  const shut = shutdownRows(db, claimed, io, now, SHUTDOWN_SEC, (r) => endCall(db, under.filter((h) => h.resource === r.resource), thisProcess(), known));
+  return shut.map((s, i) => ({ ...s, resource: apart.get(claimed[i]!.key) ?? s.resource }));
 }
 
 export const emulatorLog = (home: string, avd: string) => join(home, `emulator-${avd}.log`);
