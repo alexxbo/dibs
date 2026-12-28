@@ -433,18 +433,14 @@ const namedOn = (db: DatabaseSync, d: Device): Lease[] => {
   const get = db.prepare('SELECT * FROM leases WHERE resource = ?');
   return deviceKeys(d).flatMap((k) => (get.get(k) as Lease | undefined) ?? []);
 };
-// The name for a new lease of `d`: its id, or its udid, AVD name or serial while the id is the name of a lease. None when both are.
-const freeName = (db: DatabaseSync, d: Device): string | undefined => {
-  const leased = db.prepare('SELECT 1 FROM leases WHERE resource = ?');
-  return [d.id, keyOf(d)].find((n) => n !== undefined && !leased.get(n));
-};
-// Whether a lease that has a name of `d` leaves `d` free: it holds other devices only, since the name has moved to `d`, and `d` has a name left
-// for a lease of its own. A lease without a recorded device can be for `d`, and so can any lease of a listed device that has only an id, since
-// no record can name that one.
+// Whether a lease that has a name of `d` leaves `d` free: it holds other devices only, since the name has moved to `d`. A lease without a
+// recorded device can be for `d`, and so can any lease of a listed device that has only an id, since no record can name that one. A listed id
+// can also be the udid, AVD name or serial of `d`, and a lease named by that keeps `d` busy: a take --boot that fails can end a device whose key
+// is the name of its lease (`ends` in cli.ts), and a lease of `d` may have no other name left.
 const leavesFree = (db: DatabaseSync, d: Device, l: Lease): boolean => {
   const key = keyOf(d);
   const known = recordedDevices(db, l.resource);
-  return key !== undefined && known.length > 0 && !known.includes(key) && freeName(db, d) !== undefined;
+  return key !== undefined && l.resource !== key && known.length > 0 && !known.includes(key);
 };
 // The lease that decides whether `owner` gets a device. One of another owner counts under any name, and first: a pin can have moved to a
 // device that `owner` holds. When that lease has no recorded device, it comes first only if its name is the udid, AVD name or serial, which no
@@ -462,11 +458,12 @@ const leaseOn = (db: DatabaseSync, d: Device, owner: Owner): Lease | undefined =
 };
 // The name of the lease that a take or an adopt answers with, where leaseOn has `l` for the device. A name that is gone can be the id of a
 // device that somebody else holds by now, so the answer is then a second lease of the owner. The id of `d` still names a lease of another
-// owner there, so it goes by the udid, AVD name or serial.
+// owner there, so it goes by the udid, AVD name or serial. So does a first lease while the id names one: by leavesFree none has that name.
 const answerName = (db: DatabaseSync, d: Device, l: Lease | undefined): string => {
-  if (!l) return freeName(db, d)!; // leaseOn has a lease when no name is free
   const key = keyOf(d);
-  const gone = key && !deviceKeys(d).includes(l.resource) && !db.prepare('SELECT 1 FROM leases WHERE resource = ?').get(key);
+  const leased = db.prepare('SELECT 1 FROM leases WHERE resource = ?');
+  if (!l) return key && leased.get(d.id) ? key : d.id;
+  const gone = key && !deviceKeys(d).includes(l.resource) && !leased.get(key);
   return gone ? key : l.resource;
 };
 // The lease of a device, whoever holds it. The record counts before the name, as in leaseOn, or a device whose id a pin took over from

@@ -21,8 +21,8 @@ All notable changes to this project are documented here. The format follows
 - After a pin or a `devices:` id that another owner holds moves to a device that nobody holds, a `take`, `adopt` and `dibs run --take` of that device
   succeed. Before, they exited 2 for everyone but that owner, until it gave its lease back. The new lease is named by the udid, AVD name or
   serial of the device, because the id is still the name of the other lease, which stays on its own device. `dibs devices` now shows such a
-  device as free, and `dibs save` of it by the owner of the other lease exits 9. A lease of dibs 0.3.0 or older has no device on record, so a
-  device with its name stays busy.
+  device as free, and `dibs save` of it by the owner of the other lease exits 9. A lease of dibs 0.3.0 or older has a device on record only if
+  dibs booted it. If not, a device with its name stays busy.
 
 ## [0.4.1] - 2026-12-28
 

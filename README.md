@@ -223,7 +223,7 @@ lease. When your lease has an old id of the device as its name, the take answers
 give both back, as a `give` of the moved id does.
 If an id that another owner holds moves to a device that nobody holds, you can take that device. Your lease is then named by its udid, AVD name
 or serial, because the id is still the name of the other lease: give it back by the name that the take printed. A lease that dibs 0.3.0 or
-older took does not say which device it holds, so every device that has its name stays busy.
+older took says which device it holds only if dibs booted that device. If not, every device that has its name stays busy.
 
 A class takes the first free match: your own lease, then a free device dibs booted, then a shut-down device, newest iOS
 runtime first. A device someone booted without a lease is skipped; `dibs adopt` leases it. A class matches simulators and emulators only; lease a

@@ -329,8 +329,8 @@ test('a dibs run --take of a free device that has the id of another lease ends w
   assert.deepEqual(leases.map((l: { resource: string; owner_id: string }) => `${l.resource} ${l.owner_id}`), ['phone a']);
 });
 
-// Source: a lease of dibs 0.3.0 has no recorded device, so only its name tells what it holds. In the last case the id of the tablet names a lease
-// with a record, and its pin the older lease.
+// Source: README, a lease of dibs 0.3.0 has a recorded device only if dibs booted it. If not, only its name tells what it holds. In the last case
+// the id of the tablet names a lease with a record, and its pin the older lease.
 const pinnedAnew = read({ devices: [{ id: 'older', platform: 'android', type: 'sim', avd: 'Pixel_10' }, { id: 'phone', platform: 'android', type: 'sim', avd: 'Medium_Tablet' }], pin: { ci_droid: 'phone' } });
 for (const [what, after, before] of [
   ['its pin names a lease without a record', moved, () => {}],
@@ -356,10 +356,18 @@ test('dibs devices shows a device as free after the id of a lease moved to it, a
   assert.equal(code(() => save(m.db, tablet, a, {} as BootIo)), 'unknown-lease');
 });
 
-// Source: AGENTS.md, exit codes are a contract. A listed id can be the AVD name of another device, and then no name is left for a second lease.
-test('a free device is busy, and dibs devices says so, while its only name is the name of a lease of another device', () => {
-  const m = setup();
-  take(m.db, read({ devices: [{ id: 'Medium_Tablet', platform: 'android', type: 'sim', avd: 'Pixel_10' }] }), a, ['Medium_Tablet'], null, m.deps);
-  assert.equal(code(() => take(m.db, read({}), c, ['Medium_Tablet'], null, m.deps)), 'busy');
-  assert.equal(shown(m, read({})).Medium_Tablet, 'Medium_Tablet a');
-});
+// Source: review of this change. A listed id can be the AVD name of another device. While run a waited for the boot of a phone with such an id,
+// run c could lease and boot the tablet with that AVD name, and the boot of run a, once it failed, shut it down. Without an id of its own the
+// tablet has no name left for a second lease either.
+for (const [what, after] of [
+  ['with an id of its own', read({ devices: [{ id: 'tablet', platform: 'android', type: 'sim', avd: 'Medium_Tablet' }] })],
+  ['without another name', read({})],
+] as const) {
+  test(`a free device ${what} is busy, and dibs devices says so, while its AVD name is the name of a lease of another device`, () => {
+    const m = setup();
+    take(m.db, read({ devices: [{ id: 'Medium_Tablet', platform: 'android', type: 'sim', avd: 'Pixel_10' }] }), a, ['Medium_Tablet'], null, m.deps);
+    const { id } = after.devices.find((d) => d.avd === 'Medium_Tablet')!;
+    assert.equal(code(() => take(m.db, after, c, [id], null, m.deps)), 'busy');
+    assert.equal(shown(m, after).Medium_Tablet, 'Medium_Tablet a');
+  });
+}
