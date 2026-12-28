@@ -439,8 +439,8 @@ const namedOn = (db: DatabaseSync, d: Device): Lease[] => {
 };
 // Whether a lease that has a name of `d` leaves `d` free: it holds other devices only, since the name has moved to `d`. A lease without a
 // recorded device can be for `d`, and so can any lease of a listed device that has only an id: its serial, which a record would have, is not
-// known. A listed id can also be the udid, AVD name or serial of `d`, and a lease named by that keeps `d` busy: a take --boot that fails can end a device whose key
-// is the name of its lease (`ends` in cli.ts), and a lease of `d` may have no other name left.
+// known. A listed id can also be the udid, AVD name or serial of `d`, and a lease named by that keeps `d` busy: a take --boot that fails can
+// end a device whose key is the name of its lease (`ends` in cli.ts), and a lease of `d` may have no other name left.
 const leavesFree = (db: DatabaseSync, d: Device, l: Lease): boolean => {
   const key = keyOf(d);
   const known = recordedDevices(db, l.resource);
