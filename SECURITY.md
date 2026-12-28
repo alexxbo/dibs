@@ -29,7 +29,7 @@ and Xcode tools that dibs runs have their own network use.
 
 What it runs:
 
-- To read state: `xcrun simctl`, `xcrun xctrace`, `plutil`, `emulator -list-avds`, `adb`, `lsof`, `ps`, `git`,
+- To read state: `xcrun simctl`, `xcrun xctrace`, `plutil`, `emulator -list-avds`, `adb`, `lsof`, `sandbox-exec`, `ps`, `git`,
   `launchctl` and the `config.ini` of your Android virtual devices.
 - To change devices: `simctl boot`, `bootstatus` and `shutdown`, `emulator` to start an emulator, `adb emu kill` to end
   one, `adb emu avd snapshot save` for `dibs save`, and, only with their `doctor` flags, `simctl delete` of unavailable
