@@ -76,7 +76,7 @@ for (const [call, args] of [
     await until('the emulator starts', () => existsSync(pidFile));
     const pid = Number(readFileSync(pidFile, 'utf8'));
     const lease = openRegistry(m.home).prepare("SELECT 1 FROM leases WHERE resource = 'Pixel_10'");
-    // Not from the kill on: dibs ends the emulator with a signal when adb does not answer in time, and then no kill is ever logged.
+    // Not from the kill on: dibs ends an emulator over adb or with a signal, and only adb logs it.
     await until('the lease is gone', () => !lease.get());
     assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
     expectExit(await failed, 13);

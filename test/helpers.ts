@@ -9,7 +9,7 @@ import { validateInventory } from '../src/inventory.ts';
 import { MachineError, openRegistry, type Deps } from '../src/registry.ts';
 
 export const cliPath = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
-export const SLOW_TOOLS = new URL('./fixtures/slow-tools.ts', import.meta.url).href; // a `preload` for `cli`
+export const SLOW_TOOLS = new URL('./fixtures/slow-tools.ts', import.meta.url).href;
 
 export const inv = validateInventory({
   ports: { from: 19000, to: 19002 },
@@ -92,7 +92,7 @@ export function cli(home: string, args: string[], opts: CliOptions = {}): Promis
   const call = new Promise<Run>((resolve) => {
     // No Android SDK, AVD folder or installed skill of the real machine: dibs reads only this scratch home.
     const base = { ...process.env, ...STAND_INS, HOME: join(home, 'user'), DIBS_HOME: home, MACHINE_HOME: home, MACHINE_POOLS_HELD: '', ANDROID_HOME: join(home, 'no-sdk'), ANDROID_SDK_ROOT: join(home, 'no-sdk'), ANDROID_AVD_HOME: join(home, 'avd') };
-    const p = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', ...(opts.preload ? ['--import', opts.preload] : []), cliPath, ...args], {
+    const p = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', '--import', SLOW_TOOLS, ...(opts.preload ? ['--import', opts.preload] : []), cliPath, ...args], {
       env: { ...base, ...opts.env },
       cwd: opts.cwd ?? tmpdir(),
       stdio: ['ignore', 'pipe', 'pipe'],

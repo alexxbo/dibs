@@ -30,7 +30,7 @@ function machine(limits = '') {
     avds: ['Pixel_10', 'Medium_Tablet'],
   });
   const env = { ...tools.env, ANDROID_AVD_HOME: join(home, 'avd') };
-  const dibs = (...args: string[]) => cli(home, args, { env, preload: SLOW_TOOLS });
+  const dibs = (...args: string[]) => cli(home, args, { env });
   const starts = () => tools.callLog().split('\n').filter((l) => l.startsWith('emulator -avd')).map((l) => l.replace(/^emulator -avd (\S+) -port \d+ /, '$1 '));
   const state = (avd: string, name = 'dibs_headless') => join(home, 'avd', `${avd}.avd`, 'snapshots', name, 'snapshot.pb');
   const leases = async () => json(await dibs('list')).leases.map((l: { resource: string }) => l.resource);
