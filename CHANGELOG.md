@@ -38,7 +38,7 @@ All notable changes to this project are documented here. The format follows
   anybody holds a lease that has no device on record, `doctor` still says nothing about a device whose id has moved.
 - After you rename a pin or a `devices:` id of a device you hold, a `take` or `dibs run --take` of a class, a tag or `a|b` gives you that device
   first, as the README says for your own lease. Before, it could give you another device that came earlier in the list, such as one dibs had
-  booted and nobody held, and you then held two. The same holds when the old id has moved to another device: that one no longer counts as yours.
+  booted and nobody held, and you then held two. The same holds when the old id has moved to another device, which until now could come first.
 
 ## [0.4.1] - 2026-12-28
 
