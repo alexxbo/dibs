@@ -164,6 +164,9 @@ export function stubTools(o: { iosBooted?: string[]; androidBooted?: Record<stri
   // No listening port on the stand-in machine: a real listener on 19000 must not change a test's answer.
   writeFileSync(join(bin, 'lsof'), `#!/bin/sh\n${LSOF_NONE}`);
   chmodSync(join(bin, 'lsof'), 0o755);
+  // Outside a sandbox, also when the suite runs in one: it starts the command after the profile.
+  writeFileSync(join(bin, 'sandbox-exec'), '#!/bin/sh\nshift 2\nexec "$@"\n');
+  chmodSync(join(bin, 'sandbox-exec'), 0o755);
   return { bin, env: { PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin` } };
 }
 

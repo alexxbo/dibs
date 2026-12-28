@@ -13,6 +13,11 @@ All notable changes to this project are documented here. The format follows
   9 for `a|b` and a tag. With `--force` and `--run`, `--checkout` or `--human` it gave back the lease of the other owner.
   dibs reads `inventory.yaml` for this, so a broken file now stops (exit 1) a `give` of another owner's lease name when you hold a device, and a
   `give` of an `a|b` with such a name in it.
+- In a sandbox that hides the processes outside it, as the one of Claude Code 2.1.358 does, dibs no longer reads the empty answer of
+  `lsof` as "no port in use". Before, `take port` could lease a port that a process outside the sandbox uses, and `take --boot` could
+  start an emulator on such a port. Now every call that needs that answer acts as when `lsof` fails (see 0.4.1): a `take` of a port and a
+  `take --boot` of an emulator exit 8 and lease nothing. The message says to run dibs outside the sandbox, and the README (*Sandboxes*)
+  names the setting for Claude Code. Sandboxes that hide nothing, such as those of Codex and Gemini CLI, work as before.
 
 ## [0.4.1] - 2026-12-28
 

@@ -60,9 +60,29 @@ function answerOf(tool: string, cmd: string, args: string[], okStatuses: number[
 // Not netstat: started by node it lists no TCP socket at all (2026-11-23).
 // shortcut: lsof without root sees only this user's processes; the person and the agents are one user on a typical Mac.
 // Upgrade to a bind probe when a runner runs as another user.
-export const LISTENING_ARGS = ['-V', '-nP', '-iTCP', '-sTCP:LISTEN', '-Fn'];
-export function listeningPorts(deadline?: number): Set<number> {
-  return parseListening(run('lsof', 'lsof', LISTENING_ARGS, [0, 1], TIMEOUT_MS, deadline)); // 1: none, see answerOf
+const LISTENING_ARGS = ['-V', '-nP', '-iTCP', '-sTCP:LISTEN', '-Fn'];
+type Ask = (tool: string, cmd: string, args: string[], okStatuses: number[], limitMs: number, deadline?: number) => string;
+export function listeningPorts(deadline?: number, ask: Ask = run): Set<number> {
+  const ports = parseListening(ask('lsof', 'lsof', LISTENING_ARGS, [0, 1], TIMEOUT_MS, deadline)); // 1: none, see answerOf
+  if (hidesProcesses(ask, deadline)) {
+    const why = 'this sandbox hides the processes outside it, so dibs cannot tell which ports are in use; run dibs outside the sandbox (README: Sandboxes)';
+    throw new MachineError('probe-failed', `lsof probe failed: ${why}`, { tool: 'lsof', kind: 'failed' });
+  }
+  return ports;
+}
+
+// A sandbox can deny information about the processes outside it, as Claude Code 2.1.358 does: lsof then leaves them out and says nothing.
+// macOS refuses a sandbox inside a sandbox, which tells that dibs runs in one. Others, such as Codex's, hide nothing. There lsof also sees
+// the daemons that macOS runs for each user: launchd starts them, so they are never inside.
+const USER_DAEMONS = '/^(cfprefsd|distnoted|trustd|UserEventAgent)$/';
+function hidesProcesses(ask: Ask, deadline?: number): boolean {
+  try {
+    ask('sandbox-exec', 'sandbox-exec', ['-p', '(version 1)(allow default)', '/usr/bin/true'], [0], TIMEOUT_MS, deadline);
+    return false;
+  } catch (e) {
+    if (!(e instanceof MachineError)) throw e;
+  }
+  return !/^c/m.test(ask('lsof', 'lsof', ['-V', '-nP', '-a', '-c', USER_DAEMONS, '-d', 'cwd', '-Fc'], [0, 1], TIMEOUT_MS, deadline));
 }
 
 // `lsof -Fn`: one `n<address>:<port>` line per socket.

@@ -2,7 +2,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { closeSync, existsSync, openSync, renameSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { MachineError } from './errors.ts';
-import { ENDING_MS, LISTENING_ARGS, parseListening, run, runUntil, type Platform } from './devices.ts';
+import { ENDING_MS, listeningPorts, run, runUntil, type Platform } from './devices.ts';
 import { pause } from './interrupt.ts';
 import { killGroup } from './pools.ts';
 import { loadedState, startMode, stateName, type Mode } from './saved.ts';
@@ -143,7 +143,7 @@ export async function bootDevice(
 export function notGone(t: BootTarget, io: BootIo): string | null {
   try {
     if (io.tool('adb', 'adb', ['devices'], [0], 5000).split('\n').some((l) => l.split('\t')[0] === t.serial)) return 'adb still lists it';
-    const ports = parseListening(io.tool('lsof', 'lsof', LISTENING_ARGS, [0, 1], 10_000));
+    const ports = listeningPorts(undefined, io.tool);
     const held = [t.port!, t.port! + 1].find((p) => ports.has(p));
     return held === undefined ? null : `port ${held} is still in use`;
   } catch (e) {

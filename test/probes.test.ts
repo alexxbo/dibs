@@ -8,6 +8,7 @@ import { bootedSims, listeningPorts, runUntil } from '../src/devices.ts';
 import { MachineError } from '../src/errors.ts';
 import { list, take, tx } from '../src/registry.ts';
 import { LSOF_NONE, alive, cli, code, cliHome, errorJson, expectExit, inv, scratch, setup, stubTools } from './helpers.ts';
+import { emulatorSteps, holders, machine } from './machine.ts';
 
 const kind = (fn: () => unknown) => {
   try {
@@ -85,8 +86,7 @@ test('adb lists the AVD names of running emulators and skips physical phones', (
 
 // Source: a failed lsof read as "no port in use", so a take leased a port that another process may use. lsof exits 1 in both cases.
 test('an lsof that found no listening port means none, also when macOS writes to its stderr', () => {
-  const bin = scratch('dibs lsof ');
-  script(bin, 'lsof', LSOF_NONE);
+  const { bin } = stubTools({});
   assert.deepEqual([...withPath(bin, () => listeningPorts())], []);
   script(bin, 'lsof', `echo "lsof(12183) MallocStackLogging: could not tag MSL-related memory as no_footprint" >&2\n${LSOF_NONE}`);
   assert.deepEqual([...withPath(bin, () => listeningPorts())], []);
@@ -103,6 +103,47 @@ test('an lsof that fails with exit 1 is a probe error, and leaves an ending emul
   const emulator = { resource: 'pixel-emu', platform: 'android' as const, key: 'pixel_avd', serial: 'emulator-5554', port: 5554 };
   const why = withPath(bin, () => notGone(emulator, realBootIo('', new AbortController().signal)));
   assert.equal(why, "lsof probe failed: lsof exited 1: lsof: can't get PID byte count: Operation not permitted");
+});
+
+// Recorded in the sandbox of Claude Code 2.1.358 on macOS 27.3: it refuses another sandbox, and lsof 4.91 leaves out every process outside
+// and says nothing about it. `inside` is what a process of the same sandbox listens on.
+const sandboxed = (bin: string, o: { hides: boolean; inside?: string }) => {
+  script(bin, 'sandbox-exec', 'echo "sandbox-exec: sandbox_apply: Operation not permitted" >&2; exit 71');
+  const daemons = o.hides ? `echo "lsof: no command found for regex: ^(cfprefsd|distnoted|trustd|UserEventAgent)$"; exit 1` : `printf 'p928\\ncdistnoted\\nfcwd\\n'`;
+  script(bin, 'lsof', `case " $* " in *" -c "*) ${daemons} ;; *) ${o.inside ? `printf 'p812\\nf9\\nn*:${o.inside}\\n'` : LSOF_NONE} ;; esac`);
+};
+
+// Source: in that sandbox a take leased a port on which a process outside listened.
+test('an lsof that a sandbox keeps from seeing the processes outside is a probe error, also when it lists a port of the sandbox itself', () => {
+  const { bin } = stubTools({ xcrun: false });
+  sandboxed(bin, { hides: true });
+  assert.equal(withPath(bin, () => kind(() => listeningPorts())), 'probe-failed/failed');
+  const emulator = { resource: 'pixel-emu', platform: 'android' as const, key: 'pixel_avd', serial: 'emulator-5554', port: 5554 };
+  assert.match(withPath(bin, () => notGone(emulator, realBootIo('', new AbortController().signal)))!, /this sandbox hides the processes outside it/);
+  sandboxed(bin, { hides: true, inside: '8081' });
+  assert.equal(withPath(bin, () => kind(() => listeningPorts())), 'probe-failed/failed');
+});
+
+// The sandboxes of Codex and Gemini CLI refuse another sandbox too, but lsof sees everything there.
+test('a sandbox that hides nothing leaves the answer of lsof as it is', () => {
+  const { bin } = stubTools({});
+  sandboxed(bin, { hides: false });
+  assert.deepEqual([...withPath(bin, () => listeningPorts())], []);
+  sandboxed(bin, { hides: false, inside: '8081' });
+  assert.deepEqual([...withPath(bin, () => listeningPorts())], [8081]);
+});
+
+test('CLI: in a sandbox that hides the processes outside, a take of a port or of an emulator to boot exits 8, leases nothing and starts nothing', async () => {
+  const m = machine();
+  sandboxed(m.tools.bin, { hides: true });
+  for (const wanted of [['port'], ['Pixel_10', '--boot']]) {
+    const r = await m.dibs(['take', ...wanted, '--run', 'a']);
+    expectExit(r, 8);
+    const e = errorJson(r);
+    assert.deepEqual([e.error, e.detail], ['probe-failed', { tool: 'lsof', kind: 'failed' }]);
+    assert.match(e.message, /run dibs outside the sandbox/);
+  }
+  assert.deepEqual([await holders(m), emulatorSteps(m)], [[], []]);
 });
 
 test('a probe error stops the take and leases nothing, also for the resources that needed no probe', () => {

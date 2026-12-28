@@ -154,10 +154,18 @@ allows writes to your project folder only cannot open the registry: the error sa
 - Claude Code: add the folder to `sandbox.filesystem.allowWrite` in `~/.claude/settings.json`.
 - Codex: add it to `writable_roots` under `[sandbox_workspace_write]` in `~/.codex/config.toml`.
 
-Checked with the sandbox runtime Claude Code uses (macOS Seatbelt): without the folder the take fails, with it
-`take`, `list` and `give` work. That sandbox also blocks `ps`, so outside a git worktree the process owner cannot be
-read: pass `--run <id>`, as the skill says. A sweep that cannot read the start time of a live process-owned lease keeps
-it, so a sandboxed agent can still take and list. If that pid was reused by another process, the stale lease stays until a take or list outside the sandbox drops it. Codex's own sandbox was not run.
+That sandbox can also block `ps`, as Claude Code's does. Then the process owner cannot be read outside a git worktree: pass
+`--run <id>`, as the skill says. A sweep that cannot read the start time of a live process-owned lease keeps it. If that pid
+was reused by another process, the stale lease stays until a take or list outside the sandbox drops it.
+
+Checked on macOS 27.3 with the folder added:
+
+- Claude Code 2.1.358: `list` and `give` work, but a `take` of a simulator, an emulator or a port exits 8 and leases nothing. The
+  sandbox stops `simctl` and `adb` and hides the processes outside it, so `dibs` cannot tell which devices run and which ports are
+  in use. Let Claude Code run `dibs` outside the sandbox: add `"dibs *"` to `sandbox.excludedCommands` in the same file. This
+  applies to a `dibs` call that is the whole command, not to one inside a longer command line, such as `cd app && dibs take port`.
+- Codex 0.180.0 and Gemini CLI 0.74.1: `take port` works and sees the ports that processes outside the sandbox use. Other takes
+  were not run there.
 
 ## Use
 
