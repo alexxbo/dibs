@@ -56,10 +56,9 @@ Checked on macOS 27.3 with the folder added:
 - Claude Code 2.1.358: `list` works, and so does `give` of a port. A `take` of a simulator, an emulator or a port exits 8 and leases
   nothing. A `give` of a device that `dibs` booted gives the lease back, but leaves the device running and exits 8. The sandbox stops
   `simctl` and `adb` and hides the processes outside it, so `dibs` cannot shut a device down, or tell which devices run and which
-  ports are in use. Let Claude Code run `dibs` outside the sandbox: add `"dibs *"` to `sandbox.excludedCommands` in the same file. The command you give to `dibs run` then runs outside the Claude Code
-  sandbox too.
+  ports are in use. Let Claude Code run `dibs` outside the sandbox: add `"dibs *"` to `sandbox.excludedCommands` in the same file.
   This applies to a `dibs` call that is the whole command, not to one inside a longer command line, such as
-  `cd app && dibs take port`.
+  `cd app && dibs take port`. The command you give to `dibs run` then runs outside the Claude Code sandbox too.
 - Codex 0.180.0 and Gemini CLI 0.74.1: `take port` works and sees the ports that processes outside the sandbox use. Other takes
   were not run there.
 
