@@ -266,6 +266,57 @@ test('give after two pins changed places means the device each lease was taken f
   assert.deepEqual(await holders(m), []);
 });
 
+// Source: dibs give droid exited 4 for run b, which holds the device that has the id droid now, although its dibs save and dibs take of droid
+// worked: run a holds the device that had the id before, and its lease still has that name.
+const listedTwo = (droid: string, tablet: string) =>
+  `devices:\n  - {id: droid, platform: android, type: sim, avd: ${droid}}\n  - {id: tablet, platform: android, type: sim, avd: ${tablet}}\n`;
+const droidMoved = [
+  ['a pin moved', 'pin: {droid: Pixel_10}\n', 'Medium_Tablet', 'pin: {second: Pixel_10, droid: Medium_Tablet}\n'],
+  ['two listed ids changed places', listedTwo('Pixel_10', 'Medium_Tablet'), 'tablet', listedTwo('Medium_Tablet', 'Pixel_10')],
+] as const;
+async function droidOfTwoRuns(before: string, ofB: string, after: string, ...boot: string[]) {
+  const m = machine(before);
+  expectExit(await m.dibs(['take', 'droid', ...boot, '--run', 'a']), 0);
+  expectExit(await m.dibs(['take', ofB, ...boot, '--run', 'b']), 0);
+  writeFileSync(join(m.home, 'inventory.yaml'), withBudget(`${after}tag: {droid: [bench]}\n`));
+  return m;
+}
+for (const [what, before, ofB, after] of droidMoved) {
+  test(`give of the id after ${what} ends the lease and the device of the caller that has it now, and never those of the other owner`, async () => {
+    const m = await droidOfTwoRuns(before, ofB, after, '--boot', '--headless');
+    expectExit(await m.dibs(['give', 'droid', '--run', 'c']), 4);
+    expectExit(await m.dibs(['give', 'droid', '--run', 'b']), 0);
+    assert.deepEqual(Object.values(m.tools.emus()), ['Pixel_10']);
+    expectExit(await m.dibs(['give', 'droid', '--run', 'b']), 4);
+    assert.deepEqual(await holders(m), ['droid a']);
+  });
+
+  for (const word of ['droid|no-such-avd', 'tag:bench']) {
+    test(`give ${word} after ${what} means the device that has the id now`, async () => {
+      const m = await droidOfTwoRuns(before, ofB, after);
+      expectExit(await m.dibs(['give', word, '--run', 'b']), 0);
+      assert.deepEqual(await holders(m), ['droid a']);
+    });
+  }
+
+  // Source: README, the take answers with a second lease when the first has an old id of the device.
+  test(`give of the id after ${what} gives back all that takes of the device before and after it leased`, async () => {
+    const m = await droidOfTwoRuns(before, ofB, after);
+    expectExit(await m.dibs(['take', 'droid', '--run', 'b']), 0);
+    expectExit(await m.dibs(['give', 'droid', '--run', 'b']), 0);
+    assert.deepEqual(await holders(m), ['droid a']);
+  });
+
+  // Source: README, give takes a resource by the name dibs list shows, and --force without an owner flag has no owner.
+  for (const [who, flags, left] of [['no owner', [], `${ofB} b`], ['the caller as its owner', ['--run', 'b'], 'droid a']] as const) {
+    test(`give --force of the id after ${what}, with ${who}, leaves ${left}`, async () => {
+      const m = await droidOfTwoRuns(before, ofB, after);
+      expectExit(await m.dibs(['give', 'droid', '--force', ...flags]), 0);
+      assert.deepEqual(await holders(m), [left]);
+    });
+  }
+}
+
 // Source: versions share one registry, and before leased_devices a give by the new id worked for a device that dibs had booted.
 test('give finds the lease of an older dibs, which has no recorded device, by the device it booted', async () => {
   const m = machine('pin: {droid: Pixel_10}\n');
@@ -326,9 +377,11 @@ test('a broken inventory.yaml does not stop a give of a leased name, of a port o
   const home = cliHome();
   const { env } = stubTools({});
   expectExit(await cli(home, ['take', 'phone', 'sim', 'port', 'port', 'port', '--run', 'a'], { env }), 0);
+  expectExit(await cli(home, ['take', 'emu', '--run', 'b'], { env }), 0);
   writeFileSync(join(home, 'inventory.yaml'), 'devices: [');
+  for (const [word, run] of [['port:19000', 'b'], ['phone', 'c']] as const) expectExit(await cli(home, ['give', word, '--run', run], { env }), 4);
   for (const words of [['port:19000'], ['phone'], ['port', 'port'], []]) expectExit(await cli(home, ['give', ...words, '--run', 'a'], { env }), 0);
-  assert.deepEqual(await resources(home, env), []);
+  assert.deepEqual(await resources(home, env), ['emu']);
 });
 
 // The name a pin adds to a listed device: the lease keeps the listed id.

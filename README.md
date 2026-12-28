@@ -208,8 +208,9 @@ lease is held, it keeps the old name: the device stays busy for others, `devices
 the new name. `dibs env` and `dibs run` name its device by the id that the device has now, not the device that got the old id.
 If you rename the id of a device you hold and take it again, you hold it under both ids, and dibs shuts it down only after you give both back.
 If you move the id to another device and take it again, one lease holds both devices, and its give shuts down each that dibs booted.
-If an id that another owner holds moves to a device you hold, you can still take that device again. When your lease has an old id of the
-device as its name, the take answers with a second lease, named by the udid, AVD name or serial: give both back.
+If an id that another owner holds moves to a device you hold, you can still take that device again, and `give` of that id gives back your
+lease. When your lease has an old id of the device as its name, the take answers with a second lease, named by the udid, AVD name or serial:
+give both back, as a `give` of the moved id does.
 
 A class takes the first free match: your own lease, then a free device dibs booted, then a shut-down device, newest iOS
 runtime first. A device someone booted without a lease is skipped; `dibs adopt` leases it. A class matches simulators and emulators only; lease a
@@ -271,7 +272,8 @@ that nothing uses the device, then `dibs give --force <resource>`. A lease of a 
 once that process has exited and so has the command of the run.
 
 `give` takes a resource by the name `dibs list` shows and, for a device, by every name `take` accepts: its id, pinned id,
-udid, AVD name or serial.
+udid, AVD name or serial. When `dibs list` shows a name for the lease of another owner, and `inventory.yaml` now has that id on a device you
+hold, `give` means your lease. With `--force` and no owner it means the lease that `dibs list` shows under that name.
 
 `give` also takes the other words of a `take`: a class, `tag:<name>`, `a|b`, `port` and `port+4000`. Such a word means only leases of
 the owner that gives them back. `--force` without `--run`, `--checkout` or `--human` has no owner, so it needs the device or port

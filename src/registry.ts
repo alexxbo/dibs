@@ -423,7 +423,7 @@ export const heldByOther = (db: DatabaseSync, owner: Owner, name: string): Lease
   db.prepare('SELECT leases.* FROM leases LEFT JOIN leased_devices USING (resource) WHERE coalesce(key, resource) = ? AND NOT (owner_type = ? AND owner_id = ?)').get(name, owner.type, owner.id) as Lease | undefined;
 // The devices recorded with a lease: none for a port, for a listed phone without a serial, and for a lease of an older dibs until
 // dropMovedNames finds a device booted under its name.
-export const recordedDevices = (db: DatabaseSync, resource: string): string[] =>
+const recordedDevices = (db: DatabaseSync, resource: string): string[] =>
   (db.prepare('SELECT key FROM leased_devices WHERE resource = ?').all(resource) as { key: string }[]).map((r) => r.key);
 // The leases that LEASED_DEVICES has for a device, whatever their names.
 const recordedOn = (db: DatabaseSync, d: Device) =>
@@ -1017,7 +1017,8 @@ export async function takeWaiting(
 }
 
 // Owner gives back its own leases; no resources means all of them (the `if: always()` step of a run).
-// `force` is the human releasing a lease of an unknown owner when its owner cannot give it back.
+// `force` is the human releasing a lease of an unknown owner when its owner cannot give it back. Without an owner, a name that dibs list shows
+// means that lease, also when the id has moved to a device under another lease.
 // An id that holds no lease is an error and nothing is released: a typo must not pass for success.
 // `namesOf`: every name of the devices a word names or matches. A lease is found by the devices recorded with it, since its name can stand for
 // another device by now, and by its own name only when it has none recorded.
@@ -1050,13 +1051,17 @@ export function give(db: DatabaseSync, owner: Owner | null, resources: string[],
         const above = PORT_PLUS.exec(word)?.[1];
         return own.filter((l) => l.resource.startsWith('port:') && l.base_port === (above === undefined ? null : Number(l.resource.slice(5)) - Number(above)));
       };
-      // The stored name first. One device can be leased under two names (a pin added over a listed device): then the caller's own.
+      // The stored name first. When another owner has that lease, the id can have moved to a device of the caller: then the caller's own, as dibs
+      // save finds it. Only inventory.yaml tells that, and a broken one must not stop the give of a port, or of a caller that holds no device.
+      // One device can be leased under two names (a pin added over a listed device): then the caller's own too.
+      const holdsDevice = !!owner && holdings(db, owner).length > 0;
       const found = resources.map((r) => {
         const stored = get.get(r) as Lease | undefined;
         if (!stored && isChoice(r)) return choose(r);
-        const all = stored ? [stored] : matches(r);
+        if (stored && (mine(stored) || !holdsDevice || r.startsWith('port:'))) return [stored];
+        const all = matches(r);
         const own = all.filter(mine);
-        return own.length ? own : all;
+        return own.length ? own : stored ? [stored] : all;
       });
       const unknown = resources.filter((_, i) => !found[i]!.length);
       if (unknown.length) {
