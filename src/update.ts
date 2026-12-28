@@ -154,7 +154,7 @@ export function afterCommand(home: string, say: boolean): void {
     if (!existsSync(home) || ownVersion() === '0.0.0-dev') return;
     const s = read(home);
     if (!s) return;
-    // The variables stop this call from asking, not a downloaded release from being switched on.
+    // The variables stop this call from asking and from switching to what auto left waiting, not to what a person asked for.
     const mode = process.env.CI || process.env.DIBS_NO_UPDATE_CHECK ? 'off' : modeOf(s);
     try {
       // Also with off: what a person asked dibs update for since then still arrives.

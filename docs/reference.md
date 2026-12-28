@@ -126,10 +126,10 @@ release changes how some commands behave.
 Only a terminal gets the lines: none appear when stderr is a pipe or a file, or after a command that failed. stdout, the error
 JSON and exit codes are the same with and without them.
 
-`dibs update off` stops the request, the lines and the automatic install, and `dibs update notify` turns the lines on again.
-`DIBS_NO_UPDATE_CHECK=1` does the same as `off` for one call or shell. Neither cancels a release that already waits because of
-this variable or `CI`: the call still switches to it. With `CI` set, and in a build from source, dibs never
-asks. The mode and the last check are in `update.json` in the [home folder](../SECURITY.md#scope).
+`dibs update off` stops the request, the lines and the automatic install, and cancels a release that waits.
+`dibs update notify` turns the lines on again. `DIBS_NO_UPDATE_CHECK=1` stops the request and the automatic install for one
+call or shell, and cancels nothing: such a call still switches to a release that you asked for with `dibs update`, not to one
+that waits because of `auto`. With `CI` set, and in a build from source, dibs never asks. The mode and the last check are in `update.json` in the [home folder](../SECURITY.md#scope).
 
 ## Updating
 
