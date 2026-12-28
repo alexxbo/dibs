@@ -1,8 +1,11 @@
 #!/usr/bin/env node
 // PreToolUse hook for Bash. Denies a command that boots, creates, clones, shuts down, erases or deletes a simulator, or
-// starts or kills an emulator, and names `dibs take --boot` instead. It reads only. A missing dibs or unreadable input lets the command run.
+// starts or kills an emulator, and names `dibs take --boot` instead. It reads only. A Mac where dibs was never set up or unreadable input lets
+// the command run.
 import { execFileSync } from 'node:child_process';
-import { basename } from 'node:path';
+import { statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, join, resolve } from 'node:path';
 
 const chunks = [];
 for await (const c of process.stdin) chunks.push(c);
@@ -87,17 +90,40 @@ function offences(line) {
 const found = offences(command);
 if (found.length === 0) process.exit(0);
 
-// Without dibs on this machine there is nothing to enforce. `--help` reads nothing and needs no registry.
+const cwd = input.cwd || process.cwd();
+let missing = '';
+// `--help` reads nothing and needs no registry.
 try {
-  execFileSync('dibs', ['--help'], { cwd: input.cwd || process.cwd(), timeout: 15_000, stdio: 'ignore' });
+  execFileSync('dibs', ['--help'], { cwd, timeout: 15_000, stdio: 'ignore' });
 } catch (e) {
-  if (e.code === 'ENOENT') process.exit(0);
+  if (e.code === 'ENOENT') missing = withoutCommand();
+}
+
+// Homebrew removes the command while it upgrades dibs and leaves the registry, so there is nothing to enforce only on a Mac
+// that has neither. The registry also stays after an uninstall, so the message says how to end the refusals. The PATH of this
+// hook can lack a dibs that the shell of the agent finds, so the message lets the agent look for itself.
+function withoutCommand() {
+  // The same lookup as in src/cli.ts.
+  const registry = resolve(cwd, process.env.DIBS_HOME ?? process.env.MACHINE_HOME ?? join(homedir(), '.machine'), 'leases.db');
+  try {
+    statSync(registry);
+  } catch (e) {
+    // Any other error hides a registry that can be there.
+    if (e.code === 'ENOENT') process.exit(0);
+  }
+  return (
+    `This hook finds no \`dibs\` command now, but the registry of dibs is on this Mac (${registry}): an upgrade can be running, and the leases still hold. ` +
+    'If your shell finds no `dibs` either, wait one minute and run your dibs command again, up to five times; until it works, use only the devices that dibs already gave you. ' +
+    'If the fifth try finds none, stop and tell the developer: `brew install alexxbo/tap/dibs` brings the command back, and if they removed dibs on purpose, ' +
+    `deleting ${registry} ends these refusals. Leave both to the developer. `
+  );
 }
 
 // Booting and shutting down are dibs's job, which records each boot, counts it against the cap and shuts it down again;
 // by hand it is denied even for a device the worktree holds.
 const reason =
   `dibs boots and shuts down the simulators and emulators of this Mac, so do not run ${found.join(', ')} yourself. ` +
+  missing +
   'Run `dibs take ios:iphone --boot` (or android:phone --boot, add --headless for an emulator without a window, or a device id) ' +
   'and then `dibs env` for the udid, serial and ports; use only those. If you already hold the device and it is shut down, run the same take again. ' +
   'Never create, erase or delete a device. If another agent may share your git worktree, or outside one, pass your own literal --run <id> to take, env and give. ' +

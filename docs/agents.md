@@ -27,13 +27,19 @@ It reads the text of the command and nothing else, so it is a guard against a sl
   `|`, `&` or a bracket, or at the start of a line: a commit message, a heredoc, or a search pattern such as
   `grep "simctl boot\|simctl erase"`.
 
-Everything on a machine without `dibs` goes through. The hook runs with `node` from your `PATH`. The Homebrew install of
-`dibs` does not put one there: add `$(brew --prefix node@24)/bin` to your `PATH`, or install Node another way. Without it
-Claude Code reports a hook error and runs the command.
+Everything goes through on a Mac where `dibs` was never set up: one with no `dibs` command and no registry (`leases.db`, see
+[Without the tool](#without-the-tool)). Where only the command is missing, as during a `brew upgrade`, the hook still refuses, and its
+message tells the agent to wait and try again. The hook reads `PATH`, `DIBS_HOME` and `MACHINE_HOME` as Claude Code was started with them.
+
+The hook runs with `node` from your `PATH`. The Homebrew install of `dibs` does not put one there: add
+`$(brew --prefix node@24)/bin` to your `PATH`, or install Node another way. Without it Claude Code reports a hook error and
+runs the command.
 
 ```sh
 claude plugin marketplace add alexxbo/dibs
 claude plugin install dibs-guard@dibs
+claude plugin marketplace update dibs     # these two get a new version; restart Claude Code after them
+claude plugin update dibs-guard@dibs
 claude plugin marketplace remove dibs     # removes the marketplace and the plugin
 ```
 
@@ -81,7 +87,8 @@ A missing command alone does not mean that. `brew upgrade` removes `dibs` while 
 in five measured upgrades, and other agents keep their leases in that time. The sign that `dibs` is set up is its registry,
 `leases.db` in `$DIBS_HOME`, else `$MACHINE_HOME`, else `~/.machine`. Where that file exists, the skill tells the agent to wait
 a minute and try again, up to five times, and then to stop and tell you, without a device. When you uninstall
-`dibs`, run `dibs skill remove` first and delete that file, or agents keep waiting for the command and scripts keep stopping.
+`dibs`, run `dibs skill remove` first and delete that file, or agents keep waiting for the command, scripts keep stopping and the
+[hook](#claude-code-hook-optional) keeps refusing.
 
 The fallback contract: the selector names stay the same, so a note such as `ios:iphone` or `android:phone` in a project
 still says what kind of device it wants, and the device is the one the developer names. Exit 2 means busy, and it

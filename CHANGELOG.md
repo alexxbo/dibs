@@ -29,6 +29,10 @@ All notable changes to this project are documented here. The format follows
   seconds. When the shell finds no `dibs`, the agent now looks for the registry (`leases.db`). If it is there, the agent waits and tries
   again, and stops without a device if the command stays missing. It uses a device without a lease only where there is no registry. The project
   script in `docs/agents.md` now stops in the same case. Run `dibs skill install` to get the new skill.
+- The `dibs-guard` hook for Claude Code (0.2.1) also refuses a boot, shutdown or erase by hand while Homebrew upgrades `dibs`. Before, it let
+  every command through while the `dibs` command was missing. It is now silent only on a Mac that has no registry (`leases.db`) either. After you
+  uninstall `dibs`, delete that file to end the refusals; the message names it. Run `claude plugin marketplace update dibs` and then
+  `claude plugin update dibs-guard@dibs` to get it.
 
 ## [0.4.2] - 2026-12-28
 
