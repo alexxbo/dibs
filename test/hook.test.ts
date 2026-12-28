@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cliPath, INVENTORY_YAML, scratch, stubTools } from './helpers.ts';
@@ -108,9 +108,9 @@ test('the hook denies booting a held device by hand and points at take --boot', 
 });
 
 // Source: the task goal's fallback contract: without the tool, the plain commands keep working.
-test('the hook allows everything on a machine without dibs, and on input it cannot read', async () => {
+test('the hook allows everything on a Mac where dibs was never set up, and on input it cannot read', async () => {
   const w = world();
-  const bare = { PATH: '/usr/bin:/bin' };
+  const bare = { PATH: '/usr/bin:/bin', HOME: scratch('dibs fake home ') };
   assert.equal(denied(await hook(bare, w.tree, 'xcrun simctl boot ABC-123')), 'allow');
   const p = spawn(process.execPath, [guard], { env: w.tools.env, stdio: ['pipe', 'pipe', 'ignore'] });
   let out = '';
@@ -118,6 +118,37 @@ test('the hook allows everything on a machine without dibs, and on input it cann
   p.stdin.end('not json');
   assert.equal(await new Promise((r) => p.on('close', r)), 0);
   assert.equal(out, '', 'a deny would print JSON');
+});
+
+// Source: the task goal, "refuses a hand boot, erase or shutdown of a simulator or emulator also while Homebrew upgrades dibs, and stays silent
+// on a Mac where dibs was never set up": an upgrade removes the command, not the registry.
+for (const variables of [[], ['DIBS_HOME'], ['MACHINE_HOME'], ['DIBS_HOME', 'MACHINE_HOME']])
+  test(`without the dibs command the hook refuses only while dibs has a registry in ${variables.join(' before ') || 'the default home'}`, async () => {
+    const homes = Object.fromEntries(variables.map((v) => [v, scratch()]));
+    const env = { ...stubTools({}).env, HOME: scratch('dibs fake home '), ...homes };
+    const registry = join(homes.DIBS_HOME ?? homes.MACHINE_HOME ?? join(env.HOME, '.machine'), 'leases.db');
+    const tree = scratch('dibs worktree ');
+    const boot = 'xcrun simctl boot ABC-123';
+    assert.equal(denied(await hook(env, tree, boot)), 'allow', 'dibs was never set up');
+    execFileSync(process.execPath, ['--disable-warning=ExperimentalWarning', cliPath, 'list'], { env, stdio: 'ignore' }); // makes the registry
+    for (const c of [boot, 'xcrun simctl shutdown all', 'xcrun simctl erase ABC-123', 'emulator -avd Pixel_8', 'adb -s emulator-5554 emu kill'])
+      assert.equal(denied(await hook(env, tree, c)), 'deny', c);
+    assert.equal(denied(await hook(env, tree, 'xcrun simctl list -j')), 'allow', 'a read');
+    // Source: the task's cost to weigh: the registry stays after dibs is uninstalled, so the message must say how to end the refusals.
+    const reason = JSON.parse((await hook(env, tree, boot)).out).hookSpecificOutput.permissionDecisionReason;
+    assert.ok(reason.includes(`deleting ${registry} ends these refusals`), reason);
+    assert.match(reason, /brew install alexxbo\/tap\/dibs/);
+    rmSync(registry);
+    assert.equal(denied(await hook(env, tree, boot)), 'allow', 'after the way out');
+  });
+
+// Source: the skill: of all errors on the registry, only "No such file or directory" means that dibs was never set up.
+test('without the dibs command the hook refuses when it cannot look at the registry', async () => {
+  const home = scratch();
+  chmodSync(home, 0o000);
+  const r = await hook({ PATH: '/usr/bin:/bin', HOME: scratch('dibs fake home '), DIBS_HOME: home }, scratch(), 'xcrun simctl boot ABC-123');
+  chmodSync(home, 0o755);
+  assert.equal(denied(r), 'deny');
 });
 
 test('the plugin manifests name the hook the hook file runs', () => {

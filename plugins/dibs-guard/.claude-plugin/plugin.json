@@ -1,6 +1,6 @@
 {
   "name": "dibs-guard",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Claude Code hook: denies simctl boot, create, clone, shutdown, erase and delete, emulator -avd and adb emu kill, and names dibs take.",
   "author": { "name": "alexxbo" },
   "license": "MIT",
