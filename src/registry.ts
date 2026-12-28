@@ -933,10 +933,11 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
     }
     // A device dibs booted that is held again is no longer idle.
     for (const d of sims) {
-      // A holder's own mark stays when it takes the device again without --boot: another call of it may be restarting it now.
+      // A holder's own mark stays when it takes the device again without --boot: another call of it may be restarting it now. The next holder
+      // keeps the device as it runs. The mark of a restart does not tell whether the boot before it had finished, so it becomes CHECK_DUE.
       const was = rows.find((r) => r.key === simKey(d))?.due;
       const restart = (heldAs.get(d.id)!.length > 0 && was === RESTART_DUE) || plan?.targets.some((t) => t.restart && t.key === simKey(d));
-      const unchecked = was === CHECK_DUE || (was === 1 && booted.has(simKey(d)!));
+      const unchecked = was === CHECK_DUE || was === RESTART_DUE || (was === 1 && booted.has(simKey(d)!));
       const due = restart ? RESTART_DUE : unchecked ? CHECK_DUE : 0;
       db.prepare('UPDATE booted SET idle_since = NULL, due = CASE due WHEN ? THEN due ELSE ? END, resource = ? WHERE key = ?').run(START_DUE, due, d.id, simKey(d)!);
     }
@@ -1223,9 +1224,10 @@ export function adopt(db: DatabaseSync, inv: Inventory, owner: Owner, id: string
     const adopted = insertLease(db, { resource: name, owner_type: owner.type, owner_id: owner.id, note: 'adopted', taken_at: deps.now(), base_port: null }, deps);
     noteDevice(db, name, key);
     // Adopted as it runs: a restart left due would end the owner's work, and a shutdown left due or an old idle time would cut short
-    // the idle time that starts at its give. The record takes the lease's name, or reap finds no lease on a device pinned after its boot.
+    // the idle time that starts at its give. Neither mark tells whether the device has booted, so CHECK_DUE takes its place.
+    // The record takes the lease's name, or reap finds no lease on a device pinned after its boot.
     // Under a lease the owner has already, the record stays with that one: another call of the owner may be restarting the device.
-    if (!l) db.prepare('UPDATE booted SET idle_since = NULL, due = CASE WHEN due IN (1, ?) THEN ? ELSE 0 END, resource = ? WHERE key = ?').run(CHECK_DUE, CHECK_DUE, name, key);
+    if (!l) db.prepare('UPDATE booted SET idle_since = NULL, due = CASE WHEN due IN (1, ?, ?) THEN ? ELSE 0 END, resource = ? WHERE key = ?').run(RESTART_DUE, CHECK_DUE, CHECK_DUE, name, key);
     return adopted;
   });
 }

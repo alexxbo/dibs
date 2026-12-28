@@ -108,6 +108,29 @@ test('after a boot that no call has seen finish', { concurrency: true }, async (
       assert.deepEqual(emulatorSteps(m), steps);
     })),
 
+    // Source: after two killed calls and three owners in a row, a `take --boot` exited 0 with an emulator that had not finished booting.
+    ...(['take', 'adopt'] as const).map((verb) => t.test(`the first boot and the next owner's restart of an emulator were killed: the owner after them gets it by dibs ${verb}, and a later take --boot waits until it has booted`, async () => {
+      const m = machine();
+      const asked = () => count(m, /getprop/);
+      m.tools.set('still-booting.txt');
+      await killedBoot(m, 'Pixel_10', () => asked() > 0);
+      expectExit(await m.dibs(['give', '--run', 'a', '--keep-booted']), 0);
+      m.tools.set('kill-caller.txt');
+      expectExit(await m.dibs(['take', 'Pixel_10', '--boot', '--run', 'b']), -1);
+      off(m, 'kill-caller.txt');
+      expectExit(await m.dibs(['give', '--run', 'b', '--keep-booted']), 0);
+      expectExit(await m.dibs([verb, 'Pixel_10', '--run', 'c']), 0);
+      age(m);
+      const before = asked();
+      const next = m.dibs(['take', 'Pixel_10', '--boot', '--run', 'c']);
+      await until('the call asks whether it has booted', () => asked() > before);
+      off(m, 'still-booting.txt');
+      const r = await next;
+      expectExit(r, 0);
+      assert.deepEqual(json(r).booted, EMULATOR);
+      assert.equal(count(m, /^emulator -avd/), 1);
+    })),
+
     // Source: README, a call that fails shuts down only what no other call of the owner uses.
     t.test('a dibs run uses the simulator under its old id: a take --boot of the new id that waits in vain leaves it running', async (t) => {
       const m = await killedSimulator('phone', `pin: {phone: ${SE}}\n`);

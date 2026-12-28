@@ -30,8 +30,8 @@ export const RESTART_DUE = 2;
 export const START_DUE = 3;
 
 // `due` of a device whose boot no call has seen to finish: from the start of that boot, so that a dibs killed during it leaves the mark, and of
-// one that a take or an adopt got although its shutdown had failed. Its holder keeps it as it runs, so no reap ends it, but `take --boot`
-// answers with it only once it has booted. The mark stays until then, whoever holds the device.
+// one that a take or an adopt got although its shutdown had failed or the restart for the holder before was still due. Its holder keeps it as
+// it runs, so no reap ends it, but `take --boot` answers with it only once it has booted. The mark stays until then, whoever holds the device.
 export const CHECK_DUE = 4;
 
 // `simctl` reads these two words as many devices at once, so a row of leases.db with one as its key is no record of a device: dibs never

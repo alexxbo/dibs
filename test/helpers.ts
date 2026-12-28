@@ -256,7 +256,8 @@ export function stubDiscovery(o: { simctl: unknown; capabilities: Record<string,
 // listed after a kill, silent on its console, as a real one does for about 1500, and longer while its process runs on), slow-exit.txt
 // (ms its process runs on after a SIGTERM or a kill; a real one takes about 2000 after a kill), fail-adb.txt (adb exits 1), hold-listing.txt (while it exists, a started emulator runs but neither adb nor its ports show it), fail-load.txt and silent-load.txt (a saved state that exists does not load, or the emulator
 // starts without saying it loaded one), refuse-save.txt (what the console answers to a save), fail-delete.txt (the udid or runtime id that simctl cannot delete), hold-shutdown.txt (while it exists, a
-// shutdown or a kill does not answer and the device runs on) and hold.txt (xcrun and emulator commands, one per line, that do not answer until their
+// shutdown or a kill does not answer and the device runs on), kill-caller.txt (an emulator kill sends SIGKILL to the dibs that asks and ends
+// nothing) and hold.txt (xcrun and emulator commands, one per line, that do not answer until their
 // line is gone; an xcrun one is named without `xcrun`), boot-raced.txt (a simctl boot boots the simulator and answers 149, already booted,
 // as when another call won the race) and shutdown-already.txt (a simctl shutdown answers with the code in the file and changes nothing,
 // as for a simulator that is shut down already). Every call is appended to calls.log before it is held.
@@ -317,7 +318,7 @@ else if (args[0] === '-s') {
   }
   else if (args[2] === 'emu' && args[3] === 'avd') console.log(name + '\\nOK');
   // An emulator listed only by a test's emus.json has no recorded process: its id reads as 0, which means adb's whole process group.
-  else if (args[2] === 'emu' && args[3] === 'kill') { heldShutdown(); const pid = Number(read('pid-' + serial + '.txt')); try { if (pid) process.kill(pid, 'SIGTERM'); } catch {} if (has('slow-end.txt')) fs.writeFileSync(state + '/ending-' + serial + '.txt', String(Date.now() + Number(read('slow-end.txt')))); else { delete e[serial]; saveEmus(e); } console.log('OK: killing emulator, bye bye'); }
+  else if (args[2] === 'emu' && args[3] === 'kill') { if (has('kill-caller.txt')) { process.kill(process.ppid, 'SIGKILL'); process.exit(1); } heldShutdown(); const pid = Number(read('pid-' + serial + '.txt')); try { if (pid) process.kill(pid, 'SIGTERM'); } catch {} if (has('slow-end.txt')) fs.writeFileSync(state + '/ending-' + serial + '.txt', String(Date.now() + Number(read('slow-end.txt')))); else { delete e[serial]; saveEmus(e); } console.log('OK: killing emulator, bye bye'); }
   else process.exit(1);
 } else process.exit(1);
 `);

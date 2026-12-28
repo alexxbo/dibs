@@ -423,8 +423,8 @@ When a boot fails and the shutdown after it fails too, a lease that its owner ha
 or `reap`, of any owner, then tries the shutdown again under that lease.
 
 A device can also run on although no call has seen its boot finish: when that shutdown fails as well, when dibs got SIGKILL during the boot,
-or when another call of the owner got the device before the boot failed. `take --boot` then waits until the device has booted, however long
-ago the boot began. When that takes longer than `limits.boot_timeout_sec`, it exits 13 and shuts the device down, unless another call of the
+when another call of the owner got the device before the boot failed, or when a `take --boot` ended before it restarted an emulator and the
+next holder got that one without `--boot`. `take --boot` then waits until the device has booted, however long ago the boot began. When that takes longer than `limits.boot_timeout_sec`, it exits 13 and shuts the device down, unless another call of the
 owner uses it; the next `take --boot` boots it again. A `take` without `--boot` and an `adopt` answer with the device as it runs, and `reap`
 leaves it to its holder.
 
