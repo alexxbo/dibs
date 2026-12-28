@@ -37,8 +37,8 @@ Gate: `npm test`, `npm run typecheck`, `npm run build`.
 - Tests never touch real devices. Never call `xcrun simctl boot`, `shutdown`, `erase` or `adb` against the real machine
   from a test. Inject `booted` and `listening` sets through `Deps`, or use `type: physical` inventory entries, which
   skip the simulator check.
-- `cli()` in `test/helpers.ts` puts stand-in `xcrun`, `adb` and `lsof` scripts first on `PATH`, which know no booted device
-  and no used port, so no probe reads the real machine. A test whose answer depends on what a probe sees passes its own
+- `cli()` in `test/helpers.ts` puts stand-in `xcrun`, `adb`, `lsof` and `sandbox-exec` scripts first on `PATH`, which know no booted
+  device, no used port and no sandbox, so no probe reads the real machine. A test whose answer depends on what a probe sees passes its own
   (`stubTools`), and one that starts dibs without `cli()` puts them on `PATH` itself. A test of discovery also needs
   `plutil` and `emulator` stand-ins that answer with recorded output: use `stubDiscovery`, and keep `ANDROID_HOME` and
   `ANDROID_AVD_HOME` in the scratch home (`cli()` does).
