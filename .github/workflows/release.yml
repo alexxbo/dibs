@@ -42,6 +42,8 @@ jobs:
           homebrew=false
           if [[ "$VERSION" != *-* && "$GITHUB_REPOSITORY" == alexxbo/dibs ]]; then homebrew=true; fi
           echo "homebrew=$homebrew" >> "$GITHUB_OUTPUT"
+      - name: Version rule
+        run: scripts/check-version.sh "$VERSION"
       - run: npm ci
       - name: Tests and typecheck
         run: |

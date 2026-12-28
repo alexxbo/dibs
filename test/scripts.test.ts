@@ -414,3 +414,38 @@ test('workflows: every action is pinned to a commit and no checkout keeps the to
     if (s.uses!.startsWith('actions/checkout@')) assert.equal(s.with?.['persist-credentials'], false, s.uses);
   }
 });
+
+// The version rule of a release, run as the workflow runs it, in a repository that has released 0.4.2.
+function versionRule(version: string, { section = '### Fixed', schema = '4' } = {}) {
+  const dir = scratch('dibs rule ');
+  mkdirSync(join(dir, 'scripts'));
+  mkdirSync(join(dir, 'src'));
+  for (const s of ['check-version.sh', 'release-notes.sh']) copyFileSync(join(root, 'scripts', s), join(dir, 'scripts', s));
+  const env = { PATH: process.env.PATH, HOME: dir, GIT_CONFIG_NOSYSTEM: '1' };
+  const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: dir, env });
+  const registry = readFileSync(join(root, 'src/registry.ts'), 'utf8');
+  const withSchema = (n: string) => writeFileSync(join(dir, 'src/registry.ts'), registry.replace(/^(const SCHEMA_VERSION = )\d+;/m, `$1${n};`));
+  git('init', '-q');
+  withSchema('4');
+  git('add', '.');
+  git('commit', '-q', '-m', 'released');
+  // A higher release of another line and a pre-release must not be taken for the one before.
+  for (const tag of ['v0.4.2', 'v0.6.0', 'v0.4.3-rc.1']) git('tag', tag);
+  withSchema(schema);
+  writeFileSync(join(dir, 'CHANGELOG.md'), `## [${version}] - 2027-01-02\n\n${section}\n\n- An entry.\n\n## [0.4.2] - 2026-12-28\n\n### Changed\n\n- Older.\n`);
+  return bash(step('release', 'Version rule'), { cwd: dir, env: { ...env, VERSION: version } });
+}
+
+// Source: spec of DIBS-343: the release refuses a tag that raises only the third number when its CHANGELOG section has
+// Changed or Removed, or SCHEMA_VERSION differs.
+test('release: a change of what commands do cannot go out under a new third number', () => {
+  for (const [version, change] of [['0.4.3', { section: '### Changed' }], ['0.4.3', { section: '### Removed' }], ['0.4.3', { schema: '5' }], ['0.4.3-rc.2', { section: '### Changed' }]] as const) {
+    const r = versionRule(version, change);
+    assert.equal(r.status, 1, `${version} ${JSON.stringify(change)}: ${r.stderr}`);
+    assert.match(r.stderr, /raise the second number/);
+  }
+  for (const [version, change] of [['0.4.3', {}], ['0.4.3', { section: '### Added' }], ['0.5.0', { section: '### Changed', schema: '5' }], ['1.0.0', { section: '### Removed' }]] as const) {
+    const r = versionRule(version, change);
+    assert.equal(r.status, 0, `${version} ${JSON.stringify(change)}: ${r.stderr}`);
+  }
+});

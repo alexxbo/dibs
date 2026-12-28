@@ -1,7 +1,7 @@
 import { parseArgs } from 'node:util';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { loadInventory, type Inventory } from './inventory.ts';
 import { buildCatalog, deviceKeys, deviceSelectors, isClassSelector, isGroupSelector, namesOf, platformsOf, recordKey, resolve, taggedAs } from './catalog.ts';
 import { discoverEach, firstPlatforms, realIo } from './discover.ts';
@@ -19,6 +19,7 @@ import { doctor } from './doctor.ts';
 import { envSh, envVars, namesIn, ownerEnv, sharedNames, upper, type OwnerEnv } from './env.ts';
 import { disk, runInPool, slots } from './pools.ts';
 import { skill, staleSkills } from './skill.ts';
+import { afterCommand, ownVersion, setMode, updateStatus } from './update.ts';
 import { hasState, noteRestored, restoresAs, save, startMode } from './saved.ts';
 
 const USAGE = `dibs — leases and pools of this machine
@@ -39,6 +40,7 @@ const USAGE = `dibs — leases and pools of this machine
   dibs prune
   dibs disk [--path <dir>]
   dibs skill install|remove [--dry-run]   write or delete the agent skill in ~/.agents/skills/dibs and ~/.claude/skills/dibs
+  dibs update notify|off       say on stderr that a newer dibs is out (the default), or never ask
   dibs --version
 
 owner is --run <id>, --checkout <path> or --human. With none, the owner is the root of the git worktree you are in
@@ -85,6 +87,8 @@ Exit: 0 ok, 1 usage or error, 2 busy, 3 not a known device or a class with no ma
 15 the emulator did not save its state.
 \`run\` otherwise exits with the command's code.
 A skill folder that differs from the shipped one is moved to $DIBS_HOME/skill-backups first.
+Once a day dibs reads the newest version from its Homebrew formula on GitHub, and tells a terminal when yours is older.
+dibs update off or DIBS_NO_UPDATE_CHECK=1 stops it; CI and a build from source never ask.
 Home: $DIBS_HOME, else $MACHINE_HOME, else ~/.machine (leases.db, inventory.yaml, optional).`;
 
 const OWNER = ['run', 'checkout', 'human'];
@@ -105,6 +109,7 @@ const FLAGS = {
   prune: [],
   disk: ['path'],
   skill: ['dry-run'],
+  update: [],
 } satisfies Record<string, string[]>;
 
 // The commands that read no word after their name. The others judge their words themselves.
@@ -112,6 +117,8 @@ const WORDLESS = new Set(['env', 'reap', 'list', 'devices', 'doctor', 'prune', '
 
 // These flags of run act only on the slot of --pool or on the leases of --take.
 const RUN_NEEDS = [['timeout', 'pool'], ['wait', 'take'], ['note', 'take'], ['boot', 'take'], ['keep-booted', 'take']] as const;
+
+const homeDir = (): string => process.env.DIBS_HOME ?? process.env.MACHINE_HOME ?? join(homedir(), '.machine');
 
 const isCommand = (cmd: string): cmd is keyof typeof FLAGS => Object.hasOwn(FLAGS, cmd);
 
@@ -164,8 +171,7 @@ async function main(argv: string[]): Promise<number> {
   });
   const [cmd, ...rest] = positionals;
   if (values.version) {
-    // src/ and dist/ both sit one folder below package.json.
-    console.log(JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version);
+    console.log(ownVersion());
     return 0;
   }
   if (values.help || !cmd) {
@@ -184,7 +190,7 @@ async function main(argv: string[]): Promise<number> {
   // Resolved on demand: reading commands must not fail for lack of an owner.
   const owner = (mayBeGone = false) => resolveOwner(values, process.cwd(), process.ppid, mayBeGone, () => runOwner(deps));
 
-  const home = process.env.DIBS_HOME ?? process.env.MACHINE_HOME ?? join(homedir(), '.machine');
+  const home = homeDir();
   const inventory = () => loadInventory(join(home, 'inventory.yaml'));
   // The inventory with its device list filled by discovery. Discovery runs only when the answer needs it: not for
   // `port`, not for a listed (old-style) inventory unless a selector is a class or a tag, and a class-only call
@@ -484,6 +490,15 @@ async function main(argv: string[]): Promise<number> {
     return 0;
   }
 
+  if (cmd === 'update') {
+    const [mode, ...extra] = rest;
+    if (mode === 'auto' && !extra.length) throw new Error('this dibs cannot update itself yet: dibs update notify keeps the line about a new version, off stops the check');
+    if ((mode !== 'notify' && mode !== 'off') || extra.length) throw new Error('update needs notify or off');
+    setMode(home, mode);
+    out({ mode });
+    return 0;
+  }
+
   const db = openRegistry(home);
   // The devices an owner holds, each by a name that `resolve` finds.
   const heldBy = (o: Owner) => holdings(db, o).map((h) => h.key ?? h.resource);
@@ -696,7 +711,8 @@ async function main(argv: string[]): Promise<number> {
         report.findings.push(...staleSkills().map((target) => ({
           kind: 'stale-skill' as const, message: `the agent skill in ${target} differs from the one this dibs ships; dibs skill install refreshes it`, detail: { target },
         })));
-        out(report);
+        // A field beside the findings: a newer release is not a fault of this Mac, so it leaves the exit code alone.
+        out({ ...report, update: updateStatus(home) });
         return report.findings.length ? EXIT['doctor-findings'] : 0;
       }
       case 'prune':
@@ -720,3 +736,5 @@ try {
   console.error(JSON.stringify({ error, message: err.message, detail: (err as MachineError).detail }));
   process.exitCode = err instanceof MachineError ? EXIT[err.code] : err instanceof Interrupted ? err.exit : 1;
 }
+// Not after dibs update: the answer to `off` must not be followed by a request.
+if (process.argv[2] !== 'update') afterCommand(homeDir(), process.exitCode === 0);

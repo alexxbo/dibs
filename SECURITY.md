@@ -17,7 +17,15 @@ reproduce. You can expect a first answer within a week. Fixes ship in a new rele
 ## Scope
 
 dibs keeps a registry file, `leases.db`, in its home folder (`$DIBS_HOME`, `$MACHINE_HOME` or `~/.machine`), and reads
-an `inventory.yaml` next to it. It writes `emulator-<avd>.log` and `skill-backups` there too.
+an `inventory.yaml` next to it. It writes `emulator-<avd>.log`, `skill-backups`, `update.json` and the two locks
+`update.lock` and `update-check.lock` there too.
+
+What it sends over the network: once a day, one `GET` of
+`https://raw.githubusercontent.com/alexxbo/homebrew-tap/main/Formula/dibs.rb` with the User-Agent `dibs`, from a
+separate process after a command has answered. GitHub sees your IP address. dibs sends no version, name or device.
+It takes only the version number from the answer and downloads and installs nothing. `dibs update off` or
+`DIBS_NO_UPDATE_CHECK=1` stops the request; with `CI` set and in a build from source there is none. The `adb`, `emulator`
+and Xcode tools that dibs runs have their own network use.
 
 What it runs:
 

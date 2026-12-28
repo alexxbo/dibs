@@ -17,6 +17,8 @@ dibs is a macOS CLI (Node.js 24+, TypeScript compiled to `dist/`, command entry 
   `adb`) and listening ports (`lsof`); a probe that cannot answer is an error.
 - `src/skill.ts` — `dibs skill install|remove`. `skills/dibs/SKILL.md` — the agent skill it writes, with
   `skills/dibs/expo.md`, the Expo and React Native recipe that it links (both ship in the npm package). `.claude-plugin/marketplace.json` and `plugins/dibs-guard` — the optional Claude Code hook plugin.
+- `src/update.ts` — the daily look for a newer dibs in a detached process, its `update.json` and locks, the line a
+  terminal gets, `dibs update notify|off` and the `update` field of `doctor`.
 - `src/interrupt.ts` — what a signal does to a `take --boot`, and to a `run --take` before its command starts.
 - `src/boot.ts` — boot and shutdown of a device, console ports. `src/lifecycle.ts` — the table of devices dibs booted,
   the cap and memory budget, idle `reap`. `src/hygiene.ts` — `doctor`'s read of unavailable simulators and unusable
@@ -25,11 +27,12 @@ dibs is a macOS CLI (Node.js 24+, TypeScript compiled to `dist/`, command entry 
   updates the page that states it. "README" in a test comment means `README.md` and `docs/`.
 - `test/` — `node:test` files run directly from the sources; `test/exit-when-written.ts` — loaded by `npm test` into the
   runner and each test file's process, so that none ends before its results are written out;
-  `scripts/` — release notes, the Homebrew formula bump, its install check (GitHub runners only) and npm's `prepare`;
+  `scripts/` — release notes, the version rule (`check-version.sh`), the Homebrew formula bump, its install check (GitHub runners only) and npm's `prepare`;
   `packaging/dibs.rb` — the formula seed the release workflow copies into the tap on every stable release.
 - `.github/workflows` — `ci.yml` (tests, typecheck, build, packed install), `formula.yml` (installs the formula on a
   pull request that changes the packaging), `release.yml` (a `v*` tag on `main` publishes a release with the npm
-  tarball; for a stable version it then installs the formula and pushes it to `alexxbo/homebrew-tap` over the
+  tarball, unless only its third number grew while the release has *Changed* or *Removed* entries or a new
+  `SCHEMA_VERSION`; for a stable version it then installs the formula and pushes it to `alexxbo/homebrew-tap` over the
   `TAP_DEPLOY_KEY` secret) and `rerun.yml` (reruns a CI, formula or release run whose failed jobs got no machine from
   GitHub).
 

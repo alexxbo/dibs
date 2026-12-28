@@ -50,10 +50,12 @@ const matches = (target: string, shipped: string): boolean => {
   }
 };
 
+// A link or a file in the place of the skill folder counts: the person put something there.
+export const installedSkills = (): string[] => targets().map((t) => t.dir).filter(present);
+
 // The installed folders that lack something of the shipped skill, as after an upgrade. A folder that does not exist was
 // never installed. Extra files, such as Finder's .DS_Store, make no skill old.
-export const staleSkills = (): string[] => targets().map((t) => t.dir).filter((dir) => {
-  if (!present(dir)) return false;
+export const staleSkills = (): string[] => installedSkills().filter((dir) => {
   try {
     const installed = tree(dir);
     return [...tree(shippedSkill)].some(([file, text]) => installed.get(file) !== text);
