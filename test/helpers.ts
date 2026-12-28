@@ -76,6 +76,9 @@ export function cliHome(yaml = INVENTORY_YAML) {
 const NOTHING_LISTENS = ['lsof: Internet address not located: TCP', 'lsof: TCP state not located: LISTEN'];
 export const LSOF_NONE = `case " $* " in *" -V "*) printf '%s\\n' ${NOTHING_LISTENS.map((l) => `'${l}'`).join(' ')} ;; esac\nexit 1\n`;
 
+// Outside a sandbox, also when the suite runs in one: sandbox-exec starts the command after the profile.
+const NO_SANDBOX = 'shift 2\nexec "$@"\n';
+
 export type Run = { code: number; stdout: string; stderr: string };
 type CliOptions = { env?: Record<string, string>; cwd?: string; detached?: boolean; spawned?: (p: ChildProcess) => void; preload?: string };
 
@@ -164,8 +167,7 @@ export function stubTools(o: { iosBooted?: string[]; androidBooted?: Record<stri
   // No listening port on the stand-in machine: a real listener on 19000 must not change a test's answer.
   writeFileSync(join(bin, 'lsof'), `#!/bin/sh\n${LSOF_NONE}`);
   chmodSync(join(bin, 'lsof'), 0o755);
-  // Outside a sandbox, also when the suite runs in one: it starts the command after the profile.
-  writeFileSync(join(bin, 'sandbox-exec'), '#!/bin/sh\nshift 2\nexec "$@"\n');
+  writeFileSync(join(bin, 'sandbox-exec'), `#!/bin/sh\n${NO_SANDBOX}`);
   chmodSync(join(bin, 'sandbox-exec'), 0o755);
   return { bin, env: { PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin` } };
 }
@@ -232,6 +234,7 @@ export function stubDiscovery(o: { simctl: unknown; capabilities: Record<string,
   sh('adb', `echo "adb $*" >> "${log}"\nif [ "$1" = devices ]; then cat "${dir}/adb.txt"; exit 0; fi\nexit 1\n`);
   sh('emulator', `echo "emulator $*" >> "${log}"\n[ "$1" = "-list-avds" ] && cat "${dir}/avds.txt"\n`);
   sh('lsof', LSOF_NONE);
+  sh('sandbox-exec', NO_SANDBOX);
   return { bin, log, env: { PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin`, ANDROID_HOME: join(bin, 'no-sdk'), ANDROID_SDK_ROOT: join(bin, 'no-sdk') } };
 }
 

@@ -45,11 +45,11 @@ test('the stand-in adb delists an emulator with no recorded process and does not
   assert.deepEqual(m.emus(), {});
 });
 
-// A test that names no stand-ins must not ask the xcrun, adb and lsof of the machine.
+// A test that names no stand-ins must not ask the xcrun, adb, lsof and sandbox-exec of the machine.
 test('a dibs call of a test finds stand-in tools and not those on the PATH of the test run, unless the test names a PATH', async () => {
   const bin = scratch('dibs machine ');
   const ran = join(bin, 'ran');
-  for (const tool of ['xcrun', 'adb', 'lsof']) writeFileSync(join(bin, tool), `#!/bin/sh\necho ${tool} >> "${ran}"\nexit 2\n`, { mode: 0o755 });
+  for (const tool of ['xcrun', 'adb', 'lsof', 'sandbox-exec']) writeFileSync(join(bin, tool), `#!/bin/sh\necho ${tool} >> "${ran}"\nexit 2\n`, { mode: 0o755 });
   const before = process.env.PATH;
   const PATH = `${bin}:${before}`;
   process.env.PATH = PATH;

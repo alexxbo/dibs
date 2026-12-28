@@ -93,7 +93,7 @@ test('CLI: dibs starts no tool while it holds the registry lock, but for the kil
   const log = join(bin, 'tools.log');
   writeFileSync(log, '');
   // dibs does not wait for an emulator it starts (-avd), so that one can meet a later transaction of the same call.
-  for (const tool of ['xcrun', 'adb', 'lsof', 'ps', 'emulator', 'launchctl']) {
+  for (const tool of ['xcrun', 'adb', 'lsof', 'sandbox-exec', 'ps', 'emulator', 'launchctl']) {
     const real = tool === 'ps' ? '/bin/ps' : join(m.tools.bin, tool);
     const locked = `/usr/bin/sqlite3 -cmd '.timeout 0' "${join(m.home, 'leases.db')}" 'BEGIN IMMEDIATE' 2>&1`;
     writeFileSync(join(bin, tool), `#!/bin/sh\n[ "$1" = -avd ] && exec "${real}" "$@"\ncase "$(${locked})" in "") s=free ;; *locked*) s=locked ;; *) s=unknown ;; esac\necho "$s ${tool} $*" >> "${log}"\nexec "${real}" "$@"\n`, { mode: 0o755 });
@@ -124,7 +124,7 @@ test('CLI: dibs starts no tool while it holds the registry lock, but for the kil
 
   const seen = readFileSync(log, 'utf8').trim().split('\n');
   assert.deepEqual(seen.filter((l) => !l.startsWith('free ')), ['locked adb -s emulator-5554 emu kill']);
-  for (const asked of [/^free ps /, /^free lsof /, /^free adb .*avd name/, /^free xcrun simctl list/, /^free adb .*emu kill/]) assert.ok(seen.some((l) => asked.test(l)), String(asked));
+  for (const asked of [/^free ps /, /^free lsof /, /^free sandbox-exec /, /^free adb .*avd name/, /^free xcrun simctl list/, /^free adb .*emu kill/]) assert.ok(seen.some((l) => asked.test(l)), String(asked));
 });
 
 // Holds the write lock of the registries until `during` returns.
