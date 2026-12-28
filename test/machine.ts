@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openRegistry } from '../src/registry.ts';
-import { cli, expectExit, json, scratch, stubLifecycle } from './helpers.ts';
+import { cli, expectExit, json, scratch, SLOW_TOOLS, stubLifecycle } from './helpers.ts';
 
 export const fixture = (name: string) => readFileSync(fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url)), 'utf8');
 export const SE = '7DFC7024-088F-46B6-80D2-15216D206FA6';
@@ -36,7 +36,7 @@ export function machine(inventory = '', o: { aqua?: boolean; runtimes?: unknown;
     runtimes: o.runtimes,
   });
   const env = { ...tools.env, ANDROID_AVD_HOME: join(home, 'avd') };
-  const dibs = (args: string[], more: Record<string, string> = {}) => cli(home, args, { env: { ...env, ...more } });
+  const dibs = (args: string[], more: Record<string, string> = {}) => cli(home, args, { env: { ...env, ...more }, preload: SLOW_TOOLS });
   return { home, tools, dibs };
 }
 export const calls = (m: ReturnType<typeof machine>, re: RegExp) => m.tools.callLog().split('\n').filter((l) => re.test(l));

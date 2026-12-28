@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import { RESTART_DUE } from '../src/lifecycle.ts';
 import { openRegistry } from '../src/registry.ts';
 import { clocked, doomedWorktree, errorJson, expectExit, json, until } from './helpers.ts';
@@ -59,6 +59,24 @@ test('a take --boot whose owner is gone and whose emulator the next holder resta
 
 const portWaiters = (m: ReturnType<typeof machine>) => new Set(readFileSync(join(m.tools.state, 'lsof-callers.txt'), 'utf8').trim().split('\n')).size;
 
+// Starts a take --boot that restarts the left-running phone and answers once it has ended the old emulator and waits for its port, which that
+// emulator keeps. Its limit for that wait does not run out before `startClock`.
+const waitingForPort = async (m: ReturnType<typeof machine>, t: TestContext, args: string[]) => {
+  m.tools.set('listening.txt', '5554\n');
+  const call = clocked(m.home, args, { env: m.tools.env });
+  // A call that gives up on the old emulator changes this mark, and its cleanup then ends the emulator all the same.
+  const restarting = openRegistry(m.home).prepare("SELECT 1 FROM booted WHERE key = 'Pixel_10' AND due = ?");
+  const waits = until('the first call has ended the old emulator and waits for its port', () => !('emulator-5554' in m.tools.emus()) && !!restarting.get(RESTART_DUE));
+  await Promise.race([waits, call.ended.then((r) => assert.fail(`the first call ended before it waited for the port: exit ${r.code} ${r.stderr}`))]);
+  call.stopClock();
+  t.after(call.startClock);
+  return call;
+};
+const leasedBy = (m: ReturnType<typeof machine>, run: string) => {
+  const leased = openRegistry(m.home).prepare('SELECT 1 FROM leases WHERE owner_id = ?');
+  return () => !!leased.get(run);
+};
+
 // How a take --boot loses its leases to a later call while it still runs. Source of the second way: a caller that cancelled a slow take and
 // tried again under the same owner; the first call's failure deleted the lease the second had just printed.
 const LOST = [
@@ -102,20 +120,12 @@ for (const lost of LOST) {
   test(`a take --boot ${lost.how} leaves both emulators to the next holder, who restarts the one and starts the other that call had only recorded`, async (t) => {
     const m = machine(LONG_BOOTS);
     await leftRunning(m);
-    m.tools.set('listening.txt', '5554\n'); // the ended emulator keeps its port, so the first call waits for it
     const devices = ['Pixel_10', 'Medium_Tablet', SE];
-    const a = clocked(m.home, ['take', ...devices, '--boot', ...lost.first(m)], { env: m.tools.env });
-    const db = openRegistry(m.home);
-    // A first call that gives up on the old emulator changes this mark, and its cleanup then ends the emulator all the same.
-    const restarting = db.prepare("SELECT 1 FROM booted WHERE key = 'Pixel_10' AND due = ?");
-    await until('the first call has ended the old emulator and waits for its port', () => !('emulator-5554' in m.tools.emus()) && !!restarting.get(RESTART_DUE));
-    a.stopClock();
-    t.after(a.startClock);
+    const a = await waitingForPort(m, t, ['take', ...devices, '--boot', ...lost.first(m)]);
     strangerOn(m, 5556); // the port the first call has recorded for the tablet
     await lost.between(m);
     const b = m.dibs(['take', ...devices, '--boot', '--run', 'b']);
-    const leased = db.prepare("SELECT 1 FROM leases WHERE owner_id = 'b'");
-    await Promise.race([until('the next holder has leased the devices', () => !!leased.get()), b]);
+    await Promise.race([until('the next holder has leased the devices', leasedBy(m, 'b')), b]);
     a.startClock(); // a first call that has not seen by now that its lease is gone waits for the port until its own limit
     expectExit(await a.ended, 13);
     assert.match(errorJson(await a.ended).message, /its lease is gone/); // not a time-out on the port it still waits for
@@ -161,19 +171,19 @@ test('a take --boot whose owner is gone and that stops before the next holder ha
   assert.deepEqual(calls(m, /simctl shutdown/), []);
 });
 
-test('a take --boot whose owner is gone and that stops before the next holder has leased its left-running emulator leaves the restart to that holder', async () => {
+test('a take --boot whose owner is gone and that stops before the next holder has leased its left-running emulator leaves the restart to that holder', async (t) => {
   const m = machine();
   await leftRunning(m);
-  m.tools.set('listening.txt', '5554\n'); // the ended emulator keeps its port
-  const before = portWaiters(m);
   const owner = doomedWorktree(m.home);
-  const a = m.dibs(['take', 'Pixel_10', '--boot', '--checkout', owner.path]);
-  await until('the first call waits for the port', () => portWaiters(m) === before + 1);
+  const a = await waitingForPort(m, t, ['take', 'Pixel_10', '--boot', '--checkout', owner.path]);
   owner.remove();
   const b = await nextTake(m, 'Pixel_10');
-  expectExit(await a, 13);
+  a.startClock();
+  expectExit(await a.ended, 13);
+  assert.match(errorJson(await a.ended).message, /its lease is gone/); // not a time-out on the port it still waits for
   b.release();
-  await until('the next holder asks for the port', () => portWaiters(m) === before + 2);
+  // Not once it has asked for the port: a holder that has lost the record of the old emulator asks too, to find another port for the new one.
+  await until('the next holder has leased the phone', leasedBy(m, 'b'));
   m.tools.set('listening.txt');
   expectExit(await b.ended, 0);
   assert.deepEqual(m.tools.emus(), { 'emulator-5554': 'Pixel_10' });
