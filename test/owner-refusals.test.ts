@@ -125,12 +125,12 @@ test('a git that is hung, missing or points at a removed git folder is an error 
   }
 });
 
-// Source: audit findings leases-2 and docs-2: outside git the README's project script read an empty simulator id.
+// Source: audit findings leases-2 and docs-2: outside git the documented project script read an empty simulator id.
 const fixture = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8');
 for (const shell of ['/bin/sh', '/bin/bash', '/bin/zsh']) {
-  test(`the README project script, outside git under ${shell}, reads the leased simulator and gives it back`, async () => {
-    const readme = readFileSync(fileURLToPath(new URL('../README.md', import.meta.url)), 'utf8');
-    const script = readme.split('```sh\n').find((b) => b.startsWith('if command -v dibs'))!.split('\n```')[0]!;
+  test(`the documented project script, outside git under ${shell}, reads the leased simulator and gives it back`, async () => {
+    const page = readFileSync(fileURLToPath(new URL('../docs/agents.md', import.meta.url)), 'utf8');
+    const script = page.split('```sh\n').find((b) => b.startsWith('if command -v dibs'))!.split('\n```')[0]!;
     assert.ok(existsSync(shell));
     const tools = stubLifecycle({
       simctl: JSON.parse(fixture('simctl-list.json')),
