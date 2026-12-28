@@ -432,8 +432,8 @@ async function main(argv: string[]): Promise<number> {
         .filter((r) => !rows.some((x) => x.key === r.key) && !leased.get(r.resource, r.key, r.key));
       for (const r of orphans) claimForShutdown(db, r, deps.now());
       for (const r of rows) {
-        // A start this call planned and never made goes also when its own lease is gone: a take of the owner by another id of the device has
-        // moved the record to its lease, and a give of that one would end what someone has booted by hand since.
+        // A start this call planned and never made goes now and not with its lease, or the cap would count it as a boot in progress. Also when
+        // this call has no lease on it any more: a take of the owner by another id of the device has moved the record to its lease.
         if (r.due === START_DUE ? plan.rows.some((p) => same(r, p)) : !mine(r).length && ending.includes(r)) db.prepare('DELETE FROM booted WHERE key = ?').run(r.key);
         else if (ending.includes(r)) db.prepare('UPDATE booted SET due = 1 WHERE key = ?').run(r.key);
       }

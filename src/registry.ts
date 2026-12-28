@@ -358,8 +358,6 @@ export function sweep(db: DatabaseSync, deps: Pick<Deps, 'pathExists' | 'process
   const gone = deadLeases(db, deps, ends);
   const del = db.prepare('DELETE FROM leases WHERE resource = ?');
   for (const l of gone) del.run(l.resource);
-  // A recorded device that no call has started is started only under its lease. Left behind, its row would pass for a device dibs booted.
-  db.prepare('DELETE FROM booted WHERE due = ? AND resource NOT IN (SELECT resource FROM leases)').run(START_DUE);
   renameRecords(db);
   // A device dibs booted for a dead owner keeps running; its idle time starts when the lease is swept.
   markIdle(db, gone.map((l) => l.resource), deps.now?.() ?? new Date().toISOString());
@@ -368,14 +366,16 @@ export function sweep(db: DatabaseSync, deps: Pick<Deps, 'pathExists' | 'process
 
 // A boot record has the name of one lease, and a give or a reap asks only whether that name is leased. An owner that renamed the id of a
 // device it holds and took it again holds it under both names. When the lease that names the record ends first, the record takes the name of
-// the other one, or the device is shut down under its owner. The holder of that lease has not left the device, so no idle time runs. A device
-// that no call has started was recorded for the ended lease only, so its record goes. One whose shutdown has begun (due 1) keeps its name:
-// under a leased one a give would not claim it.
+// the other one, or the device is shut down under its owner. The holder of that lease has not left the device, so no idle time runs. The
+// record of a device whose shutdown has begun (due 1) keeps its name: under a leased one a give would not claim it.
+// A device that no call has started was recorded for the ended lease only, so its record goes: a call that got SIGKILL cannot take it back, and
+// a give would end the device if someone has started it by hand since.
 // Runs in the transaction that deletes the leases, before anything looks a record up by its name.
 function renameRecords(db: DatabaseSync): void {
-  const held = 'resource NOT IN (SELECT resource FROM leases) AND key IN (SELECT key FROM leased_devices)';
-  db.prepare(`DELETE FROM booted WHERE due = ? AND ${held}`).run(START_DUE);
-  db.prepare(`UPDATE booted SET idle_since = NULL, resource = (SELECT resource FROM leased_devices WHERE key = booted.key) WHERE due <> 1 AND ${held}`).run();
+  const ended = 'resource NOT IN (SELECT resource FROM leases)';
+  db.prepare(`DELETE FROM booted WHERE due = ? AND ${ended}`).run(START_DUE);
+  db.prepare(`UPDATE booted SET idle_since = NULL, resource = (SELECT resource FROM leased_devices WHERE key = booted.key)
+    WHERE due <> 1 AND ${ended} AND key IN (SELECT key FROM leased_devices)`).run();
 }
 
 // An id of inventory.yaml can move to another device and be leased for that one while the record of the first device still has it as its name.
@@ -1215,10 +1215,11 @@ export function adopt(db: DatabaseSync, inv: Inventory, owner: Owner, id: string
     const adopted = insertLease(db, { resource: name, owner_type: owner.type, owner_id: owner.id, note: 'adopted', taken_at: deps.now(), base_port: null }, deps);
     noteDevice(db, name, key);
     // Adopted as it runs: a restart left due would end the owner's work, and a shutdown left due or an old idle time would cut short
-    // the idle time that starts at its give. Neither mark tells whether the device has booted, so CHECK_DUE takes its place.
+    // the idle time that starts at its give. Neither mark tells whether the device has booted, so CHECK_DUE takes its place. That of a start no
+    // call has made stays, as in a take: without it a give would end the device as one that dibs booted.
     // The record takes the lease's name, or reap finds no lease on a device pinned after its boot.
     // Under a lease the owner has already, the record stays with that one: another call of the owner may be restarting the device.
-    if (!l) db.prepare('UPDATE booted SET idle_since = NULL, due = CASE WHEN due IN (1, ?, ?) THEN ? ELSE 0 END, resource = ? WHERE key = ?').run(RESTART_DUE, CHECK_DUE, CHECK_DUE, name, key);
+    if (!l) db.prepare('UPDATE booted SET idle_since = NULL, due = CASE WHEN due IN (0, ?) THEN due ELSE ? END, resource = ? WHERE key = ?').run(START_DUE, CHECK_DUE, name, key);
     return adopted;
   });
 }

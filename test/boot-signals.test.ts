@@ -441,12 +441,16 @@ test('a call that ends before its devices are ready, while another call of its o
         assert.deepEqual([await m.leases(), m.tools.booted()], [[['tab', 'a']], []]);
       })),
 
-    // Source: the ask that a device someone starts by hand, after the first call failed without starting it, stays on when its owner gives back the
-    // lease it has by a new id, as it does when the id stays the same. The start that never came stayed on record, and the give ended the device.
+    // Source: the ask that a device someone starts by hand, after the first call failed or got SIGKILL without starting it, stays on when its owner
+    // gives back the lease it has, by the same id or a new one, and that dibs asks no tool to shut down a device that no dibs call has started.
+    // The start that never came stayed on record, and the give ended the device.
     ...([
       ['SIGTERM', 'a new id', renameDevices, 'warm-sim'],
+      ['SIGKILL', 'the same id', () => {}, 'sim'],
+      ['SIGKILL', 'a new id', renameDevices, 'warm-sim'],
       ['its lease is given back', 'a new id', renameDevices, 'warm-sim'],
       ['its lease is given back', 'the id of another owner', swapIds, 'tab'],
+      ['the last give comes', 'the same id', () => {}, 'sim'],
     ] as const).map(([end, what, move, id]) =>
       t.test(`${end} before it starts a simulator that a take was answered with under ${what}: a give leaves the simulator on when someone has started it by hand`, async () => {
         const m = machine();
@@ -455,13 +459,15 @@ test('a call that ends before its devices are ready, while another call of its o
         move(m);
         expectExit(await m.dibs('take', id, '--run', 'x'), 0);
         if (end === 'SIGTERM') interrupted(await first.signal('SIGTERM'), 143);
-        else {
+        else if (end === 'SIGKILL') await first.signal('SIGKILL');
+        else if (end === 'its lease is given back') {
           expectExit(await m.dibs('give', 'sim', '--run', 'x'), 0);
           emulatorReady(m);
           expectExit(await first.ended, 13);
         }
         m.tools.set('ios-booted.txt', SIM);
         expectExit(await m.dibs('give', '--run', 'x'), 0);
+        if (end === 'the last give comes') expectExit(await first.ended, 13);
         assert.deepEqual([await m.leases(), m.tools.booted()], [[['tab', 'a']], [SIM]]);
       })),
 

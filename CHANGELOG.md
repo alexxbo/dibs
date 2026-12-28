@@ -11,6 +11,11 @@ All notable changes to this project are documented here. The format follows
 - `dibs env` and `dibs run` name a cabled Android phone that you hold and that `devices:` lists by its serial as the id, without a `serial`
   field, also when you took it by a tag or before you changed its id to the serial. Before, `dibs env` did not list the phone in these
   two cases, and neither `dibs env --format sh` nor the command of a `dibs run` that took something else had a `DIBS_DEVICE_` variable for it.
+- `dibs give` and the end of a `dibs run` no longer shut down a device that no dibs call has started. When your own `take --boot` or
+  `run --take --boot` got SIGKILL, or still waited for another device, before it had started a device, a device that someone then started by
+  hand was shut down when you gave your leases back. It now stays on, also after you renamed its id in `inventory.yaml` and took or adopted
+  it again. The `shutdown` list in the JSON of `give` no longer names a device whose boot was planned and never started: before, it had an
+  entry for that device whether it ran or not.
 
 ## [0.4.2] - 2026-12-28
 
