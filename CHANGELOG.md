@@ -28,9 +28,10 @@ All notable changes to this project are documented here. The format follows
   another person or agent could be using it. If you hold that device itself, you still get it. The message names it by its udid or AVD name,
   because the id is still the name of your lease of the first device. Your lease of dibs 0.3.0 or older that has no device on record still
   counts as one of the device that has its name now.
-- A device whose id you rename or move to another device's id in `inventory.yaml` before your own `take --boot` has started it, and that you
-  then take again, stays on when that first call starts it and then fails or gets a signal, as with an unchanged id. Before, the first call
-  shut it down under the second lease.
+- If you rename the id of a device in `inventory.yaml`, or give it the id of another device, while your own `take --boot` still runs, and
+  you then take the device again, it stays on when one of these calls fails or gets a signal while you still hold it, as with an unchanged
+  id. Before, the call that failed shut the device down under the other lease, also an emulator that had started before the rename and did
+  not boot in time.
 
 ## [0.4.1] - 2026-12-28
 
