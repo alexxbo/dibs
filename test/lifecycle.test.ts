@@ -549,24 +549,55 @@ test('after its id changed places with the one of another owner, an adopt of an 
 
 // Source: README, take --boot restarts an emulator its last holder left running. After an id had moved to such an emulator in inventory.yaml,
 // the owner that held the id for another device got it as it ran, with the apps of the run that had left it. dibs 0.3.0 recorded no device.
-for (const by of ['this dibs', 'dibs 0.3.0']) {
-  test(`a take --boot of an id that moved restarts the emulator another run left there, once, when the owner's lease is one of ${by}`, () => {
-    const { db, deps } = setup();
-    const [a, b] = [{ type: 'run', id: 'a' }, { type: 'run', id: 'b' }] as const;
-    takeAndStart(db, b, ['pixel-emu-2'], deps);
-    afterGive(db, give(db, b, [], false), true, deps.now());
-    takeAndStart(db, a, ['pixel-emu'], { ...deps, booted: () => new Set(['pixel_avd_2']) });
-    if (by === 'dibs 0.3.0') db.exec('DELETE FROM leased_devices');
-    const both = { ...deps, booted: () => new Set(['pixel_avd', 'pixel_avd_2']) };
+// A listed id can be the AVD name of the emulator it moves to: the lease of the other device then has a name of this one.
+const avdNamed = (avd: string) => ({ ...inv, devices: inv.devices.filter((d) => d.avd === avd).map((d) => ({ ...d, id: 'pixel_avd_2' })) });
+const leftByB = () => {
+  const { db, deps } = setup();
+  const [a, b] = [{ type: 'run', id: 'a' }, { type: 'run', id: 'b' }] as const;
+  takeAndStart(db, b, ['pixel-emu-2'], deps);
+  afterGive(db, give(db, b, [], false), true, deps.now());
+  const running = (...avds: string[]) => ({ ...deps, booted: () => new Set(avds) });
+  return { db, a, one: running('pixel_avd_2'), both: running('pixel_avd', 'pixel_avd_2') };
+};
+const LEFT = { platform: 'android', key: 'pixel_avd_2', serial: 'emulator-5554', port: 5554 };
+for (const [when, id, before, after, recorded] of [
+  ["the owner's lease is one of this dibs", 'pixel-emu', inv, exchanged, true],
+  ["the owner's lease is one of dibs 0.3.0", 'pixel-emu', inv, exchanged, false],
+  ['the id is the AVD name of that emulator', 'pixel_avd_2', avdNamed('pixel_avd'), avdNamed('pixel_avd_2'), true],
+] as const) {
+  test(`a take --boot of an id that moved restarts the emulator another run left there, once, when ${when}`, () => {
+    const { db, a, one, both } = leftByB();
+    takeAndStart(db, a, [id], one, before);
+    if (!recorded) db.exec('DELETE FROM leased_devices');
     const [first, retry] = [plan(), plan()];
-    const target = { resource: 'pixel-emu', platform: 'android', key: 'pixel_avd_2', serial: 'emulator-5554', port: 5554 };
-    take(db, exchanged, a, ['pixel-emu'], null, both, first);
-    assert.deepEqual(first.targets, [{ ...target, restart: true }]);
+    take(db, after, a, [id], null, both, first);
+    assert.deepEqual(first.targets, [{ ...LEFT, resource: id, restart: true }]);
     db.exec('UPDATE booted SET due = 0'); // the restart has begun
-    take(db, exchanged, a, ['pixel-emu'], null, both, retry);
-    assert.deepEqual(retry.targets, [{ ...target, resume: true }]);
+    take(db, after, a, [id], null, both, retry);
+    assert.deepEqual(retry.targets, [{ ...LEFT, resource: id, resume: true }]);
   });
 }
+
+// Source: README, take --saved is busy while another call of the same owner uses the emulator. The call here boots the one the id has moved from.
+test('after an id moved to the emulator with that AVD name, a take --saved is not busy because of a call that boots the one it moved from', () => {
+  const { db, a, one, both } = leftByB();
+  take(db, avdNamed('pixel_avd'), a, ['pixel_avd_2'], null, one, plan({ call: '1:' }));
+  const p = plan({ call: '2:', saved: { mode: 'headless', has: () => true } });
+  take(db, avdNamed('pixel_avd_2'), a, ['pixel_avd_2'], null, both, p);
+  assert.deepEqual(p.targets, [{ ...LEFT, resource: 'pixel_avd_2', restart: true }]);
+});
+
+// Source: README, a device you hold that already runs is left alone. The restart was still due for run b, whose take --boot had been killed. Run a
+// got the emulator as it ran, and its later take --boot ended the apps it had opened there.
+test('after an id moved to the emulator with that AVD name and its owner took it as it runs, a take --boot of that owner leaves it running', () => {
+  const { db, a, one, both } = leftByB();
+  takeAndStart(db, a, ['pixel_avd_2'], one, avdNamed('pixel_avd'));
+  db.prepare("UPDATE booted SET due = ? WHERE key = 'pixel_avd_2'").run(RESTART_DUE);
+  take(db, avdNamed('pixel_avd_2'), a, ['pixel_avd_2'], null, both);
+  const p = plan();
+  take(db, avdNamed('pixel_avd_2'), a, ['pixel_avd_2'], null, both, p);
+  assert.deepEqual(p.targets, [{ ...LEFT, resource: 'pixel_avd_2', resume: true }]);
+});
 
 // Source: README, a device you hold that already runs is left alone. Up to 0.2.2 dibs recorded no device with a lease, and a take by a pin that
 // was added later gave the boot record the name of the pin, while the lease kept the AVD name.

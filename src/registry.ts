@@ -902,13 +902,14 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
     }
 
     // The names of the leases the owner has on each device: after a rename of its id in inventory.yaml also the one under the old id, which
-    // `mine` does not name. One in `mine` can be for another device only, the one its id has moved from, so it counts only under the AVD name
-    // or udid, which no other device can get. That can be the name of a lease this take has yet to add (answerName): it stands for the one that
-    // leaseOn found. A lease under an id is recorded, by dropMovedNames at the latest, if it holds a device that dibs booted. While a failed
-    // call shuts the device down under such a lease, there is no boot to wait for.
+    // `mine` does not name. One in `mine` can be for another device only, the one its id has moved from, also when it has the AVD name of this
+    // one: a listed id can be that. So the record tells what a lease holds. One without a record counts under the AVD name or udid only: under
+    // an id it has a record, by dropMovedNames at the latest, if it holds a device that dibs booted, but dibs 0.2.2 and older could give the
+    // boot record another name than a lease under the AVD name. While a failed call shuts the device down under such a lease, there is no boot
+    // to wait for.
     const heldAs = new Map(sims.map((d) => {
       const known = recordedOn(db, d).filter((l) => same(l, owner) && !ending(db, l, deps)).map((l) => l.resource);
-      return [d.id, [...new Set([...mine.filter((n) => n === simKey(d)), ...known])]];
+      return [d.id, [...mine.filter((n) => n === simKey(d) && !recordedDevices(db, n).length), ...known]];
     }));
 
     if (saved) {
