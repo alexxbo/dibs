@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-29
+
 ### Added
 
 - dibs says when a newer release is out. Once a day it reads the version in its Homebrew formula on GitHub, after a command has
@@ -16,8 +18,6 @@ All notable changes to this project are documented here. The format follows
   third number, a day after this Mac first saw them. dibs downloads the release into `~/Library/Application Support/dibs`, checks it
   against the sha256 of the Homebrew formula and switches to it while no lease or pool slot is held; `brew list` keeps the installed
   number. It then updates the agent skill folders that nobody edited. The agent skill now tells agents never to run `dibs update`.
-- The release workflow refuses a tag that raises only the third number when the release has *Changed* or *Removed* entries or a new
-  `SCHEMA_VERSION`.
 
 ### Changed
 
