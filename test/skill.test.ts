@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { INVENTORY_YAML, cli, cliHome, cliPath, errorJson, expectExit, json, scratch, stubLifecycle, stubTools } from './helpers.ts';
 
@@ -66,13 +66,36 @@ test("the skill's shared-worktree commands keep two agents of one worktree apart
   assert.deepEqual(await holds('agent-b'), b);
 });
 
+// Source: the task goal, "an example of dibs run --take ios:iphone --boot -- <command>": the line as written must lease, run and give back.
+test("the skill's dibs run example runs its command on a leased simulator and gives it back", async () => {
+  const line = /^dibs run --take .*$/m.exec(readFileSync(shipped, 'utf8'))?.[0] ?? '';
+  const m = stubLifecycle({ simctl: JSON.parse(fixture('simctl-list.json')), capabilities: JSON.parse(fixture('capabilities.json')), xctrace: fixture('xctrace-devices.txt'), avds: [] });
+  writeFileSync(join(m.bin, 'npm'), '#!/bin/sh\necho "$*"\nenv | grep ^DIBS_DEVICE_\n');
+  chmodSync(join(m.bin, 'npm'), 0o755);
+  const home = cliHome(BUDGET);
+  const r = await cli(home, line.split(/\s+/).slice(1), { env: m.env });
+  expectExit(r, 0);
+  // Of the fixture's iPhones on its newest iOS, the first that is shut down.
+  const udid = '0F2816C9-13A9-4464-8CA0-C37A1E18013B';
+  assert.match(r.stdout, /^run e2e$/m);
+  assert.match(r.stdout, new RegExp(`^DIBS_DEVICE_\\w+=${udid}$`, 'm'));
+  assert.ok(m.callLog().split('\n').includes(`xcrun simctl boot ${udid}`), 'the simulator is booted');
+  assert.deepEqual(json(await cli(home, ['list'], { env: m.env })).leases, []);
+});
+
 // Source: the task goal, "skill install writes the folder to ~/.agents/skills/<name> and ~/.claude/skills/<name>".
 test('skill install writes both folders and a second install changes nothing', async () => {
   const [home, h] = [scratch(), scratch('dibs fake home ')];
   const first = await run(home, h, ['install']);
   expectExit(first, 0);
   assert.deepEqual(json(first).skill.map((a: { action: string }) => a.action), ['install', 'install']);
-  for (const d of [agents(h), claude(h)]) assert.equal(readFileSync(join(d, 'SKILL.md'), 'utf8'), readFileSync(shipped, 'utf8'));
+  for (const d of [agents(h), claude(h)]) {
+    assert.equal(readFileSync(join(d, 'SKILL.md'), 'utf8'), readFileSync(shipped, 'utf8'));
+    // Source: the task goal, "SKILL.md keeps a link to expo.md": an agent reads the installed folder, so the link must resolve there.
+    const links = [...readFileSync(join(d, 'SKILL.md'), 'utf8').matchAll(/\]\(([^)#:]+)\)/g)].map((l) => l[1]!);
+    assert.ok(links.includes('expo.md'), 'SKILL.md links the recipe');
+    for (const l of links) assert.ok(existsSync(join(d, l)), `the installed skill lacks ${l}`);
+  }
   assert.deepEqual(json(await run(home, h, ['install'])).skill.map((a: { action: string }) => a.action), ['unchanged', 'unchanged']);
   assert.deepEqual(readdirSync(join(h, '.agents', 'skills')), ['dibs'], 'no temp folder is left');
 });
@@ -173,8 +196,8 @@ test('the launch commands of the skill reach each tool with the leased device an
   const home = cliHome(INVENTORY_YAML + BUDGET);
   const env = { ...m.env, DIBS_HOME: home, MACHINE_HOME: home, ANDROID_AVD_HOME: join(home, 'avd') };
   expectExit(await cli(home, ['take', 'sim', 'emu', 'port', 'port+4000', '--boot', '--headless', '--run', 'a'], { env }), 0);
-  const section = readFileSync(shipped, 'utf8').split('## Launch an Expo or React Native app')[1]!.split('\n## ')[0]!;
-  const commands = [...section.matchAll(/```sh\n([\s\S]*?)```/g)]
+  const recipe = readFileSync(join(dirname(shipped), 'expo.md'), 'utf8');
+  const commands = [...recipe.matchAll(/```sh\n([\s\S]*?)```/g)]
     .flatMap((block) => block[1]!.split('\n'))
     .filter((line) => line && !line.startsWith('#'))
     .map((line) => line.replaceAll('<IOS>', 'SIM').replaceAll('<ANDROID>', 'EMU').replaceAll('<slug>', 'demo').replaceAll('<bundle-id>', 'com.example.demo').replaceAll('<package>', 'com.example.demo'));
