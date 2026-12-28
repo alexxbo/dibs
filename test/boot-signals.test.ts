@@ -471,6 +471,29 @@ test('a call that ends before its devices are ready, while another call of its o
         assert.deepEqual([await m.leases(), m.tools.booted()], [[['tab', 'a']], [SIM]]);
       })),
 
+    // Source: README, the cap counts every booted simulator and emulator. A start that the first call planned and never made is none, but it
+    // counted as a boot in progress while its owner had a lease on the simulator, and a boot that just fits the cap was refused.
+    ...(['SIGTERM', 'its lease is given back after a rename'] as const).map((end) =>
+      t.test(`${end} before it starts a simulator that a take was answered with: the cap does not count that simulator`, async () => {
+        const m = machine();
+        const capped = INVENTORY.replace('limits: {', 'limits: {max_booted: 2, ');
+        setInventory(m, capped);
+        const first = await waitingForEmulator(m, 'take', 'emu', 'sim', '--boot', '--run', 'x');
+        if (end === 'SIGTERM') {
+          expectExit(await m.dibs('take', 'sim', '--run', 'x'), 0);
+          interrupted(await first.signal('SIGTERM'), 143);
+          emulatorReady(m);
+        } else {
+          setInventory(m, capped.replace('id: sim,', 'id: warm-sim,'));
+          expectExit(await m.dibs('take', 'warm-sim', '--run', 'x'), 0);
+          expectExit(await m.dibs('give', 'sim', '--run', 'x'), 0);
+          emulatorReady(m);
+          expectExit(await first.ended, 13);
+        }
+        expectExit(await m.dibs('take', 'emu', 'tab', '--boot', '--run', 'y'), 0);
+        assert.deepEqual([m.tools.booted(), Object.keys(m.tools.emus())], [[OTHER_SIM], [SERIAL]]);
+      })),
+
     // Source: the same ask. The second lease is older than the first call, so only the answer tells that the simulator is in use.
     ...['a take was answered with', 'a dibs run uses'].map((use) =>
       t.test(`SIGTERM: a simulator it starts after ${use} it under its former id stays on, with the lease its owner had under that id`, async () => {
