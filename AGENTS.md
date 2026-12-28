@@ -21,8 +21,9 @@ dibs is a macOS CLI (Node.js 24+, TypeScript compiled to `dist/`, command entry 
 - `src/boot.ts` — boot and shutdown of a device, console ports. `src/lifecycle.ts` — the table of devices dibs booted,
   the cap and memory budget, idle `reap`. `src/hygiene.ts` — `doctor`'s read of unavailable simulators and unusable
   runtime images.
-- `test/` — `node:test` files run directly from the sources; `scripts/` — release notes, the Homebrew formula bump,
-  its install check (GitHub runners only) and npm's `prepare`;
+- `test/` — `node:test` files run directly from the sources; `test/exit-when-written.ts` — loaded by `npm test` into the
+  runner and each test file's process, so that none ends before its results are written out;
+  `scripts/` — release notes, the Homebrew formula bump, its install check (GitHub runners only) and npm's `prepare`;
   `packaging/dibs.rb` — the formula seed the release workflow copies into the tap on every stable release.
 - `.github/workflows` — `ci.yml` (tests, typecheck, build, packed install), `formula.yml` (installs the formula on a
   pull request that changes the packaging), `release.yml` (a `v*` tag on `main` publishes a release with the npm
