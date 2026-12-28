@@ -885,14 +885,7 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
     // look the record up by that name: under a name pinned since, a give would find no device to shut down.
     const nameOf = (n: string) => answerName(db, devices.get(n)!, leaseOf(n));
     const sims = named.map((n) => devices.get(n)!).filter((d) => simKey(d)).map((d) => ({ ...d, id: nameOf(d.id) }));
-    const held: Lease[] = [];
-    const mine: string[] = []; // the devices the owner holds already, by the names in `sims`
-    for (const n of named) {
-      const l = leaseOf(n);
-      if (!l) continue;
-      if (same(l, owner)) mine.push(nameOf(n));
-      else held.push(l);
-    }
+    const held = named.map(leaseOf).filter((l): l is Lease => !!l && !same(l, owner));
     if (held.length) throw new MachineError('busy', `busy: ${held.map(holder).join(', ')}`, held);
 
     for (const d of named.map((n) => devices.get(n)!)) {
@@ -901,16 +894,13 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
       throw new MachineError('booted-without-lease', `${name} is booted without a lease; someone may be using it`, { resource: name });
     }
 
-    // The names of the leases the owner has on each device: after a rename of its id in inventory.yaml also the one under the old id, which
-    // `mine` does not name. One in `mine` can be for another device only, the one its id has moved from, also when it has the AVD name of this
-    // one: a listed id can be that. So the record tells what a lease holds. One without a record counts under the AVD name or udid only: under
+    // The names of the leases by which the owner holds each device, see ownOn. One without a record counts under the AVD name or udid only: under
     // an id it has a record, by dropMovedNames at the latest, if it holds a device that dibs booted, but dibs 0.2.2 and older could give the
-    // boot record another name than a lease under the AVD name. While a failed call shuts the device down under such a lease, there is no boot
-    // to wait for.
-    const heldAs = new Map(sims.map((d) => {
-      const known = recordedOn(db, d).filter((l) => same(l, owner) && !ending(db, l, deps)).map((l) => l.resource);
-      return [d.id, [...mine.filter((n) => n === simKey(d) && !recordedDevices(db, n).length), ...known]];
-    }));
+    // boot record another name than a lease under the AVD name. While a failed call shuts the device down under a lease, there is no boot to
+    // wait for.
+    const heldAs = new Map(sims.map((d) => [
+      d.id, ownOn(d).filter((l) => !ending(db, l, deps) && (l.resource === simKey(d) || recordedDevices(db, l.resource).length > 0)).map((l) => l.resource),
+    ]));
 
     if (saved) {
       for (const d of named.map((n) => devices.get(n)!)) {

@@ -53,7 +53,8 @@ All notable changes to this project are documented here. The format follows
   emulator that its last holder left running, as with any other moved id. Before, you got it as it ran, with the apps of that holder still open.
   `--saved` was busy (exit 2) while another call of yours used the emulator that had the id before. And when the last holder's `take --boot` had
   ended before its own restart, your `take --boot` after a `take` without `--boot` ended the emulator under you. Your lease of dibs
-  0.3.0 or older that has no device on record still counts as one of the emulator that has its name now.
+  0.3.0 or older that has no device on record still counts as one of the emulator that has its name now. An emulator that you took by its AVD
+  name with dibs 0.2.2 or older now also stays on when another id of yours moves to it and you take that id with `--boot`.
 
 ## [0.4.1] - 2026-12-28
 
