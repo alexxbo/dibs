@@ -9,7 +9,7 @@ import { probeDeadline, type Platform } from './devices.ts';
 import { bootedSims, listeningPorts, runningEmulators } from './devices.ts';
 import { EXIT, MachineError } from './errors.ts';
 import { Interrupted, catchSignals, pause, signalsSeen } from './interrupt.ts';
-import { adopt, answerCall, devices, endCall, endRun, give, heldByOther, holdings, holds, leasedSince, list, noteCommand, openCall, openRegistry, passOnSince, prune, realDeps, runEnv, runOwner, startRun, take, takeWaiting, tx, withStarts, type BootPlan, type Deps, type Lease } from './registry.ts';
+import { adopt, answerCall, devices, endCall, endRun, give, heldByOther, holdings, holds, leasedSince, leftToOther, list, noteCommand, openCall, openRegistry, passOnSince, prune, realDeps, runEnv, runOwner, startRun, take, takeWaiting, tx, withStarts, type BootPlan, type Deps, type Lease } from './registry.ts';
 import { bootDevice, endEmulator, endableBySerial, realBootIo, type BootIo, type BootTarget, type EmulatorProcess } from './boot.ts';
 import { CHECK_DUE, RESTART_DUE, START_DUE, afterGive, bootRows, capWarnings, claimBoot, claimForShutdown, dropClaims, emulatorLog, endLeftRunning, noteBooted, reap, rowOf, shutdownRows, thisProcess, type BootRow } from './lifecycle.ts';
 import { simulatorHygiene } from './hygiene.ts';
@@ -385,14 +385,15 @@ async function main(argv: string[]): Promise<number> {
     // Without a lease nothing is ours to end: whoever ended the lease has shut the device down or started its idle time, and a take that has
     // just swept it is about to lease the device. Only a boot cut short goes all the same, or the next take would wait for it. A device
     // the next holder has leased but not restarted still has our booted_at: only the lease tells.
-    // Under a lease the last of the calls that boot ends what was booted for them. A device that an earlier call booted is not theirs, and an
-    // emulator a take restarts is only if they leased it: a retry leaves the mark for the next one. One whose boot an earlier call never saw to
-    // finish is ended by the call that waited for it in vain. Its holder may use it as it runs, so none of these ends it: a signal, a call
-    // beside a dibs run of the owner, and one during which another call of the owner was answered with it.
+    // Under a lease the last of the calls that boot ends what was booted for them, unless the owner uses the device under a lease by another
+    // id. A device that an earlier call booted is not theirs, and an emulator a take restarts is only if they leased it: a retry leaves the
+    // mark for the next one. One whose boot an earlier call never saw to finish is ended by the call that waited for it in vain. Its holder
+    // may use it as it runs, so none of these ends it: a signal, a call beside a dibs run of the owner, and one during which another call of
+    // the owner was answered with it.
     const ends = (r: BootRow): boolean => {
       if (!holds(db, names(r), own)) return same(r, boot?.row) && !leasedSince(db, r.resource, own);
       const open = own.filter((l) => names(r).includes(l.resource)).map((l) => openCall(db, l, call, known)).find(Boolean);
-      if (!open?.last) return false;
+      if (!open?.last || leftToOther(db, r.key, own, call, open.since, known)) return false;
       const waitedFor = r.key === boot?.target.key;
       if (r.due === RESTART_DUE) return open.goes && waitedFor;
       if (r.due !== 0 && r.due !== CHECK_DUE) return false;
@@ -416,7 +417,8 @@ async function main(argv: string[]): Promise<number> {
     // `endable`: whether adb can end the emulator this call was starting. Null when that is not known and decides whether it can stay.
     const release = (endable: boolean | null) => judged(() => {
       const rows = bootRows(db);
-      const stays = !!boot?.proc && holds(db, names(boot.target), own) && !rows.some((r) => same(r, boot?.row) && ends(r));
+      const lost = !!boot && !holds(db, names(boot.target), own);
+      const stays = !!boot?.proc && !lost && !rows.some((r) => same(r, boot?.row) && ends(r));
       if (stays && endable === null) return null;
       const ending = rows.filter((r) => ends(r) || (stays && !endable && same(r, boot?.row)));
       // A plain give early in a boot finds nothing to end and drops the record, while `bootstatus -b` or the emulator goes on booting.
@@ -437,12 +439,12 @@ async function main(argv: string[]): Promise<number> {
       }
       const busy = own.filter((l) => ending.some((r) => names(r).includes(l.resource)));
       free(own.filter((l) => !busy.includes(l)));
-      return { ending: [...ending, ...orphans], busy, orphans };
+      return { ending: [...ending, ...orphans], busy, orphans, lost };
     });
     let endable: boolean | null = null;
-    const { ending, busy, orphans } = release(null) ?? release((endable = await endableBySerial(rowOf(boot!.row!), boot!.proc!, io())))!;
+    const { ending, busy, orphans, lost } = release(null) ?? release((endable = await endableBySerial(rowOf(boot!.row!), boot!.proc!, io())))!;
     // A failed boot ends with its process, whoever has leased the device by now. After a signal that holder may still wait for it.
-    if (boot?.proc && !stop.signal.aborted && !holds(db, names(boot.target), own) && !ending.some((r) => same(r, boot?.row))) boot.proc.kill();
+    if (boot?.proc && !stop.signal.aborted && lost && !ending.some((r) => same(r, boot?.row))) boot.proc.kill();
     // One that exited by itself after it was ready is left to adb: its process id may belong to another program by now.
     const procOf = (r: BootRow) => started.find((s) => same(r, s.row) && (s.proc === boot?.proc || !s.proc.exited()))?.proc;
     const emulators = ending.filter((r) => r.platform === 'android').map((row) => ({ row, proc: procOf(row) }));
