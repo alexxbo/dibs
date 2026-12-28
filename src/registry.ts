@@ -423,11 +423,12 @@ export const heldByOther = (db: DatabaseSync, owner: Owner, name: string): Lease
   db.prepare('SELECT leases.* FROM leases LEFT JOIN leased_devices USING (resource) WHERE coalesce(key, resource) = ? AND NOT (owner_type = ? AND owner_id = ?)').get(name, owner.type, owner.id) as Lease | undefined;
 // The devices recorded with a lease: none for a port, for a listed phone without a serial, and for a lease of an older dibs until
 // dropMovedNames finds a device booted under its name.
-const recordedDevices = (db: DatabaseSync, resource: string): string[] =>
+export const recordedDevices = (db: DatabaseSync, resource: string): string[] =>
   (db.prepare('SELECT key FROM leased_devices WHERE resource = ?').all(resource) as { key: string }[]).map((r) => r.key);
 // The leases that LEASED_DEVICES has for a device, whatever their names.
-const recordedOn = (db: DatabaseSync, d: Device) =>
-  db.prepare('SELECT leases.* FROM leases JOIN leased_devices USING (resource) WHERE key = ? ORDER BY resource').all(keyOf(d) ?? '') as Lease[];
+const leasesOn = (db: DatabaseSync, key: string) =>
+  db.prepare('SELECT leases.* FROM leases JOIN leased_devices USING (resource) WHERE key = ? ORDER BY resource').all(key) as Lease[];
+const recordedOn = (db: DatabaseSync, d: Device) => leasesOn(db, keyOf(d) ?? '');
 // The leases that have a name of `d` as theirs, in the order of deviceKeys.
 const namedOn = (db: DatabaseSync, d: Device): Lease[] => {
   const get = db.prepare('SELECT * FROM leases WHERE resource = ?');
@@ -496,15 +497,25 @@ const openCalls = (db: DatabaseSync, resource: string) => db.prepare('SELECT * F
 const otherCalls = (db: DatabaseSync, resource: string, call: string | undefined, deps: Pick<Deps, 'processStart'>) =>
   openCalls(db, resource).filter((c) => c.call !== call && !processGone(c.call, deps.processStart));
 const boots = (c: OpenCall) => c.since !== 'run';
+// Whether a call has been answered with this lease, or a dibs run uses it. The one of a killed call that never had an answer is not in use.
+const inUse = (db: DatabaseSync, resource: string): boolean => {
+  const calls = openCalls(db, resource);
+  return !calls.length || calls.some((c) => !c.gives || !boots(c));
+};
 // The dibs run or take --boot that took this lease died before it could answer or give it back, and no take has asked for it since.
 // Its command may still run in its own process group, so this alone does not say that the lease is free.
 export const abandoned = (db: DatabaseSync, resource: string, deps: Pick<Deps, 'processStart'>): boolean =>
   openCalls(db, resource).some((c) => c.gives) && !otherCalls(db, resource, undefined, deps).length;
 const marks = (db: DatabaseSync, resource: string) => (db.prepare('SELECT run FROM taken_in_runs WHERE resource = ?').all(resource) as { run: string }[]).map((m) => m.run);
+// The leases that an owner has on the devices of this one by other ids.
+const twins = (db: DatabaseSync, resource: string) =>
+  db.prepare('SELECT * FROM leases WHERE resource <> ? AND resource IN (SELECT resource FROM leased_devices WHERE key IN (SELECT key FROM leased_devices WHERE resource = ?))').all(resource, resource) as Lease[];
 const dropCall = (db: DatabaseSync, resource: string, call: string) => db.prepare('DELETE FROM open_calls WHERE resource = ? AND call = ?').run(resource, call);
 
 // Notes a take on each lease it answers, so that no other call of the owner gives the lease back or ends the device under it. A call that may
-// still end without the lease joins the ones that do; any other take has its answer now.
+// still end without the lease joins the ones that do; any other take has its answer now. A call also joins the ones that boot the device under
+// another id of it: it counts from the same time as they do. A lease on which its owner was answered since then stands, so a call that joins
+// that one never ends the device.
 function noteCall(db: DatabaseSync, leases: Lease[], plan: BootPlan | undefined, now: string, deps: Pick<Deps, 'processStart' | 'runs'>): void {
   for (const l of leases) {
     if (!plan?.call) {
@@ -514,10 +525,25 @@ function noteCall(db: DatabaseSync, leases: Lease[], plan: BootPlan | undefined,
     const others = otherCalls(db, l.resource, plan.call, deps);
     // Killed calls: their leases stand. One that was still to give the lease back stays noted, so that doctor shows the lease once this call ends.
     if (!others.length) db.prepare('DELETE FROM open_calls WHERE resource = ? AND gives = 0').run(l.resource);
-    const gives = others[0]?.gives ?? (plan.created.some((c) => c.resource === l.resource) ? 1 : 0);
-    db.prepare('INSERT OR REPLACE INTO open_calls (resource, call, since, gives) VALUES (?, ?, ?, ?)').run(l.resource, plan.call, others.find(boots)?.since ?? now, gives);
+    const created = plan.created.some((c) => c.resource === l.resource);
+    const joined = twins(db, l.resource).flatMap((t) => otherCalls(db, t.resource, plan.call, deps).filter(boots).map((c) => ({ since: c.since, taken: t.taken_at })));
+    // A lease that had its answer before the calls that boot stands for them all, from when it was taken. A new lease does not get 'never' from
+    // it: its call leaves the device to that lease only while the owner has it (leftToOther). A lease that stands does: the device can have run
+    // for it before these calls, and stays on when the owner gives the other lease back.
+    const [older] = joined.map((c) => (c.since === 'never' ? c.taken : c.since)).sort();
+    const answered = older && (l.taken_at >= older || joined.some((c) => c.since === 'never'));
+    const since = others.find(boots)?.since ?? (answered && !created && inUse(db, l.resource) ? 'never' : older ?? now);
+    db.prepare('INSERT OR REPLACE INTO open_calls (resource, call, since, gives) VALUES (?, ?, ?, ?)').run(l.resource, plan.call, since, others[0]?.gives ?? (created ? 1 : 0));
   }
 }
+
+// The owner is answered with this lease, or starts a command that uses it. A call that boots the device under another id leaves it to a lease
+// that was taken no earlier than its `since` (leftToOther), so for an older lease that time goes back. One whose own lease stands without it
+// ends nothing from now on, as under one id: with an earlier time it could end a device that ran before it.
+const noteUse = (db: DatabaseSync, resource: string) =>
+  db.prepare(`UPDATE open_calls SET since = CASE gives WHEN 1 THEN used.taken_at ELSE 'never' END FROM leases AS used
+    WHERE used.resource = ? AND since >= used.taken_at AND since NOT IN ('never', 'run') AND open_calls.resource <> used.resource
+    AND open_calls.resource IN (SELECT resource FROM leased_devices WHERE key IN (SELECT key FROM leased_devices WHERE resource = used.resource))`).run(resource);
 
 // A call has its answer: the lease stands, with what the open calls have booted under it and what they boot later. The calls stay noted, so
 // that each still sees that another one waits for the device. An answer to the command of a run changes nothing while the lease goes with that
@@ -526,6 +552,7 @@ function answer(db: DatabaseSync, resource: string, deps: Pick<Deps, 'processSta
   const runs = deps.runs ?? [];
   const giving = otherCalls(db, resource, undefined, deps).filter((c) => c.gives);
   db.prepare("UPDATE open_calls SET since = 'never' WHERE resource = ? AND since <> 'run'").run(resource);
+  noteUse(db, resource);
   if (giving.some((c) => !boots(c) && runs.includes(c.call))) return;
   db.prepare('UPDATE open_calls SET gives = 0 WHERE resource = ?').run(resource);
   const mark = (run: string) => db.prepare('INSERT OR IGNORE INTO taken_in_runs (resource, run) VALUES (?, ?)').run(resource, run);
@@ -543,15 +570,22 @@ export function openCall(db: DatabaseSync, l: Lease, call: string, deps: Pick<De
   const own = holds(db, [l.resource], [l]) && openCalls(db, l.resource).find((c) => c.call === call);
   if (!own) return null;
   const others = otherCalls(db, l.resource, call, deps);
-  const twins = db.prepare('SELECT DISTINCT resource FROM leased_devices WHERE resource <> ? AND key IN (SELECT key FROM leased_devices WHERE resource = ?)').all(l.resource, l.resource) as { resource: string }[];
-  const users = [...others, ...twins.flatMap((t) => otherCalls(db, t.resource, call, deps))];
+  const users = [...others, ...twins(db, l.resource).flatMap((t) => otherCalls(db, t.resource, call, deps))];
   return { since: own.since, last: !others.some(boots), alone: users.every((c) => deps.runs?.includes(c.call)), goes: own.gives === 1 && !others.length };
 }
 
-// After a rename of its id in inventory.yaml an owner can hold a device under two leases, each with calls of its own. Only the calls of the
-// lease that names the boot record end the device. So the last call under the other lease (`resource`) passes its `since` on to them, or a
-// device it booted would run on after they have all failed. Calls of one lease share their `since` already. Nothing is passed on while the
-// device may be in use: the lease stands without its calls, a dibs run uses it, or there is a third lease, whose calls are not looked at.
+// Whether a call that fails leaves the device `key` to a lease that its owner has on it by another id than `own`, the leases of this call: another
+// call still boots under that lease, or was answered with it since the calls that boot began (`since`, see noteUse). One that had its answer
+// before that is no reason: the device was not booted for it. Asked when the call fails and not noted before, because the owner can give that
+// lease back until then.
+export const leftToOther = (db: DatabaseSync, key: string, own: Lease[], call: string, since: string, deps: Pick<Deps, 'processStart'>): boolean =>
+  leasesOn(db, key).filter((l) => !own.some((o) => o.resource === l.resource))
+    .some((l) => otherCalls(db, l.resource, call, deps).some(boots) || (l.taken_at >= since && inUse(db, l.resource)));
+
+// After a rename of its id in inventory.yaml an owner can hold a device under two leases, each with calls of its own. The last call under one of
+// them (`resource`) passes its `since` on to the calls of the lease that names the boot record, or a device it booted would run on after they
+// have all failed. Calls of one lease share their `since` already. Nothing is passed on while the device may be in use: the lease stands
+// without its calls, a dibs run uses it, or there is a third lease, whose calls are not looked at.
 export const passOnSince = (db: DatabaseSync, resource: string, since: string): void => {
   db.prepare(`UPDATE open_calls SET since = ? WHERE since > ? AND since <> 'never' AND gives = 1
     AND resource NOT IN (SELECT resource FROM open_calls WHERE since = 'run')
@@ -578,7 +612,10 @@ export function endCall(db: DatabaseSync, leases: Lease[], call: string, deps: P
 // The command of a dibs run starts. Returns the leases that were taken for it, or for calls it shares them with.
 export const startRun = (db: DatabaseSync, leases: Lease[], call: string): Lease[] => tx(db, () => leases.filter((l) => {
   const row = openCalls(db, l.resource).find((c) => c.call === call);
-  if (row) db.prepare("UPDATE open_calls SET since = CASE call WHEN ? THEN 'run' ELSE 'never' END WHERE resource = ? AND since <> 'run'").run(call, l.resource);
+  if (row) {
+    db.prepare("UPDATE open_calls SET since = CASE call WHEN ? THEN 'run' ELSE 'never' END WHERE resource = ? AND since <> 'run'").run(call, l.resource);
+    noteUse(db, l.resource);
+  }
   return row?.gives;
 }));
 
