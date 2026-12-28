@@ -42,6 +42,9 @@ All notable changes to this project are documented here. The format follows
 - When a `take --boot` ends before it restarts an emulator, for example by SIGKILL, and another owner then gets the emulator by an `adopt` or a
   `take` without `--boot`, a later `take --boot` of that owner waits until the emulator has booted, or exits 13. Before, it could exit 0 with
   an emulator that had not finished booting.
+- After you change the `devices:` id of a cabled Android phone to its serial, without a `serial` field, while someone holds the phone, a `take`
+  or `dibs run --take` by another owner exits 2, whether the phone is plugged in or not. Before, the other owner got the phone too, and only a
+  `take` of a tag found it busy, while adb listed it. The holder can still take the phone after a pin that another owner holds has moved to it.
 
 ## [0.4.1] - 2026-12-28
 
