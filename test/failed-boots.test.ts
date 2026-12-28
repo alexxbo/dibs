@@ -129,14 +129,15 @@ test('a retried take --boot of a held emulator that is still booting does not st
 // Source: a take of a simulator and an emulator failed on the simulator; the next take of the emulator started nothing, waited the whole
 // boot timeout and exited 13, because the failed one had recorded that boot.
 test('after a take --boot fails on its first device, the next take --boot of the device it never started boots that device', async () => {
-  const m = machine('limits: {boot_timeout_sec: 10}\n');
+  const m = machine(LONG_BOOTS);
   m.tools.set('fail-boot.txt');
   expectExit(await m.dibs(['take', SE, 'Pixel_10', '--boot', '--run', 'a']), 13);
   assert.deepEqual(calls(m, /^emulator -avd/), []);
+  strangerOn(m, 5554); // the port the failed call had recorded for the emulator
   const b = await m.dibs(['take', 'Pixel_10', '--boot', '--run', 'b']);
   expectExit(b, 0);
-  assert.deepEqual(json(b).booted, [{ resource: 'Pixel_10', platform: 'android', serial: 'emulator-5554' }]);
-  assert.deepEqual(m.tools.emus(), { 'emulator-5554': 'Pixel_10' });
+  assert.deepEqual(json(b).booted, [{ resource: 'Pixel_10', platform: 'android', serial: 'emulator-5556' }]);
+  assert.deepEqual(m.tools.emus(), { 'emulator-5554': 'Someone_Elses_AVD', 'emulator-5556': 'Pixel_10' });
 });
 
 // Source: the same failure, when the next take is of the same owner and comes while the first still boots its first device.
@@ -185,18 +186,21 @@ test('a call that is still probing when another call of its holder fails ends wi
 
 // Source: the same review; the record of an emulator that could not be ended kept the lease with a boot nobody runs any more.
 test('a take --boot that fails gives back the lease of a device another call of its holder failed to boot and could not end', async () => {
-  const m = machine('limits: {boot_timeout_sec: 30}\n');
+  const m = machine(LONG_BOOTS);
   m.tools.set('still-booting.txt');
   const first = m.dibs(['take', 'Medium_Tablet', 'Pixel_10', '--boot', '--run', 'b']);
   await until('the first call boots the tablet', () => m.tools.emus()['emulator-5554'] === 'Medium_Tablet');
+  strangerOn(m, 5556); // the port the first call has recorded for the phone
   const second = m.dibs(['take', 'Pixel_10', '--boot', '--run', 'b']);
   const phone = () => Object.entries(m.tools.emus()).find(([, avd]) => avd === 'Pixel_10')?.[0];
-  await until('the second call boots the phone', () => !!phone());
-  const serial = phone()!;
+  await Promise.race([until('the second call boots the phone', () => !!phone()), second]);
+  const serial = phone();
+  assert.ok(serial, 'the second call ended before it had booted the phone');
   // The phone's process dies and its serial answers with another AVD, so the boot fails and dibs does not kill what has the serial.
   m.tools.set(`name-of-${serial}.txt`, 'Someone_Elses_AVD');
   process.kill(Number(readFileSync(join(m.tools.state, `pid-${serial}.txt`), 'utf8')), 'SIGKILL');
   expectExit(await second, 13);
+  assert.deepEqual(await holders(m), ['Medium_Tablet b', 'Pixel_10 b']); // the first call still boots, so the lease is left to it
   m.tools.set('name-of-emulator-5554.txt', 'Someone_Elses_AVD');
   rmSync(join(m.tools.state, 'still-booting.txt'));
   expectExit(await first, 13);
@@ -228,7 +232,7 @@ for (const [call, args] of [
 // Source: README, a failed boot shuts down what the call started. The owner also holds the emulator under the id it had before a rename: the
 // record of the failed boot stayed under that id, and the next take waited boot_timeout_sec for a boot that nobody made.
 test('a take --boot whose emulator fails to boot after its new id was given back leaves no boot to wait for under the old id', async () => {
-  const inventory = (id: string) => withBudget(`pin: {${id}: Pixel_10}\nlimits: {boot_timeout_sec: 10}\n`);
+  const inventory = (id: string) => withBudget(`pin: {${id}: Pixel_10}\n${LONG_BOOTS}`);
   const m = machine(inventory('phone'));
   expectExit(await m.dibs(['take', 'phone', '--run', 'a']), 0);
   writeFileSync(join(m.home, 'inventory.yaml'), inventory('second'));
@@ -240,6 +244,7 @@ test('a take --boot whose emulator fails to boot after its new id was given back
   m.tools.set('hold.txt');
   expectExit(await booting, 13);
   rmSync(join(m.tools.state, 'fail-emulator.txt'));
+  strangerOn(m, 5554); // where the next take would wait for the boot that failed
   expectExit(await m.dibs(['take', 'second', '--boot', '--run', 'a']), 0);
   assert.equal(calls(m, /^emulator -avd/).length, 2);
 });

@@ -118,6 +118,18 @@ export function watched(home: string, args: string[], opts: CliOptions = {}) {
   };
 }
 
+// A dibs call whose time limits a test can stop, once. dibs gives an old emulator 60 s to end, whatever the boot limit, and the next dibs of a
+// test can start later than that. Stop the clock only when the call has got where the test wants it: a call that never gets there must still
+// end by its limits, or `until` waits for good.
+export function clocked(home: string, args: string[], opts: CliOptions = {}) {
+  const stopped = join(scratch(), 'clock-stopped');
+  return {
+    ended: cli(home, args, { ...opts, env: { ...opts.env, DIBS_TEST_CLOCK_STOPPED: stopped }, preload: new URL('./fixtures/stopped-clock.ts', import.meta.url).href }),
+    stopClock: () => writeFileSync(stopped, ''),
+    startClock: () => rmSync(stopped, { force: true }),
+  };
+}
+
 // Opens the registry of `home` in six processes at the same moment and returns their exit codes. None opens it before all six have loaded
 // dibs, so their opens overlap however long a process takes to start. One whose test process is gone ends.
 export async function openAtOnce(home: string): Promise<(number | null)[]> {

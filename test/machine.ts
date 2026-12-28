@@ -60,7 +60,7 @@ export const idleSince = (home: string) => {
 export const LONG_BOOTS = 'limits: {boot_timeout_sec: 1800}\n';
 // Someone else's emulator takes a console port. A dibs that waits there for a boot nobody makes then fails at once, not at the limit above.
 export const strangerOn = (m: ReturnType<typeof machine>, port: number) => {
-  m.tools.set('listening.txt', `${port}\n`);
+  m.tools.set('listening.txt', `${readFileSync(join(m.tools.state, 'listening.txt'), 'utf8')}${port}\n`);
   m.tools.set('emus.json', JSON.stringify({ ...m.tools.emus(), [`emulator-${port}`]: 'Someone_Elses_AVD' }));
 };
 

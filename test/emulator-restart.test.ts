@@ -5,8 +5,9 @@ import assert from 'node:assert/strict';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { RESTART_DUE } from '../src/lifecycle.ts';
 import { openRegistry } from '../src/registry.ts';
-import { doomedWorktree, errorJson, expectExit, json, until } from './helpers.ts';
+import { clocked, doomedWorktree, errorJson, expectExit, json, until } from './helpers.ts';
 import { LONG_BOOTS, SE, calls, emulatorSteps, holders, leftRunning, machine, strangerOn } from './machine.ts';
 
 // Source: a caller of `take --boot` got an emulator another run had booted minutes before, listed as booted, with that run's app still open.
@@ -98,23 +99,31 @@ for (const lost of LOST) {
 
   // Source: review of the same failure; the first call could claim the restart, and when its boot then failed the next holder got no emulator.
   // Once it gave up instead, nobody started the tablet, whose boot it had recorded and the next holder waited for.
-  test(`a take --boot ${lost.how} leaves both emulators to the next holder, who restarts the one and starts the other that call had only recorded`, async () => {
-    const m = machine('limits: {boot_timeout_sec: 60}\n');
+  test(`a take --boot ${lost.how} leaves both emulators to the next holder, who restarts the one and starts the other that call had only recorded`, async (t) => {
+    const m = machine(LONG_BOOTS);
     await leftRunning(m);
-    m.tools.set('listening.txt', '5554\n');
-    const before = portWaiters(m);
+    m.tools.set('listening.txt', '5554\n'); // the ended emulator keeps its port, so the first call waits for it
     const devices = ['Pixel_10', 'Medium_Tablet', SE];
-    const a = m.dibs(['take', ...devices, '--boot', ...lost.first(m)]);
-    await until('the first call waits for the port', () => portWaiters(m) === before + 1);
+    const a = clocked(m.home, ['take', ...devices, '--boot', ...lost.first(m)], { env: m.tools.env });
+    const db = openRegistry(m.home);
+    // A first call that gives up on the old emulator changes this mark, and its cleanup then ends the emulator all the same.
+    const restarting = db.prepare("SELECT 1 FROM booted WHERE key = 'Pixel_10' AND due = ?");
+    await until('the first call has ended the old emulator and waits for its port', () => !('emulator-5554' in m.tools.emus()) && !!restarting.get(RESTART_DUE));
+    a.stopClock();
+    t.after(a.startClock);
+    strangerOn(m, 5556); // the port the first call has recorded for the tablet
     await lost.between(m);
     const b = m.dibs(['take', ...devices, '--boot', '--run', 'b']);
-    expectExit(await a, 13);
-    assert.match(errorJson(await a).message, /its lease is gone/); // not a time-out on the port it still waits for
-    assert.deepEqual(m.tools.emus(), {});
+    const leased = db.prepare("SELECT 1 FROM leases WHERE owner_id = 'b'");
+    await Promise.race([until('the next holder has leased the devices', () => !!leased.get()), b]);
+    a.startClock(); // a first call that has not seen by now that its lease is gone waits for the port until its own limit
+    expectExit(await a.ended, 13);
+    assert.match(errorJson(await a.ended).message, /its lease is gone/); // not a time-out on the port it still waits for
+    assert.deepEqual(m.tools.emus(), { 'emulator-5556': 'Someone_Elses_AVD' });
     assert.deepEqual(calls(m, /simctl boot /), []);
-    m.tools.set('listening.txt');
+    m.tools.set('listening.txt', '5556\n');
     expectExit(await b, 0);
-    assert.deepEqual(m.tools.emus(), { 'emulator-5554': 'Pixel_10', 'emulator-5556': 'Medium_Tablet' });
+    assert.deepEqual(m.tools.emus(), { 'emulator-5554': 'Pixel_10', 'emulator-5556': 'Someone_Elses_AVD', 'emulator-5558': 'Medium_Tablet' });
     assert.equal(calls(m, /^emulator -avd Medium_Tablet/).length, 1);
     assert.deepEqual(m.tools.booted(), [SE]);
     assert.deepEqual(await holders(m), [`${SE} b`, 'Medium_Tablet b', 'Pixel_10 b']);
