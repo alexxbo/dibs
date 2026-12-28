@@ -196,17 +196,22 @@ test('env names a device once that its owner holds under its old and its new pin
 });
 
 // Source: README, a device someone else booted is refused with exit 6, and a class skips it. Run a got it by the id that it held for another
-// device: the id had moved in inventory.yaml.
-for (const [what, before, after] of [['pin', pinned, moved], ['listed id', listed('ci_droid'), listedMoved]] as const) {
+// device: the id had moved in inventory.yaml. A listed id can be the AVD name of the device it moves to.
+const named = read({ devices: [{ id: 'Medium_Tablet', platform: 'android', type: 'sim', avd: 'Pixel_10' }] });
+for (const [what, id, before, after] of [
+  ['pin', 'ci_droid', pinned, moved],
+  ['listed id', 'ci_droid', listed('ci_droid'), listedMoved],
+  ['listed id, the AVD name of another device,', 'Medium_Tablet', named, listed('second')],
+] as const) {
   test(`an owner whose ${what} moved to a running device that it does not hold is refused that device`, () => {
     const m = setup(runs('Medium_Tablet'));
-    take(m.db, before, a, ['ci_droid'], null, m.deps);
+    take(m.db, before, a, [id], null, m.deps);
     // Twice: a refused take must not leave the device on record as one of its lease.
-    for (const word of ['ci_droid', 'ci_droid', 'Medium_Tablet']) {
+    for (const word of [id, id, 'Medium_Tablet']) {
       assert.throws(() => take(m.db, after, a, [word], null, m.deps), { code: 'booted-without-lease', detail: { resource: 'Medium_Tablet' } }, word);
     }
     assert.equal(code(() => take(m.db, after, a, ['android:tablet'], null, m.deps)), 'busy');
-    assert.deepEqual(take(m.db, after, a, ['ci_droid|second'], null, m.deps).map((l) => l.resource), ['second']);
+    assert.deepEqual(take(m.db, after, a, [`${id}|second`], null, m.deps).map((l) => l.resource), ['second']);
   });
 }
 

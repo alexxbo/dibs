@@ -803,9 +803,10 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
     const toolKeys = new Set(rows.map((r) => r.key));
     // A device dibs booted itself and nobody holds is free although it runs. So is one that the owner holds, whoever booted it. leaseOf does not
     // tell that: it misses a lease under an id the device had before a rename in inventory.yaml, and it finds one that is for another device,
-    // the one its id has moved from.
+    // the one its id has moved from. So the record tells it, and the name only for a lease without one. leavesFree does not fit: a listed id
+    // that is the AVD name of this device can name a lease of another one, which keeps this one from others but does not make it the owner's.
     const ours = (d: Device) => toolBooted.has(d.id) || toolKeys.has(simKey(d)!)
-      || [...recordedOn(db, d), ...namedOn(db, d).filter((l) => !leavesFree(db, d, l))].some((l) => same(l, owner));
+      || [...recordedOn(db, d), ...namedOn(db, d).filter((l) => !recordedDevices(db, l.resource).length)].some((l) => same(l, owner));
     const runsForSomeoneElse = (d: Device) => booted.has(simKey(d)!) && !ours(d);
     const state = (n: string) => {
       const l = leaseOf(n);
