@@ -11,7 +11,8 @@ All notable changes to this project are documented here. The format follows
 - When an id that another owner holds moves in `inventory.yaml` to a device you hold, `dibs give` of that id gives back your lease, as `save`
   and `take` of it already find it. The same holds for an `a|b` or a tag that reaches the device by that id. Before, `give` exited 4 (not yours), or
   9 for `a|b` and a tag. With `--force` and `--run`, `--checkout` or `--human` it gave back the lease of the other owner.
-  dibs reads `inventory.yaml` for this when you hold a device, so a broken file then stops a `give` of another owner's lease name (exit 1).
+  dibs reads `inventory.yaml` for this, so a broken file now stops (exit 1) a `give` of another owner's lease name when you hold a device, and a
+  `give` of an `a|b` with such a name in it.
 
 ## [0.4.1] - 2026-12-28
 
