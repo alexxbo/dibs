@@ -14,7 +14,7 @@ import type { BootIo } from '../src/boot.ts';
 import { buildCatalog } from '../src/catalog.ts';
 import { DEFAULT_LIMITS, validateInventory, type Device } from '../src/inventory.ts';
 import { doctor } from '../src/doctor.ts';
-import { ownerEnv } from '../src/env.ts';
+import { envVars, ownerEnv } from '../src/env.ts';
 import { claimForShutdown, reap } from '../src/lifecycle.ts';
 import { processStart } from '../src/owner.ts';
 import { MachineError, adopt, devices, give, list, take, takeWaiting, type Owner } from '../src/registry.ts';
@@ -291,6 +291,21 @@ test('env names a device once that its owner holds under its old and its new pin
   take(m.db, renamed, a, ['second'], null, m.deps);
   assert.deepEqual(holds(m, renamed, a), ['second Pixel_10']);
 });
+
+// Source: follow-up to the phone tests above. dibs env asks no adb for a devices: list, so it knows no serial for such a phone, and it told the
+// scripts of the owner of no phone at all.
+for (const [how, word, before] of [
+  ['by a tag', 'tag:cabled', { ...bySerial, tags: ['cabled'] }],
+  ['before its id was changed to the serial', 'phone', { ...bySerial, id: 'phone', serial: SERIAL }],
+] as const) {
+  test(`env names a phone listed by its serial that its owner took ${how}`, () => {
+    const { db, deps } = setup();
+    take(db, withPhone([plugged], before), a, [word], null, deps);
+    const e = ownerEnv(db, withPhone([], bySerial), a);
+    assert.deepEqual(e.devices, [{ id: SERIAL, platform: 'android', type: 'physical' }]);
+    assert.deepEqual(envVars(e).filter(([k]) => k.startsWith('DIBS_DEVICE_')), [[`DIBS_DEVICE_${SERIAL}`, SERIAL]]);
+  });
+}
 
 // Source: README, a device someone else booted is refused with exit 6, and a class skips it. Run a got it by the id that it held for another
 // device: the id had moved in inventory.yaml. A listed id can be the AVD name of the device it moves to.

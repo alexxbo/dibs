@@ -2,6 +2,9 @@ import { asPrinted, type Device, type Inventory } from './inventory.ts';
 import type { Platform } from './devices.ts';
 
 export const keyOf = (d: Device): string | undefined => d.udid ?? d.avd ?? d.serial;
+// What the record of a lease has for `d`. A phone listed by its serial as the id, without a `serial`, has a key only while adb lists it, and
+// only in a call that asks adb. That key is its id.
+export const recordKey = (d: Device): string => keyOf(d) ?? d.id;
 // Every name of a device. A lease is stored under the id the device had when it was taken, so a pin added later over a
 // lease named by udid, AVD name or serial still finds it. An id the file no longer holds (a removed or renamed pin,
 // a dropped devices: list) names no device: registry.ts and dibs env still find its lease by the device recorded with it, but a take
@@ -68,7 +71,7 @@ export function buildCatalog(inv: Inventory, found: Device[]): Device[] {
   let base: Device[] = found;
   if (inv.listed) {
     // A listed device that discovery did not find still has every field `dibs devices` prints.
-    base = inv.devices.map((l) => ({ ...(byKey.get(keyOf(l) ?? l.id) ?? { class: null, name: l.id, state: 'unknown' as const }), ...l }));
+    base = inv.devices.map((l) => ({ ...(byKey.get(recordKey(l)) ?? { class: null, name: l.id, state: 'unknown' as const }), ...l }));
   }
   const pins = Object.entries(inv.pin);
   const out = base.flatMap((d) => {

@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { existsSync, readFileSync } from 'node:fs';
 import { loadInventory, type Inventory } from './inventory.ts';
-import { buildCatalog, deviceKeys, deviceSelectors, isClassSelector, isGroupSelector, keyOf, namesOf, platformsOf, resolve, taggedAs } from './catalog.ts';
+import { buildCatalog, deviceKeys, deviceSelectors, isClassSelector, isGroupSelector, namesOf, platformsOf, recordKey, resolve, taggedAs } from './catalog.ts';
 import { discoverEach, firstPlatforms, realIo } from './discover.ts';
 import { probeDeadline, type Platform } from './devices.ts';
 import { bootedSims, listeningPorts, runningEmulators } from './devices.ts';
@@ -311,7 +311,7 @@ async function main(argv: string[]): Promise<number> {
     // Without the name a device was booted under: the file can have it on another device by now, and the two would count as one.
     const booted = bootRows(db).map((r) => ({ ...r, resource: r.key }));
     return (word, by) => partsOf(word).flatMap((part) => {
-      if (isClassSelector(part)) return resolve(found, part).flatMap((d) => [d.id, ...namesOf(inv(), booted, keyOf(d) ?? d.id)]);
+      if (isClassSelector(part)) return resolve(found, part).flatMap((d) => [d.id, ...namesOf(inv(), booted, recordKey(d))]);
       // The name of a lease of the caller means that lease here too, as when it is the whole word, whatever device the file has under it now.
       // The name of somebody else's does not: the file can have it on a device of the caller by now.
       const held = by ? holdings(db, by).flatMap((h) => (h.resource === part && h.key ? [h.key] : [])) : [];
@@ -609,8 +609,8 @@ async function main(argv: string[]): Promise<number> {
               // the id and the other goes by its udid, AVD name or serial.
               const kept = new Set(known.devices.filter((d) => deviceKeys(d).some((k) => mine.includes(k))).map((d) => d.id));
               const more = withDevices(held, []).devices
-                .filter((d) => !known.devices.some((x) => deviceKeys(x).includes(keyOf(d) ?? d.id)))
-                .map((d) => (kept.has(d.id) ? { ...d, id: keyOf(d) ?? d.id } : d));
+                .filter((d) => !known.devices.some((x) => deviceKeys(x).includes(recordKey(d))))
+                .map((d) => (kept.has(d.id) ? { ...d, id: recordKey(d) } : d));
               known = { ...known, devices: [...known.devices, ...more] };
               for (const w of warnings.slice(printed)) console.error(w);
               printed = warnings.length; // they stay in the list: the error of a device that is not found names them

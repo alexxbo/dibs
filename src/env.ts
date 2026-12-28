@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { Device, Inventory } from './inventory.ts';
-import { deviceKeys, keyOf } from './catalog.ts';
+import { deviceKeys, keyOf, recordKey } from './catalog.ts';
 import { basePorts, heldByOther, heldPorts, holdings, type HeldPort, type Lease, type Owner } from './registry.ts';
 import { bootRows } from './lifecycle.ts';
 
@@ -20,11 +20,11 @@ export function ownerEnv(db: DatabaseSync, inv: Inventory, owner: Owner): OwnerE
   // dibs 0.3.0 took a listed device by its class. That version recorded no device, so after a pin moved two owners can each have a lease
   // under a name of this one.
   const surer = (d: Device, resource: string) => {
-    const names = [keyOf(d) ?? d.id, ...deviceKeys(d)];
+    const names = [recordKey(d), ...deviceKeys(d)];
     return names.slice(0, Math.max(1, names.indexOf(resource)));
   };
   const held = holdings(db, owner).flatMap(({ resource, key }) =>
-    inv.devices.find((d) => (key ? keyOf(d) === key : deviceKeys(d).includes(resource) && !surer(d, resource).some((n) => heldByOther(db, owner, n)))) ?? []);
+    inv.devices.find((d) => (key ? recordKey(d) === key : deviceKeys(d).includes(resource) && !surer(d, resource).some((n) => heldByOther(db, owner, n)))) ?? []);
   // A Set: after a rename the owner can hold one device under both names.
   const devices = [...new Set(held)].map((d) => {
     const { id, platform, type, udid, avd, serial } = d;
