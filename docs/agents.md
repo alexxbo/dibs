@@ -90,7 +90,7 @@ A missing command alone does not mean that. `brew upgrade` removes `dibs` while 
 in five measured upgrades, and other agents keep their leases in that time. The sign that `dibs` is set up is its registry,
 `leases.db` in `$DIBS_HOME`, else `$MACHINE_HOME`, else `~/.machine`. Where that file exists, the skill tells the agent to wait
 a minute and try again, up to five times, and then to stop and tell you, without a device. When you uninstall
-`dibs`, run `dibs skill remove` first and delete that file, or agents keep waiting for the command, scripts keep stopping and the
+`dibs`, run `dibs skill remove` first and delete that file and `~/Library/Application Support/dibs`, or agents keep waiting for the command, scripts keep stopping and the
 [hook](#claude-code-hook-optional) keeps refusing.
 
 The fallback contract: the selector names stay the same, so a note such as `ios:iphone` or `android:phone` in a project

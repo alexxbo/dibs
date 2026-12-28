@@ -148,7 +148,8 @@ dibs give                                 # give everything back; shuts down wha
 dibs run --take ios:iphone --boot -- npm run e2e   # take and boot for one command, then give back
 dibs list                                 # leases and pool holders
 dibs doctor                               # what is stale or left over
-dibs update off                           # do not look for a newer dibs once a day
+dibs update                               # install the newest dibs now
+dibs update auto                          # install fixes by itself; off: do not even look for a newer dibs
 ```
 
 [Every command](docs/reference.md#commands).

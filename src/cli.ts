@@ -1,6 +1,6 @@
 import { parseArgs } from 'node:util';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve as absolute } from 'node:path';
 import { existsSync } from 'node:fs';
 import { loadInventory, type Inventory } from './inventory.ts';
 import { buildCatalog, deviceKeys, deviceSelectors, isClassSelector, isGroupSelector, namesOf, platformsOf, recordKey, resolve, taggedAs } from './catalog.ts';
@@ -19,7 +19,8 @@ import { doctor } from './doctor.ts';
 import { envSh, envVars, namesIn, ownerEnv, sharedNames, upper, type OwnerEnv } from './env.ts';
 import { disk, runInPool, slots } from './pools.ts';
 import { skill, staleSkills } from './skill.ts';
-import { afterCommand, ownVersion, setMode, updateStatus } from './update.ts';
+import { ownVersion } from './store.ts';
+import { afterCommand, setMode, updateNow, updateStatus } from './update.ts';
 import { hasState, noteRestored, restoresAs, save, startMode } from './saved.ts';
 
 const USAGE = `dibs — leases and pools of this machine
@@ -40,7 +41,8 @@ const USAGE = `dibs — leases and pools of this machine
   dibs prune
   dibs disk [--path <dir>]
   dibs skill install|remove [--dry-run]   write or delete the agent skill in ~/.agents/skills/dibs and ~/.claude/skills/dibs
-  dibs update notify|off       say on stderr that a newer dibs is out (the default), or never ask
+  dibs update                  install the newest dibs now; while leases are held, it waits for the last give
+  dibs update auto|notify|off  install fixes by itself, only say that a newer dibs is out (the default), or never ask
   dibs --version
 
 owner is --run <id>, --checkout <path> or --human. With none, the owner is the root of the git worktree you are in
@@ -87,8 +89,10 @@ Exit: 0 ok, 1 usage or error, 2 busy, 3 not a known device, a class with no matc
 15 the emulator did not save its state.
 \`run\` otherwise exits with the command's code.
 A skill folder that differs from the shipped one is moved to $DIBS_HOME/skill-backups first.
-Once a day dibs reads the newest version from its Homebrew formula on GitHub, and tells a terminal when yours is older.
-dibs update off or DIBS_NO_UPDATE_CHECK=1 stops it; CI and a build from source never ask.
+Once a day dibs reads the newest version from its Homebrew formula on GitHub, and tells a terminal when yours is older. With
+dibs update auto it installs a release that raises only the third number, a day after it first saw it and while no lease or
+pool slot is held, and refreshes the agent skill folders that nobody edited. dibs update off or DIBS_NO_UPDATE_CHECK=1 stops
+it; CI and a build from source never ask. A release that dibs installed itself lives in ~/Library/Application Support/dibs.
 Home: $DIBS_HOME, else $MACHINE_HOME, else ~/.machine (leases.db, inventory.yaml, optional).`;
 
 const OWNER = ['run', 'checkout', 'human'];
@@ -492,10 +496,12 @@ async function main(argv: string[]): Promise<number> {
 
   if (cmd === 'update') {
     const [mode, ...extra] = rest;
-    if (mode === 'auto' && !extra.length) throw new Error('this dibs cannot update itself yet: dibs update notify keeps the line about a new version, off stops the check');
-    if ((mode !== 'notify' && mode !== 'off') || extra.length) throw new Error('update needs notify or off');
-    setMode(home, mode);
-    out({ mode });
+    if (extra.length || (mode !== undefined && mode !== 'auto' && mode !== 'notify' && mode !== 'off')) throw new Error('update takes nothing, or auto, notify or off');
+    if (mode === undefined) out(await updateNow(absolute(home)));
+    else {
+      setMode(absolute(home), mode);
+      out({ mode });
+    }
     return 0;
   }
 
@@ -737,4 +743,4 @@ try {
   process.exitCode = err instanceof MachineError ? EXIT[err.code] : err instanceof Interrupted ? err.exit : 1;
 }
 // Not after dibs update: the answer to `off` must not be followed by a request.
-if (process.argv[2] !== 'update') afterCommand(homeDir(), process.exitCode === 0);
+if (process.argv[2] !== 'update') afterCommand(absolute(homeDir()), process.exitCode === 0);
