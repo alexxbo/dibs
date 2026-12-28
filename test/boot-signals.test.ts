@@ -688,6 +688,24 @@ test('a call that ends before its devices are ready, while another call of its o
       assert.deepEqual([await m.leases(), m.tools.booted()], [[['sim', 'x']], [SIM]]);
     }),
 
+    // Source: the ask, a failed take --boot does not end a device its owner still holds. None of these calls has started this one.
+    t.test('SIGTERM to both, after a give of one of the two leases from before on a simulator that ran already: it stays on under the other one', async () => {
+      const m = machine();
+      renameDevices(m);
+      expectExit(await m.dibs('take', 'warm-sim', '--run', 'x'), 0);
+      setInventory(m);
+      expectExit(await m.dibs('take', 'sim', '--boot', '--run', 'x'), 0);
+      const first = await waitingForEmulator(m, 'take', 'emu', 'sim', '--boot', '--run', 'x');
+      expectExit(await m.dibs('take', 'sim', '--run', 'x'), 0);
+      renameDevices(m);
+      const second = m.start('take', 'warm-emu', 'warm-sim', '--boot', '--run', 'x');
+      await bothWaitFor(m, 'emu', 'warm-emu');
+      expectExit(await m.dibs('give', 'sim', '--run', 'x'), 0);
+      interrupted(await first.signal('SIGTERM'), 143);
+      interrupted(await second.signal('SIGTERM'), 143);
+      assert.deepEqual([await m.leases(), m.tools.booted()], [[['warm-sim', 'x']], [SIM]]);
+    }),
+
     // Source: a failed boot gave its lease back while its emulator still ran. The second call has only the serial of that emulator, which
     // adb lists until it has ended.
     t.test('SIGTERM, then another device of the call that also waited fails: the lease stays until the emulator has ended', async () => {
