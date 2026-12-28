@@ -176,21 +176,42 @@ test('a|b gives an owner the cabled phone it holds and not a free one before it,
 // owner then got the spare one as well.
 const SERIAL = '39081FDJH004NV';
 const plugged: Device = { id: SERIAL, platform: 'android', type: 'physical', serial: SERIAL, name: 'Pixel 8', class: 'android:phone', state: 'booted' };
+const bySerial = { id: SERIAL, platform: 'android', type: 'physical' };
+const withPhone = (seen: Device[], phone: object, spare = 'spare', pin = {}) => {
+  const inv = validateInventory({ devices: [{ id: spare, platform: 'android', type: 'physical', serial: '2B101FDH200ABC' }, phone], pin });
+  return { ...inv, devices: buildCatalog(inv, seen) };
+};
 for (const [what, held] of [
-  ['listed by its serial', { id: SERIAL, platform: 'android', type: 'physical' }],
-  ['listed by its serial since its id was renamed', { id: 'phone', platform: 'android', type: 'physical', serial: SERIAL }],
+  ['listed by its serial', bySerial],
+  ['listed by its serial since its id was renamed', { ...bySerial, id: 'phone', serial: SERIAL }],
 ] as const) {
   test(`a|b gives an owner the phone it holds and not a free one before it, when that is ${what} and is unplugged`, () => {
-    const listing = (phone: object, seen: Device[]) => {
-      const inv = validateInventory({ devices: [{ id: 'spare', platform: 'android', type: 'physical', serial: '2B101FDH200ABC' }, phone] });
-      return { ...inv, devices: buildCatalog(inv, seen) };
-    };
     const { db, deps } = setup();
-    take(db, listing(held, [plugged]), a, [held.id], null, deps);
-    const unplugged = listing({ id: SERIAL, platform: 'android', type: 'physical' }, []);
-    assert.deepEqual(take(db, unplugged, a, [`spare|${SERIAL}`], null, deps).map((l) => l.resource), [SERIAL]);
+    take(db, withPhone([plugged], held), a, [held.id], null, deps);
+    assert.deepEqual(take(db, withPhone([], bySerial), a, [`spare|${SERIAL}`], null, deps).map((l) => l.resource), [SERIAL]);
   });
 }
+
+// Source: follow-up to that review. Once the id of a phone was renamed to its serial, a take that knew no serial for it gave the phone of run a to
+// run b. A take by id asks no adb for a devices: list, so the phone could be plugged in.
+test('a phone whose id was renamed to its serial stays busy for others in a take that knows no serial for it', () => {
+  const { db, deps } = setup();
+  take(db, withPhone([], { ...bySerial, id: 'phone', serial: SERIAL }), a, ['phone'], null, deps);
+  const after = withPhone([], bySerial);
+  assert.equal(code(() => take(db, after, b, [SERIAL], null, deps)), 'busy');
+  assert.deepEqual(take(db, after, b, [`${SERIAL}|spare`], null, deps).map((l) => l.resource), ['spare']);
+});
+
+// Source: README, an owner can still take the device it holds after an id of another owner moved to it, and is answered by the serial.
+test('an owner gets the phone it holds, whose id was renamed to its serial, after a pin took over the id of another owner', () => {
+  const { db, deps } = setup();
+  const before = withPhone([], { ...bySerial, id: 'phone', serial: SERIAL });
+  take(db, before, a, ['phone'], null, deps);
+  take(db, before, c, ['spare'], null, deps);
+  const after = withPhone([], bySerial, 'other', { spare: SERIAL });
+  for (const o of [b, c]) assert.equal(code(() => take(db, after, o, [SERIAL], null, deps)), 'busy', o.id);
+  assert.deepEqual(take(db, after, a, [SERIAL], null, deps).map((l) => `${l.resource} ${l.owner_id}`), [`${SERIAL} a`]);
+});
 
 // Source: the request for that order, a lease under which dibs is ending the device does not count. The reap below ends the iPhone SE after a boot
 // and a shutdown that both failed.
