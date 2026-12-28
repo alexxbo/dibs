@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-28
+
 ### Fixed
 
 - When an id that another owner holds moves in `inventory.yaml` to a device you hold, `dibs give` of that id gives back your lease, as `save`
