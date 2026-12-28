@@ -36,6 +36,7 @@ dibs run --pool native-build --timeout 1200 -- xcodebuild ...   # waits for a sl
 dibs disk                                 # free GB against the inventory thresholds
 dibs skill install --dry-run              # what writing the agent skill would do; without --dry-run it writes it
 dibs skill remove                         # delete the agent skill; --dry-run works here too
+dibs update off                           # never ask whether a newer dibs is out; notify (the default) turns the line back on
 ```
 
 ## Exit codes
@@ -83,6 +84,8 @@ Success prints JSON on stdout:
 - `doctor` prints `{ "swept": [...], "fixed": [...], "freed_slots"?: [<pool slot, as in list>], "deleted"?: [ { "kind", "id" } ], "findings": [ { "kind", "resource"?, "message", "detail"? } ] }` and exits 10 while there are findings. `deleted` is there when a delete flag had something to delete, and lists only what is gone: it is empty when every delete failed. The [finding kinds](#doctor-findings) are listed below.
 - `prune` prints `{ "leases": [...] }` with the leases of dead owners it dropped.
 - `skill install|remove` prints `{ "dry_run": <true with --dry-run, else false>, "skill": [ { "target", "action", "backup" } ] }`; `action` is `install`, `update`, `remove`, `unchanged` or `absent`, and `backup` is the moved folder or null.
+- `update notify|off` prints `{ "mode": "notify" }` or `{ "mode": "off" }`.
+- `doctor` also prints `"update": { "mode", "current", "latest", "checked_at" }`: the stored mode, the version that runs, the newest version that the last check read and when it did. `latest` and `checked_at` are null before a check has succeeded, and `mode` is null when `update.json` cannot be read. It is not a finding.
 - `disk` prints `{ "path", "free_gb", "dispatch_min_gb", "run_min_gb", "dispatch_ok", "run_ok" }`.
 
 A failure prints one JSON line on stderr: `{ "error": "busy", "message": "...", "detail": ... }`, where `error` is
@@ -98,6 +101,32 @@ flag other than `--take` given twice with a value, and seconds that are not a pl
 
 One JSON line on stderr is not an error: a `dibs run --pool` that waited more than a second for its slot prints
 `{ "pool": "native-build", "waited_ms": 2010 }` and then runs the command. Tell the two apart by `error`, which only a failure has.
+
+## A newer dibs
+
+Once a day dibs reads the version in the formula of its Homebrew tap,
+`https://raw.githubusercontent.com/alexxbo/homebrew-tap/main/Formula/dibs.rb`. A separate process does it after a command has
+answered, so no command waits. A request that fails, for example without a network or in a sandbox, changes no answer, and dibs
+asks again after an hour.
+
+When yours is older, a command that succeeds also prints two lines on stderr, after an empty line, once a day for each new
+version:
+
+```
+dibs 0.4.3 is out, you have 0.4.2. To update: brew update && brew upgrade alexxbo/tap/dibs && dibs skill install
+What changed: https://github.com/alexxbo/dibs/releases/tag/v0.4.3
+```
+
+The command is the one for your install: Homebrew, or else `npm install -g` of the release tarball. `dibs skill install` is
+there when the agent skill is installed. When the first or second number differs, the line also says that the release changes how
+some commands behave.
+
+Only a terminal gets the lines: none appear when stderr is a pipe or a file, or after a command that failed. stdout, the error
+JSON and exit codes are the same with and without them.
+
+`dibs update off` stops the request and the lines, and `dibs update notify` turns them on again. `DIBS_NO_UPDATE_CHECK=1` does
+the same as `off` for one call or shell. With `CI` set, and in a build from source, dibs never asks. The mode and the last check
+are in `update.json` in the [home folder](../SECURITY.md#scope). dibs does not update itself.
 
 ## doctor findings
 

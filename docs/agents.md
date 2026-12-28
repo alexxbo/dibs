@@ -62,6 +62,9 @@ Checked on macOS 27.3 with the folder added:
 - Codex 0.180.0 and Gemini CLI 0.74.1: `take port` works and sees the ports that processes outside the sandbox use. Other takes
   were not run there.
 
+A sandbox without network access stops the daily [look for a newer dibs](reference.md#a-newer-dibs): the command answers as
+usual. Agents see no line about a new version, because their stderr is not a terminal.
+
 Where `dibs` cannot run `simctl` or `adb`, as inside the Claude Code sandbox, `dibs env` also exits 8 while you hold a
 simulator or emulator that dibs discovered. `eval "$(dibs env --format sh)"` hides that: `eval` succeeds and sets no
 variables.

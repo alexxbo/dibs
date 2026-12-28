@@ -63,6 +63,9 @@ npm install -g --allow-remote=all https://github.com/alexxbo/dibs/releases/downl
 
 npm 12 and later refuse a package from a URL without `--allow-remote=all`.
 
+Once a day dibs looks up the newest version on GitHub and tells a terminal when yours is older.
+[What it asks and how to stop it](docs/reference.md#a-newer-dibs).
+
 ### Requirements
 
 - macOS.
@@ -144,6 +147,7 @@ dibs give                                 # give everything back; shuts down wha
 dibs run --take ios:iphone --boot -- npm run e2e   # take and boot for one command, then give back
 dibs list                                 # leases and pool holders
 dibs doctor                               # what is stale or left over
+dibs update off                           # do not look for a newer dibs once a day
 ```
 
 [Every command](docs/reference.md#commands).

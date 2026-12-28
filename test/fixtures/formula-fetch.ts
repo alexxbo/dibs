@@ -1,0 +1,19 @@
+// Stands in for GitHub in every process that loads it, also the detached one of the update check: fetch answers with the
+// file DIBS_TEST_FORMULA names, or fails as without a network when there is none, and notes each request. Each command
+// also notes the check processes it starts: it has started them all when it ends, which a request of theirs does not tell.
+import child from 'node:child_process';
+import { appendFileSync, readFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+
+const spawn = child.spawn;
+child.spawn = ((...call: Parameters<typeof spawn>) => {
+  if (Array.isArray(call[1]) && call[1].includes('--check')) appendFileSync(`${process.env.DIBS_TEST_FETCHES!}.started`, 'check\n');
+  return spawn(...call);
+}) as typeof spawn;
+syncBuiltinESMExports();
+
+globalThis.fetch = async (url, init) => {
+  const agent = new Headers(init?.headers).get('user-agent');
+  appendFileSync(process.env.DIBS_TEST_FETCHES!, `${JSON.stringify({ url: String(url), agent })}\n`);
+  return new Response(readFileSync(process.env.DIBS_TEST_FORMULA!, 'utf8'));
+};
