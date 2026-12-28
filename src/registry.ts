@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import type { Device, Inventory, Limits } from './inventory.ts';
 import { probeDeadline, runningEmulators, simKey, type Platform } from './devices.ts';
 import { MachineError } from './errors.ts';
-import { isChoice, isGroupSelector, deviceKeys, keyOf, resolve } from './catalog.ts';
+import { isChoice, isGroupSelector, deviceKeys, keyOf, recordKey, resolve } from './catalog.ts';
 import { BOOT_GRACE_MS, stillRuns, CHECK_DUE, RESTART_DUE, START_DUE, markIdle, bootRows, checkCapacity, type BootRow, type Running } from './lifecycle.ts';
 import { CONSOLE_PORTS, freeConsolePort, type BootTarget } from './boot.ts';
 import { RESTORING, noState, startOf, type Mode } from './saved.ts';
@@ -428,9 +428,6 @@ export const recordedDevices = (db: DatabaseSync, resource: string): string[] =>
 // The leases that LEASED_DEVICES has for a device, whatever their names.
 const leasesOn = (db: DatabaseSync, key: string) =>
   db.prepare('SELECT leases.* FROM leases JOIN leased_devices USING (resource) WHERE key = ? ORDER BY resource').all(key) as Lease[];
-// What the record of a lease has for `d`. A phone listed by its serial as the id, without a `serial`, has a key only while adb lists it, and
-// only in a call that asks adb. That key is its id.
-const recordKey = (d: Device): string => keyOf(d) ?? d.id;
 const recordedOn = (db: DatabaseSync, d: Device) => leasesOn(db, recordKey(d));
 // The leases that have a name of `d` as theirs, in the order of deviceKeys.
 const namedOn = (db: DatabaseSync, d: Device): Lease[] => {

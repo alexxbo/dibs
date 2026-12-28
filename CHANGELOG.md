@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `dibs env` and `dibs run` name a cabled Android phone that you hold and that `devices:` lists by its serial as the id, without a `serial`
+  field, also when you took it by a tag or before you changed its id to the serial. Before, `dibs env` did not list the phone in these
+  two cases, and neither `dibs env --format sh` nor the command of a `dibs run` that took something else had a `DIBS_DEVICE_` variable for it.
+
 ## [0.4.2] - 2026-12-28
 
 ### Fixed

@@ -1,12 +1,12 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { Device, Inventory } from './inventory.ts';
-import { deviceKeys, keyOf } from './catalog.ts';
+import { deviceKeys, keyOf, recordKey } from './catalog.ts';
 import { basePorts, heldByOther, heldPorts, holdings, type HeldPort, type Lease, type Owner } from './registry.ts';
 import { bootRows } from './lifecycle.ts';
 
 export type OwnerEnv = {
   owner: Owner;
-  devices: { id: string; platform: string; type: string; udid?: string; avd?: string; serial?: string; booted_serial?: string }[];
+  devices: (Pick<Device, 'id' | 'platform' | 'type' | 'udid' | 'avd' | 'serial'> & { booted_serial?: string })[];
   ports: HeldPort[];
 };
 
@@ -20,11 +20,11 @@ export function ownerEnv(db: DatabaseSync, inv: Inventory, owner: Owner): OwnerE
   // dibs 0.3.0 took a listed device by its class. That version recorded no device, so after a pin moved two owners can each have a lease
   // under a name of this one.
   const surer = (d: Device, resource: string) => {
-    const names = [keyOf(d) ?? d.id, ...deviceKeys(d)];
+    const names = [recordKey(d), ...deviceKeys(d)];
     return names.slice(0, Math.max(1, names.indexOf(resource)));
   };
   const held = holdings(db, owner).flatMap(({ resource, key }) =>
-    inv.devices.find((d) => (key ? keyOf(d) === key : deviceKeys(d).includes(resource) && !surer(d, resource).some((n) => heldByOther(db, owner, n)))) ?? []);
+    inv.devices.find((d) => (key ? recordKey(d) === key : deviceKeys(d).includes(resource) && !surer(d, resource).some((n) => heldByOther(db, owner, n)))) ?? []);
   // A Set: after a rename the owner can hold one device under both names.
   const devices = [...new Set(held)].map((d) => {
     const { id, platform, type, udid, avd, serial } = d;
@@ -53,7 +53,7 @@ export function envVars(e: OwnerEnv): [string, string][] {
   // Ids that differ only in case or punctuation would share a variable, and one device would pass for the other: neither gets one.
   const shared = sharedNames(e);
   const own = e.devices.filter((d) => !shared.some((ids) => ids.includes(d.id)));
-  for (const d of own) vars.push([`DIBS_DEVICE_${upper(d.id)}`, d.udid ?? d.avd ?? d.serial ?? d.id]);
+  for (const d of own) vars.push([`DIBS_DEVICE_${upper(d.id)}`, recordKey(d)]);
   for (const d of own) if (d.booted_serial) vars.push([`DIBS_SERIAL_${upper(d.id)}`, d.booted_serial]);
   const [base] = basePorts(e.ports);
   if (base !== undefined) {
