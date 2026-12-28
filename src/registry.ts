@@ -842,17 +842,20 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
       if (old && ![r.resource, r.key].some((n) => get.get(n))) db.prepare('DELETE FROM booted WHERE key = ?').run(r.key);
     }
     const toolKeys = new Set(rows.map((r) => r.key));
-    // A device dibs booted itself and nobody holds is free although it runs. So is one that the owner holds, whoever booted it. leaseOf does not
-    // tell that: it misses a lease under an id the device had before a rename in inventory.yaml, and it finds one that is for another device,
-    // the one its id has moved from. So the record tells it, and the name only for a lease without one. leavesFree does not fit: a listed id
-    // that is the AVD name of this device can name a lease of another one, which keeps this one from others but does not make it the owner's.
-    const ours = (d: Device) => toolBooted.has(d.id) || toolKeys.has(simKey(d)!)
-      || [...recordedOn(db, d), ...namedOn(db, d).filter((l) => !recordedDevices(db, l.resource).length)].some((l) => same(l, owner));
+    // The leases by which the owner holds a device. leaseOf does not tell that: it misses a lease under an id the device had before a rename in
+    // inventory.yaml, and it finds one that is for another device, the one its id has moved from. So the record tells it, and the name only for a
+    // lease without one. leavesFree does not fit: a listed id that is the AVD name of this device can name a lease of another one, which keeps
+    // this one from others but does not make it the owner's.
+    const ownOn = (d: Device) => [...recordedOn(db, d), ...namedOn(db, d).filter((l) => !recordedDevices(db, l.resource).length)].filter((l) => same(l, owner));
+    // A device dibs booted itself and nobody holds is free although it runs. So is one that the owner holds, whoever booted it.
+    const ours = (d: Device) => toolBooted.has(d.id) || toolKeys.has(simKey(d)!) || ownOn(d).length > 0;
     const runsForSomeoneElse = (d: Device) => booted.has(simKey(d)!) && !ours(d);
     const state = (n: string) => {
+      const d = devices.get(n)!;
       const l = leaseOf(n);
-      if (runsForSomeoneElse(devices.get(n)!) || (l && (!same(l, owner) || ending(db, l, deps)))) return 'held';
-      return l ? 'mine' : 'free';
+      if (runsForSomeoneElse(d) || (l && (!same(l, owner) || ending(db, l, deps)))) return 'held';
+      // Not by `l`: a device that has got the id of a lease would come before the one that the lease is for, and the owner would hold both.
+      return ownOn(d).some((o) => !ending(db, o, deps)) ? 'mine' : 'free';
     };
     const saved = plan?.saved;
     const emulator = (d: Device) => d.platform === 'android' && d.type === 'sim';

@@ -36,6 +36,9 @@ All notable changes to this project are documented here. The format follows
   `booted-without-lease` and exits 10, as for any other device that runs without a lease. Before, it said nothing while that owner had its
   lease. The finding names the device by its udid or AVD name, because the id is still the name of the lease of the first device. While
   anybody holds a lease that has no device on record, `doctor` still says nothing about a device whose id has moved.
+- After you rename a pin or a `devices:` id of a device you hold, a `take` or `dibs run --take` of a class, a tag or `a|b` gives you that device
+  first, as the README says for your own lease. Before, it could give you another device that came earlier in the list, such as one dibs had
+  booted and nobody held, and you then held two. The same holds when the old id has moved to another device: that one no longer counts as yours.
 
 ## [0.4.1] - 2026-12-28
 
