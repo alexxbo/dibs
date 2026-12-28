@@ -21,6 +21,8 @@ dibs is a macOS CLI (Node.js 24+, TypeScript compiled to `dist/`, command entry 
 - `src/boot.ts` — boot and shutdown of a device, console ports. `src/lifecycle.ts` — the table of devices dibs booted,
   the cap and memory budget, idle `reap`. `src/hygiene.ts` — `doctor`'s read of unavailable simulators and unusable
   runtime images.
+- `README.md` — what dibs is, install, everyday commands. `docs/` — the reference, one page per topic; a change of behaviour
+  updates the page that states it. "README" in a test comment means `README.md` and `docs/`.
 - `test/` — `node:test` files run directly from the sources; `test/exit-when-written.ts` — loaded by `npm test` into the
   runner and each test file's process, so that none ends before its results are written out;
   `scripts/` — release notes, the Homebrew formula bump, its install check (GitHub runners only) and npm's `prepare`;
