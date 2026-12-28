@@ -29,6 +29,17 @@ that folder, in any letter case when the disk ignores case.
 another `--run` id than the take, it acts for that other owner: your leases stay. If that owner holds nothing, it prints an
 empty list, `{ "leases": [] }`, and exits 0. Check the list.
 
+`give` takes a resource by the name `dibs list` shows and, for a device, by every name `take` accepts: its id, pinned id,
+udid, AVD name or serial. When `dibs list` shows a name for the lease of another owner, and `inventory.yaml` now has that id on a device you
+hold, `give` means your lease. With `--force` and no owner it means the lease that `dibs list` shows under that name.
+
+`give` also takes the other words of a `take`: a class, `tag:<name>`, `a|b`, `port` and `port+4000`. Such a word means only leases of
+the owner that gives them back. `--force` without `--run`, `--checkout` or `--human` has no owner, so it needs the device or port
+itself. If more of your leases match than you named, `give` exits 1, names them and gives nothing back. After
+`dibs take ios:iphone ios:iphone`, give both back with `dibs give ios:iphone ios:iphone`, or name one by its id. When you moved a pin
+to another device and took it again, one lease holds both devices: a `give` of only one of them also exits 1 and names the lease, which
+you give back by its own name.
+
 ## Leases of dead owners
 
 Every `take`, `list` and `doctor` first drops the leases of dead owners, inside the same write transaction. One such lease
@@ -44,17 +55,6 @@ The command of the run can still be in progress, so dibs does not free the lease
 that nothing uses the device, then `dibs give --force <resource>`. A lease of a process owner, outside git, also ends by itself
 once that process has exited and so has the command of the run.
 
-`give` takes a resource by the name `dibs list` shows and, for a device, by every name `take` accepts: its id, pinned id,
-udid, AVD name or serial. When `dibs list` shows a name for the lease of another owner, and `inventory.yaml` now has that id on a device you
-hold, `give` means your lease. With `--force` and no owner it means the lease that `dibs list` shows under that name.
-
-`give` also takes the other words of a `take`: a class, `tag:<name>`, `a|b`, `port` and `port+4000`. Such a word means only leases of
-the owner that gives them back. `--force` without `--run`, `--checkout` or `--human` has no owner, so it needs the device or port
-itself. If more of your leases match than you named, `give` exits 1, names them and gives nothing back. After
-`dibs take ios:iphone ios:iphone`, give both back with `dibs give ios:iphone ios:iphone`, or name one by its id. When you moved a pin
-to another device and took it again, one lease holds both devices: a `give` of only one of them also exits 1 and names the lease, which
-you give back by its own name.
-
 ## Outside a git worktree
 
 A process owner is the parent of `dibs`, which is usually a shell. A tool that runs each command in a fresh shell
@@ -62,7 +62,7 @@ should use `--run <id>` or work inside a git worktree. Outside git, a `dibs` cal
 belong to a short-lived subshell: it sees none of the script's leases, and a lease it takes ends with it. There, pass the
 same `--run <id>` to every `take`, `env` and `give`.
 
-`dibs run --take` needs no `--run` there: `dibs run --take phone -- npm test &` keeps the phone until its command ends, also when
+`dibs run --take` needs no `--run` there: `dibs run --take ios:iphone -- npm test &` keeps the iPhone simulator until its command ends, also when
 the script that started it ended before. What the command takes itself stays at least as long, also when the script
 held it already. The script's other leases end with the script. Outside git, a `dibs` call that the command makes
 without an owner flag has the owner of the run: `dibs env` shows the run's leases, and a bare `dibs give` gives back all that this

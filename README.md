@@ -120,6 +120,8 @@ claude plugin marketplace add alexxbo/dibs
 claude plugin install dibs-guard@dibs
 ```
 
+The hook needs `node` on your `PATH`, which the Homebrew install of dibs does not put there; without it nothing is refused.
+
 ### Sandboxes
 
 A sandboxed agent needs write access to the registry folder (`~/.machine`, or `$DIBS_HOME`). In the Claude Code sandbox

@@ -28,12 +28,14 @@ dibs give --keep-booted                   # give back, leave what dibs booted ru
 dibs reap                                 # shut down what dibs booted and nobody held for limits.idle_minutes
 dibs prune                                # drop the leases of dead owners now (take, list and doctor do it too)
 dibs run --take ios:iphone --boot -- npm run e2e   # leases and boots for the command, ends them after it
-dibs doctor                               # sweep dead owners, flag old leases and pool slots, unleased devices, unavailable simulators, unusable runtime images, an old agent skill; --fix frees old run leases
+dibs doctor                               # sweep dead owners, flag old leases and pool slots, unleased devices, unavailable simulators, unusable runtime images, an old agent skill; --fix frees old run leases and old pool slots whose process it cannot tell
 dibs doctor --delete-unavailable --delete-stale-runtimes   # delete what doctor flagged (each flag deletes one kind)
 dibs list                                 # leases and pool holders
 dibs devices                              # discovered devices with class, boot state, serial and lease
 dibs run --pool native-build --timeout 1200 -- xcodebuild ...   # waits for a slot of a pool from inventory.yaml
 dibs disk                                 # free GB against the inventory thresholds
+dibs skill install --dry-run              # what writing the agent skill would do; without --dry-run it writes it
+dibs skill remove                         # delete the agent skill; --dry-run works here too
 ```
 
 ## Exit codes
@@ -105,7 +107,7 @@ One JSON line on stderr is not an error: a `dibs run --pool` that waited more th
 | `old-human-lease` | a `--human` lease held for 24 hours or more |
 | `old-checkout-lease` | a checkout lease held for 24 hours or more |
 | `dead-run-lease` | a lease of a `dibs run` or `take --boot` that died without an answer |
-| `old-pool-slot` | a pool slot held for 24 hours or more |
+| `old-pool-slot` | a pool slot held for 24 hours or more; `doctor --fix` frees one whose process start dibs did not record |
 | `booted-without-lease` | a device that runs and that nobody holds |
 | `probe-failed` | a tool that did not answer, so `doctor` could not check what needs it |
 | `unavailable-simulator` | a simulator whose runtime is gone |

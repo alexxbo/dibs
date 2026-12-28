@@ -10,7 +10,7 @@ All notable changes to this project are documented here. The format follows
 
 - The README is shorter. The full reference is now in [`docs/`](https://github.com/alexxbo/dibs/tree/main/docs), one page per topic, and it
   adds what it did not say: `dibs env` exits 8 in the Claude Code sandbox, `dibs run --take --boot` can exit 14, an unknown pool exits 3,
-  a missing `emulator` exits 8, all `doctor` finding kinds, `DIBS_OWNER` and the other programs that dibs runs.
+  a missing `emulator` exits 8, all `doctor` finding kinds, `DIBS_OWNER` and the other programs that dibs runs. The installed package now carries `docs/` too.
 
 ### Fixed
 

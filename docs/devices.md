@@ -21,7 +21,7 @@ cabled phone by its udid or serial. A cabled iOS device gets a class only when i
 Each class, tag or `a|b` of one take gets a device of its own. When they overlap, as `ios:iphone ios:iphone@27` do, dibs shares
 the free devices out so that each gets one, in whatever order you write them. The take is busy only when no such split exists.
 
-`dibs take a b port` takes every resource or none of them. dibs never creates or clones a device, and deletes one only when
+`dibs take ios:iphone android:phone port` takes every resource or none of them. dibs never creates or clones a device, and deletes one only when
 you pass a `doctor` delete flag. It reads the state of the machine with `xcrun simctl`, `plutil`, `xcrun xctrace`, `emulator`, `adb` and `lsof`.
 It also runs `sandbox-exec` (to tell whether a sandbox hides processes), `ps` (to read when a process started), `git`
 (to find the worktree of the caller) and `launchctl` (to see whether there is a graphical session).
@@ -69,7 +69,8 @@ lease. When your lease has an old id of the device as its name, the take answers
 give both back, as a `give` of the moved id does.
 If an id that another owner holds moves to a device that nobody holds, you can take that device. Your lease is then named by its udid, AVD name
 or serial, because the id is still the name of the other lease. `give` takes that name and the id. A lease that dibs 0.3.0 or older took says
-which device it holds only if dibs booted that device, and a lease of a listed Android phone without a serial never does. While somebody else
+which device it holds only if dibs booted that device. A lease of a `devices:` phone that has no `serial` field says it only if the take
+asked `adb`, as a take by a tag does. While somebody else
 holds such a lease, every device that has its name stays busy, and so does every device whose id has moved to it from another lease.
 `dibs doctor` flags a device that runs without a lease (`booted-without-lease`) also when its id is the name of a lease of another device, and
 names it by its udid or AVD name. While anybody holds a lease that does not say which device it holds, it flags no device whose id has moved.

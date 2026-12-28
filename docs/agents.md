@@ -58,10 +58,13 @@ Checked on macOS 27.3 with the folder added:
   `simctl` and `adb` and hides the processes outside it, so `dibs` cannot shut a device down, or tell which devices run and which
   ports are in use. Let Claude Code run `dibs` outside the sandbox: add `"dibs *"` to `sandbox.excludedCommands` in the same file.
   This applies to a `dibs` call that is the whole command, not to one inside a longer command line, such as
-  `cd app && dibs take port`. Inside the sandbox `dibs env` also exits 8 while you hold a simulator or emulator that dibs
-  discovered. `eval "$(dibs env --format sh)"` hides that: `eval` succeeds and sets no variables.
+  `cd app && dibs take port`.
 - Codex 0.180.0 and Gemini CLI 0.74.1: `take port` works and sees the ports that processes outside the sandbox use. Other takes
   were not run there.
+
+Where `dibs` cannot run `simctl` or `adb`, as inside the Claude Code sandbox, `dibs env` also exits 8 while you hold a
+simulator or emulator that dibs discovered. `eval "$(dibs env --format sh)"` hides that: `eval` succeeds and sets no
+variables.
 
 ## Without the tool
 

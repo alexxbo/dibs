@@ -28,6 +28,8 @@ command. If the command clears its environment and then takes the device, dibs c
 
 ## Pools
 
+You set a pool and its number of slots in `inventory.yaml`, under `pools:` ([settings](devices.md#settings-in-inventoryyaml)). A pool that is not there exits 3.
+
 `dibs run` waits for a free pool slot up to `--timeout` seconds (default 1800) and exits with the
 command's own code. A nested `dibs run` of a pool the process tree already holds runs at once. A slot of a dead holder
 is freed, also when another program has the holder's process id by now.
