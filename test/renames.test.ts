@@ -347,6 +347,28 @@ for (const [what, after, before] of [
   });
 }
 
+// Source: the live proof of this change; run c got a phone that run b held by a lease of dibs 0.3.0. After two ids changed places the phone has no
+// name of that lease any more, only the id that names the lease of run a for the tablet. Its holder can still take it.
+test('a device whose id came from another lease stays busy for others while a lease without a record can be for it', () => {
+  const m = setup();
+  take(m.db, listedTwo('Pixel_10', 'Medium_Tablet'), a, ['tablet'], null, m.deps);
+  m.db.exec("INSERT INTO leases (resource, owner_type, owner_id, note, taken_at) VALUES ('ci_droid', 'run', 'b', NULL, '2026-11-16T00:00:00Z')");
+  const after = listedTwo('Medium_Tablet', 'Pixel_10');
+  for (const word of ['tablet', 'Pixel_10', 'android:phone']) assert.equal(code(() => take(m.db, after, c, [word], null, m.deps)), 'busy', word);
+  assert.equal(code(() => adopt(m.db, after, c, 'tablet', { ...m.deps, ...runs('Pixel_10') })), 'busy');
+  assert.equal(shown(m, after).Pixel_10, 'tablet a');
+  assert.deepEqual(take(m.db, after, b, ['tablet'], null, m.deps).map((l) => `${l.resource} ${l.owner_id}`), ['Pixel_10 b']);
+});
+
+// Source: a listed Android phone without a serial has no recorded device either. The take adds its lease before the one of the tablet.
+test('one take gets a listed phone without a serial and a free device that has the id of another lease', () => {
+  const m = setup();
+  take(m.db, pinned, a, ['ci_droid'], null, m.deps);
+  const after = read({ devices: [{ id: 'cabled', platform: 'android', type: 'physical' }, { id: 'ci_droid', platform: 'android', type: 'sim', avd: 'Medium_Tablet' }] });
+  assert.deepEqual(take(m.db, after, c, ['cabled', 'ci_droid'], null, m.deps).map((l) => `${l.resource} ${l.owner_id}`), ['cabled c', 'Medium_Tablet c']);
+  assert.deepEqual(list(m.db, m.deps).map((l) => `${l.resource} ${l.owner_id}`), ['Medium_Tablet c', 'cabled c', 'ci_droid a']);
+});
+
 // Source: README, dibs devices prints the lease of a device or null, and save is for a device you hold.
 test('dibs devices shows a device as free after the id of a lease moved to it, and the owner of that lease cannot save it', () => {
   const m = setup();

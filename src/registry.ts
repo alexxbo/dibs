@@ -442,6 +442,13 @@ const leavesFree = (db: DatabaseSync, d: Device, l: Lease): boolean => {
   const known = recordedDevices(db, l.resource);
   return key !== undefined && l.resource !== key && known.length > 0 && !known.includes(key);
 };
+// The one of the leases with a name of `d` that keeps `d` from being free for `owner`. While somebody else has a lease without a recorded device,
+// each of them does: that lease can be for `d` under the name it had before. One of `owner` does not count: a take of several devices adds its
+// own as it goes.
+const keeping = (db: DatabaseSync, d: Device, named: Lease[], owner?: Owner): Lease | undefined => {
+  const unrecorded = db.prepare("SELECT 1 FROM leases LEFT JOIN leased_devices USING (resource) WHERE key IS NULL AND resource NOT GLOB 'port:*' AND NOT (owner_type = ? AND owner_id = ?)");
+  return named.find((l) => (owner && same(l, owner)) || !leavesFree(db, d, l)) ?? (unrecorded.get(owner?.type ?? '', owner?.id ?? '') && named[0]);
+};
 // The lease that decides whether `owner` gets a device. One of another owner counts under any name, and first: a pin can have moved to a
 // device that `owner` holds. When that lease has no recorded device, it comes first only if its name is the udid, AVD name or serial, which no
 // other device can get. A lease of another owner that only has the id of `d` as its name holds the device the id has moved from: the own lease
@@ -454,7 +461,7 @@ const leaseOn = (db: DatabaseSync, d: Device, owner: Owner): Lease | undefined =
   const own = holdings(db, owner).filter((h) => (h.key ?? h.resource) === keyOf(d)).map((h) => h.resource);
   const name = own.find((n) => deviceKeys(d).includes(n)) ?? own[0];
   if (name !== undefined) return db.prepare('SELECT * FROM leases WHERE resource = ?').get(name) as Lease;
-  return named.find((l) => same(l, owner) || !leavesFree(db, d, l));
+  return keeping(db, d, named, owner);
 };
 // The name of the lease that a take or an adopt answers with, where leaseOn has `l` for the device. A name that is gone can be the id of a
 // device that somebody else holds by now, so the answer is then a second lease of the owner. The id of `d` still names a lease of another
@@ -472,7 +479,7 @@ const answerName = (db: DatabaseSync, d: Device, l: Lease | undefined): string =
 // One that leaves the device free does not count, as in leaseOn.
 export const deviceLease = (db: DatabaseSync, d: Device): Lease | undefined => {
   const recorded = recordedOn(db, d);
-  const named = namedOn(db, d).find((l) => !leavesFree(db, d, l));
+  const named = keeping(db, d, namedOn(db, d));
   return recorded.find((l) => deviceKeys(d).includes(l.resource)) ?? recorded[0] ?? (named && (heldByOther(db, { type: named.owner_type, id: named.owner_id }, keyOf(d) ?? '') ?? named));
 };
 function insertLease(db: DatabaseSync, l: Lease, deps: Pick<Deps, 'runs' | 'mountPoint'>): Lease {
