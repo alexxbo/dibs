@@ -3,12 +3,13 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
+import { exists } from './owner.ts';
 import { store } from './store.ts';
 
 const SKILL_NAME = 'dibs';
 
 // src/ and dist/ both sit one folder below the package root, where `skills/` ships.
-const shippedSkill = fileURLToPath(new URL(`../skills/${SKILL_NAME}`, import.meta.url));
+export const shippedSkill = fileURLToPath(new URL(`../skills/${SKILL_NAME}`, import.meta.url));
 
 // Codex, Gemini CLI, OpenCode, Copilot and Cursor read ~/.agents/skills; Claude Code reads only ~/.claude/skills.
 const targets = (home: string = homedir()) => [
@@ -127,6 +128,8 @@ function sweepSkill(dir: string): void {
     return;
   }
   for (const name of names.filter((n) => /^dibs\.(tmp|old)-\d+$/.test(n))) {
+    // The folder of a process that is still writing, such as a dibs skill install beside this update, is not left over.
+    if (exists(Number(name.slice(name.indexOf('-') + 1)))) continue;
     // Killed between the two renames: the old folder is all there is.
     if (name.startsWith('dibs.old-') && !present(dir)) renameSync(join(parent, name), dir);
     else rmSync(join(parent, name), { recursive: true, force: true });
@@ -142,26 +145,32 @@ function copyBeside(shipped: string, dir: string): string {
 }
 
 // After a self-update: replaces each skill folder that still is what some dibs wrote there. An edited folder, a link and a
-// folder that is not there stay as they are. Returns how many it replaced.
-export function refreshSkills(shipped: string): number {
+// folder that is not there stay as they are. `failed`: folders that could not be written, each on its own.
+export function refreshSkills(shipped: string): { replaced: number; failed: number } {
   const next = folderHash(shipped);
   let replaced = 0;
+  let failed = 0;
   for (const { dir } of targets()) {
-    sweepSkill(dir);
-    const now = folderHash(dir);
-    if (!now || !next) continue;
-    if (now !== next) {
-      if (!RELEASED.has(now) && records()[dir] !== now) continue;
-      const tmp = copyBeside(shipped, dir);
-      const old = `${dir}.old-${process.pid}`;
-      renameSync(dir, old);
-      renameSync(tmp, dir);
-      rmSync(old, { recursive: true, force: true });
-      replaced++;
+    try {
+      sweepSkill(dir);
+      const now = folderHash(dir);
+      if (!now || !next) continue;
+      if (now !== next) {
+        if (!RELEASED.has(now) && records()[dir] !== now) continue;
+        const tmp = copyBeside(shipped, dir);
+        const old = `${dir}.old-${process.pid}`;
+        renameSync(dir, old);
+        renameSync(tmp, dir);
+        rmSync(old, { recursive: true, force: true });
+        replaced++;
+      }
+      record(dir, next);
+    } catch {
+      // dibs doctor reports a folder that stays old.
+      failed++;
     }
-    record(dir, next);
   }
-  return replaced;
+  return { replaced, failed };
 }
 
 // Backups live beside the registry, not in a skills folder: an agent would load a second skill named dibs from there.

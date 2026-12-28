@@ -68,6 +68,10 @@ Checked on macOS 27.3 with the folder added:
 - Codex 0.180.0 and Gemini CLI 0.74.1: `take port` works and sees the ports that processes outside the sandbox use. Other takes
   were not run there.
 
+Do not give a sandbox write access to `~/Library/Application Support/dibs`: dibs runs the code it keeps there. A call in a
+sandbox that allows only the registry folder therefore never switches to a [downloaded release](reference.md#updating); the
+next call outside it does.
+
 A sandbox without network access stops the daily [look for a newer dibs](reference.md#a-newer-dibs): the command answers as
 usual. Agents see no line about a new version, because their stderr is not a terminal.
 

@@ -1,12 +1,13 @@
-// When dibs looks for a newer release, and what it does with one by its mode: say it, or install it (selfupdate.ts). A command
-// reads only files; the network belongs to a detached copy of this file, except in `dibs update`, which a person waits for. So no
-// other command waits for GitHub and a sandbox without network changes no answer.
+// When dibs looks for a newer release, and what it does with one by its mode: say it, or install it (selfupdate.ts). The network
+// belongs to a detached copy of this file, except in `dibs update`, which a person waits for: after its answer a command reads
+// files and at most switches to a release that is already downloaded. So no other command waits for GitHub and a sandbox without
+// network changes no answer.
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { dropStore, install, latestRelease, lock, lockStore, readStore, stage, waiting, writeStore, type Holders, type Pending, type Release, type Updated } from './selfupdate.ts';
-import { installedSkills } from './skill.ts';
+import { dropStore, install, latestRelease, lock, lockStore, readStore, settle, stage, waiting, writeStore, type Holders, type Pending, type Release, type Updated } from './selfupdate.ts';
+import { installedSkills, shippedSkill } from './skill.ts';
 import { isVersion, newer, ownVersion } from './store.ts';
 
 const CHECK = '--check';
@@ -47,9 +48,6 @@ function change(home: string, edit: (s: State) => State | null): boolean {
 // A time ahead of the clock counts as long ago, or a clock that was set back would stop the checks.
 const olderThan = (at: number | undefined, age: number): boolean => at === undefined || Date.now() - at >= age || at > Date.now();
 
-// A build from source has no release to compare with.
-const silenced = (): boolean => !!process.env.CI || !!process.env.DIBS_NO_UPDATE_CHECK || ownVersion() === '0.0.0-dev';
-
 const modeOf = (s: State): Mode => (s.mode === 'off' || s.mode === 'auto' ? s.mode : 'notify');
 
 // A new first or second number is how a release says that commands behave differently (CONTRIBUTING.md): only the third may grow
@@ -60,8 +58,9 @@ export function setMode(home: string, mode: Mode): void {
   mkdirSync(home, { recursive: true, mode: 0o700 });
   if (!change(home, (s) => ({ ...s, mode }))) throw new Error(`could not write ${stateFile(home)}: another dibs holds it`);
   // What waits for the leases must not arrive after the person has turned it off.
+  // A version that already runs stays noted: only its skill folders are left to do.
   const p = readStore<Pending>('pending.json');
-  if (p?.home === home && (mode === 'off' || (mode === 'notify' && p.by === 'auto'))) dropStore('pending.json');
+  if (p?.home === home && newer(p.version, ownVersion()) && (mode === 'off' || (mode === 'notify' && p.by === 'auto'))) dropStore('pending.json');
 }
 
 export function updateStatus(home: string): { mode: Mode | null; current: string; latest: string | null; checked_at: string | null; waiting: string | null } {
@@ -90,7 +89,8 @@ export async function updateNow(home: string): Promise<Answer> {
     const latest = await latestRelease();
     if (!latest) throw new Error('the Homebrew formula of dibs on GitHub names no release: try again later');
     if (!newer(latest.version, from)) {
-      dropStore('pending.json');
+      // Also what an interrupted update left to do with the skill folders.
+      settle({ version: from, by: 'person', home }, shippedSkill);
       return { mode, from, to: from, state: 'current' };
     }
     await stage(latest);
@@ -109,18 +109,26 @@ function finish(pending: Pending): void {
   if ('updated' in done) writeStore('updated.json', done.updated);
 }
 
-// The mode may have changed since the release was downloaded: only what a person asked for, or what auto may still do.
+// Switches to a release that waited for the leases, or finishes the skill folders of one that runs already. The mode may have
+// changed since the download: only what a person asked for, or what auto may still do.
 function activate(home: string, mode: Mode): void {
+  const own = ownVersion();
   const due = () => {
-    const p = waiting(home);
-    return p && (p.by === 'person' || mode === 'auto') ? p : null;
+    const p = readStore<Pending>('pending.json');
+    if (p?.home === home && p.version === own) return p;
+    const w = waiting(home);
+    return w && (w.by === 'person' || mode === 'auto') ? w : null;
   };
   if (!due()) return;
   const unlock = lockStore(0);
   if (!unlock) return;
   try {
     const p = due();
-    if (p) finish(p);
+    if (p && p.version !== own) finish(p);
+    else if (p) {
+      const skill = settle(p, shippedSkill);
+      if (p.from && p.from !== own) writeStore('updated.json', { from: p.from, to: own, skill });
+    }
   } finally {
     unlock();
   }
@@ -141,11 +149,13 @@ const done = ({ from, to, skill }: Updated): string =>
 // After the answer of a command. `say` is true only for one that exits 0: a caller that reads why one failed gets nothing added.
 export function afterCommand(home: string, say: boolean): void {
   try {
-    // No home yet: a command that needs none, such as --help, does not create one for this.
-    if (!existsSync(home) || silenced()) return;
+    // No home yet: a command that needs none, such as --help, does not create one for this. A build from source has no release
+    // to compare with.
+    if (!existsSync(home) || ownVersion() === '0.0.0-dev') return;
     const s = read(home);
     if (!s) return;
-    const mode = modeOf(s);
+    // The variables stop this call from asking, not a downloaded release from being switched on.
+    const mode = process.env.CI || process.env.DIBS_NO_UPDATE_CHECK ? 'off' : modeOf(s);
     try {
       // Also with off: what a person asked dibs update for since then still arrives.
       activate(home, mode);
@@ -184,36 +194,49 @@ export function afterCommand(home: string, say: boolean): void {
 
 // When this computer first saw the release, in the store so that a sandboxed agent cannot age it. A time ahead of the clock
 // starts the wait again.
-function firstSeen({ version }: Release): number {
-  const seen = readStore<{ version: string; at: number }>('seen.json');
-  if (seen?.version === version && seen.at <= Date.now()) return seen.at;
+function firstSeen({ version, sha256 }: Release): number {
+  // A release replaced under its version is a new one: its day starts again.
+  const seen = readStore<Release & { at: number }>('seen.json');
+  if (seen?.version === version && seen.sha256 === sha256 && seen.at <= Date.now()) return seen.at;
   const at = Date.now();
-  writeStore('seen.json', { version, at });
+  writeStore('seen.json', { version, sha256, at });
   return at;
 }
 
-// Auto installs a fix that has been out for a day, so that a bad release can be replaced before it arrives.
-async function autoUpdate(home: string, latest: Release, seenAt: number): Promise<void> {
-  // A newer release replaces the one that auto had downloaded and could not switch to.
-  const pending = readStore<Pending>('pending.json');
-  if (pending?.by === 'auto' && pending.version !== latest.version) dropStore('pending.json');
-  const own = ownVersion();
+// Auto installs a fix that has been out for a day, so that a bad release can be replaced before it arrives. False, or an error:
+// the install that is due has not happened, and the check is to be tried again.
+async function autoUpdate(home: string, latest: Release): Promise<boolean> {
   const auto = () => read(home)?.mode === 'auto';
-  if (!auto() || !newer(latest.version, own) || changesCommands(latest.version, own) || Date.now() - seenAt < DAY) return;
+  let seenAt: number;
+  try {
+    seenAt = firstSeen(latest);
+  } catch (e) {
+    // A store that cannot be written leaves only the automatic install out.
+    if (auto()) throw e;
+    return true;
+  }
+  const own = ownVersion();
+  const young = Date.now() - seenAt < DAY;
+  // A newer release, or other content under the same version, replaces what auto had downloaded and could not switch to.
+  const pending = readStore<Pending>('pending.json');
+  if (pending?.by === 'auto' && newer(pending.version, own) && (pending.version !== latest.version || young)) dropStore('pending.json');
+  if (!auto() || !newer(latest.version, own) || changesCommands(latest.version, own) || young) return true;
   const unlock = lockStore(0);
-  if (!unlock) return;
+  if (!unlock) return false;
   try {
     await stage(latest);
     // `dibs update off` or notify can have answered during the download.
-    if (!auto()) return;
+    if (!auto()) return true;
     const asked = waiting(home)?.by === 'person';
     finish({ version: latest.version, by: asked ? 'person' : 'auto', home });
+    return true;
   } finally {
     unlock();
   }
 }
 
-// The detached process. Its stdio goes nowhere, so a failure just ends it and `tried_at` alone records the attempt.
+// The detached process. Its stdio goes nowhere, so a failure just ends it: `tried_at` spaces the next attempt by an hour, and
+// `checked_at` is written only once nothing is left to do for a day.
 async function check(home: string): Promise<void> {
   // One at a time, for the case of a request that outlives the hour, as on a Mac that went to sleep.
   const release = lock(join(home, 'update-check.lock'), 0);
@@ -224,14 +247,9 @@ async function check(home: string): Promise<void> {
     if (!s || s.mode === 'off') return;
     const latest = await latestRelease();
     if (!latest) return;
-    // Noted before checked_at: the check a day after this one must find the day over. A store that cannot be written leaves only
-    // the automatic install out.
-    let seenAt: number | undefined;
-    try {
-      seenAt = firstSeen(latest);
-    } catch {}
-    change(home, (s) => ({ ...s, latest: latest.version, checked_at: Date.now() }));
-    if (seenAt !== undefined) await autoUpdate(home, latest, seenAt);
+    change(home, (s) => ({ ...s, latest: latest.version }));
+    // checked_at comes after the first sight of the release: the check a day after this one must find the day over.
+    if (await autoUpdate(home, latest)) change(home, (s) => ({ ...s, checked_at: Date.now() }));
   } finally {
     release();
   }

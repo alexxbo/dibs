@@ -102,7 +102,8 @@ dibs skill remove             # deletes it again; --dry-run works here too
 It writes `~/.agents/skills/dibs` (read by Codex, Gemini CLI, OpenCode, GitHub Copilot and Cursor) and
 `~/.claude/skills/dibs` (Claude Code). A folder of that name that differs from the shipped skill is moved to
 `~/.machine/skill-backups` first (`$DIBS_HOME/skill-backups`), on install and on remove. Run `dibs skill install`
-again after an upgrade to refresh it; `dibs doctor` reports an installed skill that differs from the shipped one. No file of any project changes.
+again after a `brew` or `npm` upgrade to refresh it. [`dibs update`](docs/reference.md#updating) refreshes a skill that you
+did not edit by itself. `dibs doctor` reports an installed skill that differs from the shipped one. No file of any project changes.
 
 The skill tells the agent to run `dibs take --boot`, to use only the udid, serial and ports it gets back from `dibs env`,
 never to boot or create a device by hand, and to run `dibs give` when it is done. The agent passes `--run <id>` when

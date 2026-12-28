@@ -2,7 +2,7 @@ import { before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { appendFileSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cliHome, errorJson, json, scratch, stubTools, until } from './helpers.ts';
@@ -11,6 +11,10 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 const STAND_IN = new URL('./fixtures/formula-fetch.ts', import.meta.url).href;
 const TOOLS = stubTools({}).env;
 const DAY = 86_400_000;
+const HOUR = 3_600_000;
+const OLD_SKILL = join(root, 'test/fixtures/released-skills/v0.4.2');
+// No process has this id: macOS stops at 99998.
+const GONE = 999_999;
 const skillText = (dir: string) => readFileSync(join(dir, 'SKILL.md'), 'utf8');
 const SHIPPED = join(root, 'skills/dibs');
 
@@ -57,19 +61,19 @@ function machine(published: Release, installed = packageOf('0.4.1')) {
     ...process.env, ...TOOLS, HOME: user, DIBS_HOME: home, MACHINE_HOME: home, MACHINE_POOLS_HELD: '', CI: '', DIBS_NO_UPDATE_CHECK: '',
     NODE_OPTIONS: `--import=${STAND_IN}`, DIBS_TEST_FETCHES: log, ...publishedNow,
   });
-  const exec = (args: string[], terminal = false) => {
+  const exec = (args: string[], terminal = false, extra: Record<string, string> = {}) => {
     // script(1) gives the command a real terminal and puts both of its streams on stdout.
     const [bin, ...rest] = [...(terminal ? ['/usr/bin/script', '-q', '/dev/null'] : []), process.execPath, ...args];
-    const r = spawnSync(bin!, rest, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: env() });
+    const r = spawnSync(bin!, rest, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...env(), ...extra } });
     return { code: r.status!, stdout: r.stdout.replace('^D\b\b', '').replaceAll('\r\n', '\n'), stderr: r.stderr };
   };
   const cli = join(installed, 'dist/bin.js');
-  const run = (args: string[], terminal?: boolean) => exec([cli, ...args], terminal);
+  const run = (args: string[], terminal?: boolean, extra?: Record<string, string>) => exec([cli, ...args], terminal, extra);
   const version = () => run(['--version']).stdout.trim();
   const state = () => JSON.parse(readFileSync(join(home, 'update.json'), 'utf8'));
   const write = (s: object) => writeFileSync(join(home, 'update.json'), JSON.stringify(s));
   // The detached process of a command, run here to its end.
-  const check = () => assert.equal(exec([join(installed, 'dist/update.js'), '--check', home]).code, 0);
+  const check = (code = 0) => assert.equal(exec([join(installed, 'dist/update.js'), '--check', home]).code, code);
   // As if this computer had first seen the release a day earlier.
   const aDayLater = () => {
     const file = join(store, 'seen.json');
@@ -305,7 +309,7 @@ test('an update creates no skill folder and follows no link', () => {
   const m = machine(next);
   m.quiet('notify');
   const elsewhere = scratch();
-  const old = join(root, 'test/fixtures/released-skills/v0.4.2');
+  const old = OLD_SKILL;
   cpSync(old, elsewhere, { recursive: true });
   mkdirSync(join(m.user, '.claude/skills'), { recursive: true });
   symlinkSync(elsewhere, m.skillDir('claude'));
@@ -337,4 +341,130 @@ test('an update writes no code into the registry folder', () => {
   m.quiet('notify');
   m.run(['update']);
   assert.deepEqual(readdirSync(m.home, { recursive: true }).filter((f) => String(f).endsWith('.js') && !String(f).startsWith('user')), []);
+});
+
+// Source: approved plan of self-update: a day passes so that a bad release can be replaced before it arrives.
+test('a release replaced under its version waits its own day, and the content taken down is never installed', () => {
+  const replaced = release('0.4.2', (dir) => appendFileSync(join(dir, 'skills/dibs/SKILL.md'), 'Replaced.\n'));
+  const m = machine(next);
+  m.write({ mode: 'auto' });
+  m.check();
+  m.aDayLater();
+  m.publish(replaced);
+  m.check();
+  assert.equal(m.version(), '0.4.1');
+  // Also one that was downloaded and waits for a lease.
+  m.aDayLater();
+  m.run(['take', 'port', '--run', 'e2e']);
+  m.check();
+  m.publish(next);
+  m.check();
+  m.run(['give', '--run', 'e2e']);
+  assert.equal(m.version(), '0.4.1');
+  m.run(['update']);
+  assert.equal(skillText(join(m.store, 'versions/0.4.2/skills/dibs')), skillText(SHIPPED));
+});
+
+// Source: approved plan of self-update: what a check could not do is tried again after an hour, not after a day.
+test('an automatic install that fails is tried again after an hour', async () => {
+  const m = machine(next);
+  m.write({ mode: 'auto' });
+  m.check();
+  m.aDayLater();
+  m.write({ ...m.state(), checked_at: Date.now() - DAY, tried_at: Date.now() - DAY });
+  m.publish({ ...next, DIBS_TEST_TARBALL: '' });
+  m.check(1);
+  assert.equal(m.version(), '0.4.1');
+  m.publish(next);
+  m.write({ ...m.state(), tried_at: Date.now() - HOUR });
+  m.run(['list']);
+  await until('the switch', () => existsSync(join(m.store, 'current')));
+});
+
+// Source: approved plan of self-update: the version that waits is switched on after the last give. The variable and CI stop the
+// look for versions, as off does.
+test('a release that waits is switched on by a give that asks for no versions', () => {
+  const m = machine(next);
+  m.quiet('notify');
+  m.run(['take', 'port', '--run', 'e2e']);
+  m.run(['update']);
+  assert.equal(m.run(['give', '--run', 'e2e'], false, { DIBS_NO_UPDATE_CHECK: '1' }).code, 0);
+  assert.equal(m.version(), '0.4.2');
+});
+
+// Source: the captain asked for auto update of the skill too. pending.json and the folder left by the first rename are written
+// here as a process killed between the switch and the end of the skill folders leaves them.
+test('an update that was killed after the switch brings the skill folders with the next command', () => {
+  const m = machine(next);
+  m.quiet('notify');
+  m.run(['update']);
+  cpSync(OLD_SKILL, `${m.skillDir('agents')}.old-${GONE}`, { recursive: true });
+  cpSync(OLD_SKILL, m.skillDir('claude'), { recursive: true });
+  writeFileSync(join(m.store, 'pending.json'), JSON.stringify({ version: '0.4.2', by: 'person', home: m.home, from: '0.4.1' }));
+  assert.equal(m.run(['list'], true).stdout, LIST + line('0.4.2', '0.4.1', true));
+  assert.equal(skillText(m.skillDir('agents')), skillText(SHIPPED));
+  assert.equal(skillText(m.skillDir('claude')), skillText(SHIPPED));
+  assert.deepEqual(readdirSync(join(m.user, '.agents/skills')), ['dibs']);
+});
+
+// Source: the captain asked for auto update of the skill too.
+test('a skill folder that cannot be written holds back no other and is updated once it can be', () => {
+  const m = machine(next);
+  m.quiet('notify');
+  for (const kind of ['agents', 'claude'] as const) cpSync(OLD_SKILL, m.skillDir(kind), { recursive: true });
+  const locked = join(m.user, '.agents/skills');
+  chmodSync(locked, 0o500);
+  try {
+    m.run(['update']);
+    assert.equal(skillText(m.skillDir('agents')), skillText(OLD_SKILL));
+    assert.equal(skillText(m.skillDir('claude')), skillText(SHIPPED));
+  } finally {
+    chmodSync(locked, 0o700);
+  }
+  m.run(['list']);
+  assert.equal(skillText(m.skillDir('agents')), skillText(SHIPPED));
+  // As after a copy of a released skill comes back, such as from a backup.
+  rmSync(m.skillDir('agents'), { recursive: true });
+  cpSync(OLD_SKILL, m.skillDir('agents'), { recursive: true });
+  assert.equal(json(m.run(['update'])).state, 'current');
+  assert.equal(skillText(m.skillDir('agents')), skillText(SHIPPED));
+});
+
+// Source: spec of self-update: what an interrupted update left is cleared, by the one process that holds the update lock. The
+// other temporary files belong to writers without that lock, and a live process may be writing its skill folder.
+test('an update clears what a killed one left, and nothing that another process may be writing', () => {
+  const m = machine(next);
+  m.quiet('notify');
+  cpSync(OLD_SKILL, m.skillDir('agents'), { recursive: true });
+  cpSync(OLD_SKILL, `${m.skillDir('agents')}.tmp-${process.pid}`, { recursive: true });
+  mkdirSync(join(m.store, `versions/0.4.2.tmp-${GONE}`), { recursive: true });
+  for (const name of [`current.tmp-${GONE}`, `skills.json.tmp-${GONE}`, `seen.json.tmp-${GONE}`]) writeFileSync(join(m.store, name), '');
+  m.run(['update']);
+  assert.deepEqual(readdirSync(join(m.store, 'versions')), ['0.4.2']);
+  assert.deepEqual(readdirSync(m.store).filter((n) => n.includes('.tmp-')).sort(), [`seen.json.tmp-${GONE}`, `skills.json.tmp-${GONE}`]);
+  assert.deepEqual(readdirSync(join(m.user, '.agents/skills')).sort(), ['dibs', `dibs.tmp-${process.pid}`]);
+});
+
+// Source: spec of self-update: the installed code runs when the download does not load, not after it has run the command.
+test('a download that fails after its command has run does not run it again', () => {
+  const m = machine(next);
+  m.quiet('notify');
+  m.run(['update']);
+  appendFileSync(join(m.store, 'versions/0.4.2/dist/cli.js'), '\nthrow new Error("late failure");\n');
+  const r = m.run(['list']);
+  assert.deepEqual([r.code, r.stdout], [1, LIST]);
+});
+
+// Source: the captain asked for auto update of dibs: a person who runs dibs update and gets no update is told why.
+test('a failed dibs update names the address and the cause', () => {
+  const formula = 'https://raw.githubusercontent.com/alexxbo/homebrew-tap/main/Formula/dibs.rb';
+  for (const [change, cause] of [
+    [{ DIBS_TEST_FORMULA: '' }, 'getaddrinfo ENOTFOUND raw.githubusercontent.com'],
+    [{ DIBS_TEST_STATUS: '503' }, 'HTTP 503'],
+  ] as const) {
+    const m = machine(next);
+    m.quiet('notify');
+    const r = m.run(['update'], false, change);
+    assert.deepEqual([r.code, errorJson(r).message], [1, `could not download ${formula}: ${cause}`]);
+  }
 });

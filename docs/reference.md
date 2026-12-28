@@ -109,8 +109,8 @@ One JSON line on stderr is not an error: a `dibs run --pool` that waited more th
 
 Once a day dibs reads the version in the formula of its Homebrew tap,
 `https://raw.githubusercontent.com/alexxbo/homebrew-tap/main/Formula/dibs.rb`. A separate process does it after a command has
-answered, so no command waits. A request that fails, for example without a network or in a sandbox, changes no answer, and dibs
-asks again after an hour.
+answered, so no command waits. A request or an automatic install that fails, for example without a network or in a sandbox,
+changes no answer, and dibs tries again after an hour.
 
 When yours is older, a command that succeeds also prints two lines on stderr, after an empty line, once a day for each new
 version:
@@ -127,7 +127,8 @@ Only a terminal gets the lines: none appear when stderr is a pipe or a file, or 
 JSON and exit codes are the same with and without them.
 
 `dibs update off` stops the request, the lines and the automatic install, and `dibs update notify` turns the lines on again.
-`DIBS_NO_UPDATE_CHECK=1` does the same as `off` for one call or shell. With `CI` set, and in a build from source, dibs never
+`DIBS_NO_UPDATE_CHECK=1` does the same as `off` for one call or shell. Neither cancels a release that already waits because of
+this variable or `CI`: the call still switches to it. With `CI` set, and in a build from source, dibs never
 asks. The mode and the last check are in `update.json` in the [home folder](../SECURITY.md#scope).
 
 ## Updating
@@ -138,19 +139,21 @@ the formula's sha256, unpacks it, runs its `--version` and switches to it. `brew
 installed.
 
 dibs switches only while there is no lease and no pool slot. Until then the answer says `waiting` and names the holders, and
-the release is switched on by the dibs command after which none is left, such as the last `give`.
+the release is switched on by the dibs command after which none is left, such as the last `give`. A command in a sandbox that
+[may write only the registry folder](agents.md#sandboxes) cannot switch: the next command outside it does.
 
 `dibs update auto` installs by itself, from the daily check, when all of these hold:
 
 - the release raises only the third number, such as 0.4.2 to 0.4.3;
-- a day has passed since this Mac first saw it;
+- a day has passed since this Mac first saw it. A release that is replaced under the same version starts a new day;
 - nobody holds a lease or a pool slot.
 
 A release that changes commands waits for `dibs update`, and a terminal is told so.
 
 After an update, dibs also updates the agent skill: each of the two skill folders whose files are exactly those that a release
 or `dibs skill install` wrote there. A folder that you edited, a link and a folder that does not exist stay as they are, and
-`dibs doctor` reports an old one. The next command in a terminal prints one notice:
+`dibs doctor` reports an old one. A folder that could not be written is tried again by later commands. The next command in a
+terminal prints one notice:
 
 ```
 dibs and its agent skill are now 0.4.3 (was 0.4.2).
@@ -159,7 +162,8 @@ What changed: https://github.com/alexxbo/dibs/releases/tag/v0.4.3
 
 Downloaded releases are in `~/Library/Application Support/dibs`. The installed `dibs` runs the downloaded release while that
 one is newer than itself and loads; else it runs itself, also after `brew upgrade` to a later version. To go back to the
-installed version, run `dibs update notify` and delete that folder. A release from before this one does not look there.
+installed version, run `dibs update notify` and delete that folder. A release from before this one does not look there. This
+way back does not work after a release that upgraded the registry: an older dibs refuses the upgraded registry.
 
 ## doctor findings
 

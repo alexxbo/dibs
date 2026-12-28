@@ -4,7 +4,8 @@ dibs is a macOS CLI (Node.js 24+, TypeScript compiled to `dist/`, command entry 
 
 ## Layout
 
-- `src/bin.ts` — the command's entry: the Node version check, then `cli.ts`.
+- `src/bin.ts` — the command's entry: the Node version check, then `cli.ts`, taken from the downloaded release when that
+  one is newer than the installed package.
 - `src/cli.ts` — argument parsing, JSON output, exit codes. `src/errors.ts` — error codes and their exit codes (one per
   cause). `src/registry.ts` — schema migration, leases (all-or-none `take`, `take --wait`, `give`, `list`, `adopt`) and the
   sweep of dead owners. `src/owner.ts` — default owner (git worktree root, else the owner of the

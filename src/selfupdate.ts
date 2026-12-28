@@ -8,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { bootedSims, listeningPorts } from './devices.ts';
 import { slots, type Slot } from './pools.ts';
 import { list, openRegistry, realDeps, tx, type Lease } from './registry.ts';
-import { refreshSkills } from './skill.ts';
+import { refreshSkills, shippedSkill } from './skill.ts';
 import { newer, ownVersion, store, versionDir } from './store.ts';
 
 // The file Homebrew installs from, so dibs never offers a version that brew does not have.
@@ -19,13 +19,24 @@ const SHA256 = /^ {2}sha256 "([0-9a-f]{64})"$/m;
 export type Release = { version: string; sha256: string };
 export type Holders = { leases: Lease[]; pools: Slot[] };
 // `home`: the registry whose leases hold the switch back.
-export type Pending = { version: string; by: 'auto' | 'person'; home: string };
+// `from`: set from before the switch until the switch has been noted, so that an interrupted update can still be said.
+export type Pending = { version: string; by: 'auto' | 'person'; home: string; from?: string };
 export type Updated = { from: string; to: string; skill: boolean };
 
+// The error names the address and the cause, which fetch alone leaves out of its "fetch failed".
+async function get(url: string, timeoutMs: number): Promise<Buffer> {
+  try {
+    const res = await fetch(url, { headers: { 'user-agent': 'dibs' }, signal: AbortSignal.timeout(timeoutMs) });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return Buffer.from(await res.arrayBuffer());
+  } catch (e) {
+    const { cause, message } = e as Error & { cause?: { message?: string; code?: string } };
+    throw new Error(`could not download ${url}: ${cause?.message || cause?.code || message}`);
+  }
+}
+
 export async function latestRelease(): Promise<Release | null> {
-  const res = await fetch(FORMULA, { headers: { 'user-agent': 'dibs' }, signal: AbortSignal.timeout(10_000) });
-  if (!res.ok) return null;
-  const text = await res.text();
+  const text = (await get(FORMULA, 10_000)).toString();
   const version = RELEASE_URL.exec(text)?.[1];
   const sha256 = SHA256.exec(text)?.[1];
   return version && sha256 ? { version, sha256 } : null;
@@ -68,10 +79,11 @@ export const dropStore = (name: string): void => rmSync(join(store(), name), { f
 
 const entries = (dir: string): string[] => (existsSync(dir) ? readdirSync(dir) : []);
 
-// What a killed download or switch left. Only the holder of the store lock writes these names.
+// What a killed download or switch left. Only these two: the holder of the store lock alone writes them, while the other
+// temporary files of the store belong to writers that take no lock.
 function sweepLeftovers(): void {
-  for (const dir of [store(), join(store(), 'versions')]) {
-    for (const name of entries(dir)) if (/\.tmp-\d+$/.test(name)) rmSync(join(dir, name), { recursive: true, force: true });
+  for (const [dir, leftover] of [[join(store(), 'versions'), /\.tmp-\d+$/], [store(), /^current\.tmp-\d+$/]] as const) {
+    for (const name of entries(dir)) if (leftover.test(name)) rmSync(join(dir, name), { recursive: true, force: true });
   }
 }
 
@@ -88,15 +100,15 @@ function starts(dir: string, version: string): boolean {
 }
 
 // Downloads a release beside the others and renames it into place once its checksum is that of the formula and it starts, so a
-// folder with a version for its name is always whole. The caller holds the store lock.
+// folder with a version for its name is always whole. The checksum stays in the folder: a release replaced under the same
+// version is downloaded again. The caller holds the store lock.
 export async function stage({ version, sha256 }: Release): Promise<void> {
   sweepLeftovers();
   const dir = versionDir(version);
-  if (starts(dir, version)) return;
+  const sumFile = join(dir, '.sha256');
+  if (existsSync(sumFile) && readFileSync(sumFile, 'utf8') === sha256 && starts(dir, version)) return;
   const url = `https://github.com/alexxbo/dibs/releases/download/v${version}/dibs-cli-${version}.tgz`;
-  const res = await fetch(url, { headers: { 'user-agent': 'dibs' }, signal: AbortSignal.timeout(60_000) });
-  if (!res.ok) throw new Error(`could not download ${url}: HTTP ${res.status}`);
-  const tarball = Buffer.from(await res.arrayBuffer());
+  const tarball = await get(url, 60_000);
   const got = createHash('sha256').update(tarball).digest('hex');
   if (got !== sha256) throw new Error(`${url} has sha256 ${got}, the Homebrew formula says ${sha256}: nothing is installed`);
   const tmp = `${dir}.tmp-${process.pid}`;
@@ -104,6 +116,7 @@ export async function stage({ version, sha256 }: Release): Promise<void> {
   try {
     execFileSync('/usr/bin/tar', ['-xzf', '-', '-C', tmp, '--strip-components', '1'], { input: tarball, stdio: ['pipe', 'ignore', 'pipe'] });
     if (!starts(tmp, version)) throw new Error(`dibs ${version} does not start with Node.js ${process.versions.node}: nothing is installed`);
+    writeFileSync(join(tmp, '.sha256'), sha256);
     rmSync(dir, { recursive: true, force: true });
     renameSync(tmp, dir);
   } finally {
@@ -151,22 +164,26 @@ function currentVersion(): string | null {
   }
 }
 
-// Switches to a staged release and brings the untouched skill folders with it. The caller holds the store lock.
-export function install(pending: Pending): { held: Holders } | { updated: Updated } {
+// Brings the untouched skill folders to the skill in `shipped`, then drops pending.json. While a folder cannot be written, the
+// file stays and a later command tries again. True: a folder was replaced.
+export function settle({ version, by, home }: Pending, shipped: string): boolean {
+  const { replaced, failed } = refreshSkills(shipped);
+  if (failed) writeStore('pending.json', { version, by, home });
+  else dropStore('pending.json');
+  return replaced > 0;
+}
+
+// Switches to a staged release and brings the skill folders with it. pending.json is written first and dropped last, so that a
+// process killed on the way leaves a later command to finish. The caller holds the store lock.
+export function install({ version, by, home }: Pending): { held: Holders } | { updated: Updated } {
   const from = ownVersion();
-  const held = switchTo(pending.home, pending.version);
+  writeStore('pending.json', { version, by, home, from });
+  const held = switchTo(home, version);
   if (held) {
-    writeStore('pending.json', pending);
+    writeStore('pending.json', { version, by, home });
     return { held };
   }
-  dropStore('pending.json');
-  let skill = false;
-  try {
-    skill = refreshSkills(join(versionDir(pending.version), 'skills', 'dibs')) > 0;
-  } catch {
-    // The switch is done: a skill folder that cannot be written stays, and dibs doctor reports it.
-  }
-  return { updated: { from, to: pending.version, skill } };
+  return { updated: { from, to: version, skill: settle({ version, by, home }, join(versionDir(version), 'skills', 'dibs')) } };
 }
 
 // The staged release that waits for this registry, if any.
