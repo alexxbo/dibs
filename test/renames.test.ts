@@ -2,7 +2,7 @@
 // call goes on with the device list it read at its start, although inventory.yaml has been changed since. And dibs env names only devices
 // that its owner holds, whatever name inventory.yaml has for them by now. Nor does a take or an adopt of a moved pin lease the device of another
 // owner, whichever dibs took that lease. And an owner gets the device it holds, whatever id has moved to it, but not a running device that
-// it does not hold and dibs did not boot. A device that nobody holds is free for every owner, also while another one holds the device that had its
+// it does not hold and dibs did not boot. A class, a tag or a|b gives it that device before any other. A device that nobody holds is free for every owner, also while another one holds the device that had its
 // id before.
 // Intent: once an id was renamed, dibs devices and dibs doctor show the lease on its device, so that no agent is told to use a device that a
 // take refuses.
@@ -12,14 +12,15 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import type { BootIo } from '../src/boot.ts';
 import { buildCatalog } from '../src/catalog.ts';
-import { validateInventory, type Device } from '../src/inventory.ts';
+import { DEFAULT_LIMITS, validateInventory, type Device } from '../src/inventory.ts';
 import { doctor } from '../src/doctor.ts';
 import { ownerEnv } from '../src/env.ts';
-import { claimForShutdown } from '../src/lifecycle.ts';
+import { claimForShutdown, reap } from '../src/lifecycle.ts';
 import { processStart } from '../src/owner.ts';
 import { MachineError, adopt, devices, give, list, take, takeWaiting, type Owner } from '../src/registry.ts';
 import { save } from '../src/saved.ts';
 import { cli, cliHome, code, expectExit, json, setup } from './helpers.ts';
+import { PRO_MAX, SE } from './machine.ts';
 
 const a: Owner = { type: 'run', id: 'a' };
 const b: Owner = { type: 'run', id: 'b' };
@@ -131,6 +132,81 @@ for (const [how, hold] of notBootedByDibs) {
     }
   }
 }
+
+// Source: README, a class gives your own lease first. Run a held the iPhone SE under the id that this one had before, and a class gave it the idle
+// Pro Max as well, which dibs had booted. The Pro Max is no lease of run a either when the id has moved to it.
+const iphones: Device[] = [
+  { id: PRO_MAX, platform: 'ios', type: 'sim', udid: PRO_MAX, name: 'iPhone 15 Pro Max', class: 'ios:iphone', runtime: '27.3', state: 'booted' },
+  { id: SE, platform: 'ios', type: 'sim', udid: SE, name: 'iPhone SE (3rd generation)', class: 'ios:iphone', runtime: '27.3', state: 'shutdown' },
+];
+const readIphones = (file: object) => {
+  const inv = validateInventory({ ...file, tag: { [PRO_MAX]: ['ci'], [SE]: ['ci'] } });
+  return { ...inv, devices: buildCatalog(inv, iphones) };
+};
+const listedIphones = (id: string) => readIphones({ devices: [{ id: 'max', platform: 'ios', type: 'sim', udid: PRO_MAX }, { id, platform: 'ios', type: 'sim', udid: SE }] });
+const sePinned = readIphones({ pin: { ci_phone: SE } });
+const seRenamed = readIphones({ pin: { second: SE } });
+const withIdleProMax = (over: Parameters<typeof setup>[0] = {}) => {
+  const m = setup({ booted: () => new Set([PRO_MAX]), ...over });
+  m.db.prepare("INSERT INTO booted (key, resource, platform, booted_at, idle_since, due) VALUES (?, ?, 'ios', '2026-11-16T00:00:00Z', '2026-11-16T00:00:00Z', 0)").run(PRO_MAX, PRO_MAX);
+  return m;
+};
+for (const [what, before, after] of [
+  ['its pin was renamed', sePinned, seRenamed],
+  ['its listed id was renamed', listedIphones('ci_phone'), listedIphones('second')],
+  ['its pin moved to the idle one', sePinned, readIphones({ pin: { ci_phone: PRO_MAX, second: SE } })],
+] as const) {
+  for (const wanted of ['ios:iphone', 'tag:ci', `${PRO_MAX}|second`]) {
+    test(`${wanted} gives an owner the simulator it holds and not an idle one before it, after ${what}`, () => {
+      const { db, deps } = withIdleProMax();
+      take(db, before, a, ['ci_phone'], null, deps);
+      assert.deepEqual(take(db, after, a, [wanted], null, deps).map((l) => l.resource), ['second']);
+    });
+  }
+}
+
+test('a|b gives an owner the cabled phone it holds and not a free one before it, after its listed id was renamed', () => {
+  const phones = (id: string) => read({ devices: [{ id: 'spare', platform: 'ios', type: 'physical', udid: '00008030-001A2B3C4D5E802E' }, { id, platform: 'ios', type: 'physical', udid: '00008101-000A1B2C3D4E001E' }] });
+  const { db, deps } = setup();
+  take(db, phones('phone'), a, ['phone'], null, deps);
+  assert.deepEqual(take(db, phones('second'), a, ['spare|second'], null, deps).map((l) => l.resource), ['second']);
+});
+
+// Source: review of that order. A phone listed by its serial as the id has no serial of its own in the catalog once adb stops listing it, and its
+// owner then got the spare one as well.
+const SERIAL = '39081FDJH004NV';
+const plugged: Device = { id: SERIAL, platform: 'android', type: 'physical', serial: SERIAL, name: 'Pixel 8', class: 'android:phone', state: 'booted' };
+for (const [what, held] of [
+  ['listed by its serial', { id: SERIAL, platform: 'android', type: 'physical' }],
+  ['listed by its serial since its id was renamed', { id: 'phone', platform: 'android', type: 'physical', serial: SERIAL }],
+] as const) {
+  test(`a|b gives an owner the phone it holds and not a free one before it, when that is ${what} and is unplugged`, () => {
+    const listing = (phone: object, seen: Device[]) => {
+      const inv = validateInventory({ devices: [{ id: 'spare', platform: 'android', type: 'physical', serial: '2B101FDH200ABC' }, phone] });
+      return { ...inv, devices: buildCatalog(inv, seen) };
+    };
+    const { db, deps } = setup();
+    take(db, listing(held, [plugged]), a, [held.id], null, deps);
+    const unplugged = listing({ id: SERIAL, platform: 'android', type: 'physical' }, []);
+    assert.deepEqual(take(db, unplugged, a, [`spare|${SERIAL}`], null, deps).map((l) => l.resource), [SERIAL]);
+  });
+}
+
+// Source: the request for that order, a lease under which dibs is ending the device does not count. The reap below ends the iPhone SE after a boot
+// and a shutdown that both failed.
+test('a class does not give an owner the simulator it holds under its old id first while dibs shuts that one down', () => {
+  const { db, deps } = withIdleProMax({ processStart });
+  take(db, sePinned, a, ['ci_phone'], null, deps);
+  db.prepare("INSERT INTO booted (key, resource, platform, booted_at, due) VALUES (?, 'ci_phone', 'ios', '2026-11-16T00:00:00Z', 1)").run(SE);
+  let meanwhile: string[] = [];
+  const io = { now: Date.now, tool: (_tool: string, _cmd: string, args: string[]) => {
+    assert.deepEqual(args, ['simctl', 'shutdown', SE]);
+    meanwhile = take(db, seRenamed, a, ['ios:iphone'], null, deps).map((l) => l.resource);
+    return '';
+  } } as Partial<BootIo> as BootIo;
+  reap(db, DEFAULT_LIMITS, new Set([PRO_MAX, SE]), new Set(['ios']), io, deps.now(), deps);
+  assert.deepEqual(meanwhile, [PRO_MAX]);
+});
 
 // Source: README, exit 6 is a device booted without a lease.
 test('an owner that renamed a device it adopted is still refused a running device that it does not hold', () => {
