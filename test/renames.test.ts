@@ -313,7 +313,7 @@ for (const [what, before, after] of [
   }
 }
 
-// The run gives back by the name of its lease. By the word it was called with, it would end the lease of run a.
+// The word the run was called with is the name of the lease of run a, and its own lease has another name.
 test('a dibs run --take of a free device that has the id of another lease ends with only that lease left', async () => {
   const phones = (first: string, second: string) => `devices:
   - {id: ${first}, platform: ios, type: physical, udid: 00008030-001A2B3C4D5E802E}
