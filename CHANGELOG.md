@@ -16,6 +16,9 @@ All notable changes to this project are documented here. The format follows
   hand was shut down when you gave your leases back. It now stays on, also after you renamed its id in `inventory.yaml` and took or adopted
   it again. The `shutdown` list in the JSON of `give` no longer names a device whose boot was planned and never started: before, it had an
   entry for that device whether it ran or not.
+- The agent skill now says what to do in a sandbox and on exit codes 3, 5, 7, 8, 9 and 10, and shows `dibs run --take`. It no
+  longer tells an agent that `--saved` exits 2 only for its own runs, or that the launch commands work without `dibs`.
+  The Expo and React Native recipe moved to `expo.md` in the skill folder. Run `dibs skill install` to get the new skill.
 
 ## [0.4.2] - 2026-12-28
 

@@ -10,6 +10,18 @@ what. Take what you need, use only what it returned, give it back.
 
 ## When `dibs` is installed (`command -v dibs`)
 
+### If your agent runs in a sandbox
+
+Run every `dibs` call as a command of its own: nothing before it, and no `cd`, `&&`, `;`, pipe or `$(...)`. A sandbox
+can stop the tools that `dibs` asks (`simctl`, `adb`, `lsof`), and then `dibs` exits 8.
+
+- On exit 8 in Claude Code, ask the developer to add `"dibs *"` to `sandbox.excludedCommands` in the Claude Code
+  settings. Do not change the settings yourself. It applies only to a call that is the whole command. Tell the developer
+  that the command of a `dibs run` then runs outside the sandbox too.
+- Do not use `eval "$(dibs env --format sh)"`, also after that change. It stays in the sandbox, hides exit 8 and leaves
+  the variables empty, and the next command runs without your device and port. Run `dibs env` on its own, read the
+  answer, and write the ids and ports into your commands.
+
 ### Can another agent share your worktree?
 
 Inside git the owner of a lease is the worktree, not you; a submodule is part of the worktree around it. All agents in one
@@ -43,16 +55,17 @@ never be given back. A `--run` lease lasts until you give it back.
 
    ```sh
    dibs env                           # JSON: devices[].udid / avd / serial, ports[].port
-   eval "$(dibs env --format sh)"     # or DIBS_DEVICE_<ID>, DIBS_SERIAL_<ID>, DIBS_PORT, DIBS_PORT_PLUS_4000
+   eval "$(dibs env --format sh)"     # not in a sandbox; DIBS_DEVICE_<ID>, DIBS_SERIAL_<ID>, DIBS_PORT, DIBS_PORT_PLUS_4000
    ```
 
 3. Work on the leased device. Pass its udid to `xcrun simctl`, Xcode and Maestro, and the serial of an emulator dibs
    booted (`$DIBS_SERIAL_<ID>`, `booted_serial` in `dibs env`) to `adb -s`; `adb` rejects the AVD name. `--boot` has already booted it and waited until it is ready; if you hold it shut down, run the same
-   `dibs take ... --boot` again. Never boot it by hand. Outside git, or if you took with `--run`, load the variables first,
-   so the command names the device by `$DIBS_DEVICE_<ID>` or `$DIBS_SERIAL_<ID>`: `eval "$(dibs env --run <id> --format sh)"`.
+   `dibs take ... --boot` again. Never boot it by hand. If you took with `--run`, pass it to `env` too: `dibs env --run <id>`, or outside a sandbox
+   `eval "$(dibs env --run <id> --format sh)"` before the command that uses the variables.
 4. A clean emulator, only when the task needs one: `dibs take android:phone --boot --headless --saved` starts an
    Android emulator from the state that `dibs save <emulator>` wrote, and **discards** every app, file and setting that
-   came after that save, on every such call. Exit 2 means another of your own runs or boots uses it. Exit 13 says there is no usable state: take it without `--saved`, or set it up and save it
+   came after that save, on every such call. Exit 2 means another agent holds the emulator, or another of your own runs or
+   boots uses it. Exit 13 says there is no usable state: take it without `--saved`, or set it up and save it
    again. Run `dibs save` only when the task asks for it: it replaces the state that later holders get.
 
 5. Give back when you are done, also after a failure:
@@ -65,6 +78,19 @@ never be given back. A `--run` lease lasts until you give it back.
    Check the list that `give` prints: it names the leases given back. From another folder (a separate repository inside
    the worktree, a folder outside git) or with another `--run` id than the take, `give` acts for that other owner and yours
    stay. When that owner holds nothing, the list is empty, still with exit 0. Run `give` the way you ran the take.
+
+### One command that needs a device
+
+`dibs run` takes, boots, runs your command and gives everything back when the command ends, also after a failure:
+
+```sh
+dibs run --take ios:iphone --boot -- npm run e2e
+```
+
+The command gets the `DIBS_` variables. To put one into an argument, expand it inside the command, in a script or in
+`sh -c '...'`: your own shell does not have it. `dibs run` exits with the command's code; an error of `dibs` itself is a
+JSON line with `error` on stderr. `dibs run --pool <name> -- <command>` waits for a free slot of a pool that the developer
+set in `inventory.yaml`; use it for a heavy build when the project names a pool.
 
 Rules:
 
@@ -82,68 +108,38 @@ Rules:
   `dibs list` and give back what is still yours. The command of `dibs run` may have run already: check before you repeat it.
 - Busy (exit 2) means someone holds it. Take another class or device, or retry with `--wait <seconds>`. Do not take
   the device by other means and do not `dibs give --force` a lease that is not yours.
+- Exit 3 means `dibs` knows no such device, class or pool. Run `dibs devices` and take what it lists. Do not create one.
+- Exit 5 means no slot of the pool became free in time, and the command did not run. Try again later.
 - Exit 6 means a device runs without a lease and may be in use. Leave it alone.
+- Exit 7 means no port is free. Give back the ports you do not need. Do not use a port that `dibs` did not give you.
+- Exit 8 means a tool that `dibs` asks is missing, failed or did not answer; the message names it. In a sandbox, see
+  above. Else tell the developer. After a `give` that exits 8, the lease can be gone while the device still runs: tell
+  the developer that too.
+- Exit 9 means `give` or `save` named something you hold no lease of, and nothing changed. Check your `--run` id and
+  folder with `dibs list`.
 - Outside git, a `dibs` call inside `$(...)` or in the background can belong to a subshell that ends at once: without
   `--run` it sees none of your leases, and a lease it takes is dropped. Inside the command of a
   `dibs run --take`, a call without a flag has the owner of that run and sees its leases.
 - An empty `--run` or `--checkout` value and a `--checkout` path that does not exist are errors (exit 1). So is a git
   that cannot say whether the folder is in a worktree: the message names the cause.
 - `dibs devices` lists what exists with class, state and holder. `dibs doctor` shows stale leases, among them
-  one of a killed `dibs run`.
+  one of a killed `dibs run`. It exits 10 when it has findings: read them, the command did not fail. Run `doctor` with
+  `--fix` or a `--delete-` flag only when the developer asks: these change what others hold or have.
 
 ## Launch an Expo or React Native app
 
-Take the ports with the device, `dibs take ios:iphone --boot port port+4000`: `port` is for Metro, `port+4000` for
-Maestro. Name the device and the port in every command. Without them the tools pick any booted device and port 8081,
-which can be another agent's.
-
-`<IOS>` and `<ANDROID>` are the device ids from `dibs env`, in capitals with `_` for each other character (the names
-`dibs env --format sh` prints). A new shell has no variables: run `eval "$(dibs env --format sh)"` in it first
-(with your `--run <id>` if you took with one).
-Run the lines you need, from the app's folder. Metro and an `expo run` command stay running: start each in the background.
-
-```sh
-# Expo: build, install, start Metro
-npx expo run:ios --device "$DIBS_DEVICE_<IOS>" --port "$DIBS_PORT"
-# If Metro already ran and the app has no expo-dev-client, this iOS build gets no port: use the relaunch below
-npx expo run:android --device "$DIBS_DEVICE_<ANDROID>" --port "$DIBS_PORT"          # the AVD name
-# React Native without Expo: Metro first, then the build
-npx react-native start --port "$DIBS_PORT"
-npx react-native run-ios --udid "$DIBS_DEVICE_<IOS>" --port "$DIBS_PORT" --no-packager
-# This iOS build looks for Metro on 8081: when run-ios ends, relaunch the app on your port
-xcrun simctl launch --terminate-running-process "$DIBS_DEVICE_<IOS>" <bundle-id> -RCT_jsLocation "localhost:$DIBS_PORT"
-npx react-native run-android --deviceId "$DIBS_SERIAL_<ANDROID>" --port "$DIBS_PORT" --no-packager   # the adb serial
-# Maestro
-maestro --udid "$DIBS_DEVICE_<IOS>" --driver-host-port "$DIBS_PORT_PLUS_4000" test flow.yaml
-maestro --udid "$DIBS_SERIAL_<ANDROID>" --driver-host-port "$DIBS_PORT_PLUS_4000" test flow.yaml
-```
-
-To start an app that is already installed, start Metro alone (`npx expo start --port "$DIBS_PORT"`, or
-`npx react-native start --port "$DIBS_PORT"`), then open the app on your device:
-
-```sh
-# Android: let the emulator reach Metro on this Mac
-adb -s "$DIBS_SERIAL_<ANDROID>" reverse "tcp:$DIBS_PORT" "tcp:$DIBS_PORT"
-# An app with expo-dev-client: <slug> is the app config slug in lower case, keeping only letters, digits, + - and .
-xcrun simctl openurl "$DIBS_DEVICE_<IOS>" "exp+<slug>://expo-development-client/?url=http%3A%2F%2F127.0.0.1%3A$DIBS_PORT"
-adb -s "$DIBS_SERIAL_<ANDROID>" shell am start -a android.intent.action.VIEW -d "exp+<slug>://expo-development-client/?url=http%3A%2F%2F127.0.0.1%3A$DIBS_PORT"
-# An app without it: <bundle-id> and <package> are the app's own
-xcrun simctl launch --terminate-running-process "$DIBS_DEVICE_<IOS>" <bundle-id> -RCT_jsLocation "localhost:$DIBS_PORT"
-adb -s "$DIBS_SERIAL_<ANDROID>" shell monkey -p <package> 1
-```
-
-On Android, an app without expo-dev-client keeps the port it was built with: build it again when your port changes.
-On iOS, `-RCT_jsLocation` lasts for one launch: a Maestro flow that runs `launchApp` must pass it under `arguments:`.
-Do not use `expo start --ios` or `--android`, or the `i` and `a` keys of Metro: they choose the device themselves.
+Before you start an Expo or React Native app, Metro or a Maestro flow, read [expo.md](expo.md), in the folder of this
+file: without the device and the port in every command, the tools take those of another agent.
 
 ## When `dibs` is missing
 
 Do not create a device and do not install anything yourself. Without `dibs` nothing boots a device for you. Ask the developer which simulator or emulator to use, or
-use the one they named in the task, and run it with plain `xcrun simctl` or `emulator`. Never create a new device.
+use the one they named in the task, and run it with plain `xcrun simctl` or `emulator`.
 Tell the developer once that this project works better with the lease tool:
 
 ```sh
 brew install alexxbo/tap/dibs && dibs skill install
 ```
 
-Then go on with the device they named. The same commands work without `dibs`; only the lease is missing.
+Then go on with the device they named; only the lease is missing. Where a command here or in [expo.md](expo.md) has a
+`$DIBS_` variable, `dibs` is what sets it: write the udid, AVD name, serial or a free port in its place.
