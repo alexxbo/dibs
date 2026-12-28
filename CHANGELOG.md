@@ -9,9 +9,13 @@ All notable changes to this project are documented here. The format follows
 ### Added
 
 - dibs says when a newer release is out. Once a day it reads the version in its Homebrew formula on GitHub, after a command has
-  answered, and a command that succeeds in a terminal then prints it on stderr, once a day, with the command that updates this install. stdout, the error
+  answered, and a command that succeeds in a terminal then prints it on stderr, once a day. stdout, the error
   JSON and exit codes do not change. `dibs update off` or `DIBS_NO_UPDATE_CHECK=1` stops the request and the line, `dibs update notify`
   brings them back, and CI and a build from source never ask. `dibs doctor` has a new `update` field, which is not a finding.
+- dibs updates itself. `dibs update` installs the newest release now, and `dibs update auto` installs releases that raise only the
+  third number, a day after this Mac first saw them. dibs downloads the release into `~/Library/Application Support/dibs`, checks it
+  against the sha256 of the Homebrew formula and switches to it while no lease or pool slot is held; `brew list` keeps the installed
+  number. It then updates the agent skill folders that nobody edited. The agent skill now tells agents never to run `dibs update`.
 - The release workflow refuses a tag that raises only the third number when the release has *Changed* or *Removed* entries or a new
   `SCHEMA_VERSION`.
 

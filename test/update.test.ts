@@ -60,7 +60,7 @@ function machine() {
 const known = (latest: string) => ({ latest, checked_at: Date.now(), tried_at: Date.now() });
 
 const LINE = `
-dibs 0.4.2 is out, you have 0.4.1. To update: npm install -g --allow-remote=all https://github.com/alexxbo/dibs/releases/download/v0.4.2/dibs-cli-0.4.2.tgz
+dibs 0.4.2 is out, you have 0.4.1. To update dibs: dibs update
 What changed: https://github.com/alexxbo/dibs/releases/tag/v0.4.2
 `;
 const LIST = '{\n  "leases": [],\n  "pools": []\n}\n';
@@ -176,38 +176,34 @@ test('a check does not ask while another one still runs', () => {
   assert.equal(m.fetches().length, 1);
 });
 
-// Source: the captain asked for a flag; spec of DIBS-343: dibs update auto|notify|off stores it, auto says it is not there yet, doctor has
-// an update field that is no finding.
+// Source: the captain asked for a flag; spec of DIBS-343: dibs update auto|notify|off stores it, doctor has an update field that is no
+// finding.
 test('dibs update stores the mode, and doctor shows it without a finding', () => {
   const m = machine();
   m.write(known('0.4.2'));
-  for (const mode of ['off', 'notify']) {
+  for (const mode of ['off', 'auto', 'notify']) {
     const r = m.run(['update', mode]);
     assert.deepEqual([r.code, json({ ...r, code: r.code! }), m.state().mode], [0, { mode }, mode]);
   }
-  for (const [args, message] of [[['auto'], /cannot update itself yet/], [[], /update needs notify or off/]] as const) {
+  for (const args of [['always'], ['auto', 'now']]) {
     const r = m.run(['update', ...args]);
     assert.equal(r.code, 1);
-    assert.match(errorJson({ ...r, code: r.code! }).message, message);
+    assert.match(errorJson({ ...r, code: r.code! }).message, /update takes nothing, or auto, notify or off/);
     assert.equal(m.state().mode, 'notify');
   }
   const r = m.run(['doctor']);
   const { update, findings } = json({ ...r, code: r.code! });
   assert.deepEqual([r.code, findings], [0, []]);
-  assert.deepEqual(update, { mode: 'notify', current: '0.4.1', latest: '0.4.2', checked_at: new Date(m.state().checked_at).toISOString() });
+  assert.deepEqual(update, { mode: 'notify', current: '0.4.1', latest: '0.4.2', checked_at: new Date(m.state().checked_at).toISOString(), waiting: null });
 });
 
-// Source: spec of DIBS-343: the line names the update command of this install, and says when commands change.
-test('the line names Homebrew for a Homebrew install, the skill when it is installed, and a change of commands', () => {
+// Source: spec of DIBS-343: the line says to run dibs update, names the skill when it is installed, and says when commands change.
+test('the line names the skill when it is installed, and a change of commands', () => {
   const m = machine();
   m.write(known('0.5.0'));
-  // The layout of Homebrew, short of its node_modules folder, under which Node refuses the sources these tests run.
-  const cellar = join(scratch(), 'Cellar/dibs/0.4.1/libexec/lib/dibs-cli');
-  mkdirSync(cellar, { recursive: true });
   mkdirSync(join(m.home, 'user/.claude/skills/dibs'), { recursive: true });
-  copyFileSync(join(root, 'skills/dibs/SKILL.md'), join(m.home, 'user/.claude/skills/dibs/SKILL.md'));
-  assert.equal(m.run(['list'], { pkg: packageOf('0.4.1', cellar), terminal: true }).stdout, `${LIST}
-dibs 0.5.0 is out and changes how some commands behave, you have 0.4.1. To update: brew update && brew upgrade alexxbo/tap/dibs && dibs skill install
+  assert.equal(m.run(['list'], { terminal: true }).stdout, `${LIST}
+dibs 0.5.0 is out and changes how some commands behave, you have 0.4.1. To update dibs and its agent skill: dibs update
 What changed: https://github.com/alexxbo/dibs/releases/tag/v0.5.0
 `);
 });

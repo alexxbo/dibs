@@ -36,7 +36,9 @@ dibs run --pool native-build --timeout 1200 -- xcodebuild ...   # waits for a sl
 dibs disk                                 # free GB against the inventory thresholds
 dibs skill install --dry-run              # what writing the agent skill would do; without --dry-run it writes it
 dibs skill remove                         # delete the agent skill; --dry-run works here too
-dibs update off                           # never ask whether a newer dibs is out; notify (the default) turns the line back on
+dibs update                               # install the newest dibs now; while leases are held, it waits for the last give
+dibs update auto                          # install fixes by itself; notify (the default) only says that a newer dibs is out
+dibs update off                           # never ask whether a newer dibs is out
 ```
 
 ## Exit codes
@@ -84,8 +86,9 @@ Success prints JSON on stdout:
 - `doctor` prints `{ "swept": [...], "fixed": [...], "freed_slots"?: [<pool slot, as in list>], "deleted"?: [ { "kind", "id" } ], "findings": [ { "kind", "resource"?, "message", "detail"? } ] }` and exits 10 while there are findings. `deleted` is there when a delete flag had something to delete, and lists only what is gone: it is empty when every delete failed. The [finding kinds](#doctor-findings) are listed below.
 - `prune` prints `{ "leases": [...] }` with the leases of dead owners it dropped.
 - `skill install|remove` prints `{ "dry_run": <true with --dry-run, else false>, "skill": [ { "target", "action", "backup" } ] }`; `action` is `install`, `update`, `remove`, `unchanged` or `absent`, and `backup` is the moved folder or null.
-- `update notify|off` prints `{ "mode": "notify" }` or `{ "mode": "off" }`.
-- `doctor` also prints `"update": { "mode", "current", "latest", "checked_at" }`: the stored mode, the version that runs, the newest version that the last check read and when it did. `latest` and `checked_at` are null before a check has succeeded, and `mode` is null when `update.json` cannot be read. It is not a finding.
+- `update auto|notify|off` prints `{ "mode": "auto" }`, `{ "mode": "notify" }` or `{ "mode": "off" }`.
+- `update` prints `{ "mode", "from", "to", "state" }`: the version that ran, the newest one and `updated`, `current` or `waiting`. With `waiting` it adds `"holders": { "leases": [...], "pools": [...] }`, as in `list`. All three states exit 0.
+- `doctor` also prints `"update": { "mode", "current", "latest", "checked_at", "waiting" }`: the stored mode, the version that runs, the newest version that the last check read, when it did, and the downloaded version that waits for your leases. `latest`, `checked_at` and `waiting` are null when there is none, and `mode` is null when `update.json` cannot be read. It is not a finding.
 - `disk` prints `{ "path", "free_gb", "dispatch_min_gb", "run_min_gb", "dispatch_ok", "run_ok" }`.
 
 A failure prints one JSON line on stderr: `{ "error": "busy", "message": "...", "detail": ... }`, where `error` is
@@ -106,27 +109,61 @@ One JSON line on stderr is not an error: a `dibs run --pool` that waited more th
 
 Once a day dibs reads the version in the formula of its Homebrew tap,
 `https://raw.githubusercontent.com/alexxbo/homebrew-tap/main/Formula/dibs.rb`. A separate process does it after a command has
-answered, so no command waits. A request that fails, for example without a network or in a sandbox, changes no answer, and dibs
-asks again after an hour.
+answered, so no command waits. A request or an automatic install that fails, for example without a network or in a sandbox,
+changes no answer, and dibs tries again after an hour.
 
 When yours is older, a command that succeeds also prints two lines on stderr, after an empty line, once a day for each new
 version:
 
 ```
-dibs 0.4.3 is out, you have 0.4.2. To update: brew update && brew upgrade alexxbo/tap/dibs && dibs skill install
+dibs 0.4.3 is out, you have 0.4.2. To update dibs and its agent skill: dibs update
 What changed: https://github.com/alexxbo/dibs/releases/tag/v0.4.3
 ```
 
-The command is the one for your install: Homebrew, or else `npm install -g` of the release tarball. `dibs skill install` is
-there when the agent skill is installed. When the first or second number differs, the line also says that the release changes how
-some commands behave.
+It names the skill when the agent skill is installed. When the first or second number differs, the line also says that the
+release changes how some commands behave.
 
 Only a terminal gets the lines: none appear when stderr is a pipe or a file, or after a command that failed. stdout, the error
 JSON and exit codes are the same with and without them.
 
-`dibs update off` stops the request and the lines, and `dibs update notify` turns them on again. `DIBS_NO_UPDATE_CHECK=1` does
-the same as `off` for one call or shell. With `CI` set, and in a build from source, dibs never asks. The mode and the last check
-are in `update.json` in the [home folder](../SECURITY.md#scope). dibs does not update itself.
+`dibs update off` stops the request, the lines and the automatic install, and cancels a release that waits.
+`dibs update notify` turns the lines on again. `DIBS_NO_UPDATE_CHECK=1` stops the request and the automatic install for one
+call or shell, and cancels nothing: such a call still switches to a release that you asked for with `dibs update`, not to one
+that waits because of `auto`. With `CI` set, and in a build from source, dibs never asks. The mode and the last check are in `update.json` in the [home folder](../SECURITY.md#scope).
+
+## Updating
+
+`dibs update` installs the newest release now, also one that changes how commands behave. It works for a Homebrew install and
+for an npm install, and calls neither: dibs downloads the release tarball that the Homebrew formula names, checks it against
+the formula's sha256, unpacks it, runs its `--version` and switches to it. `brew list` and `npm ls` keep the number that they
+installed.
+
+dibs switches only while there is no lease and no pool slot. Until then the answer says `waiting` and names the holders, and
+the release is switched on by the dibs command after which none is left, such as the last `give`. A command in a sandbox that
+[may write only the registry folder](agents.md#sandboxes) cannot switch: the next command outside it does.
+
+`dibs update auto` installs by itself, from the daily check, when all of these hold:
+
+- the release raises only the third number, such as 0.4.2 to 0.4.3;
+- a day has passed since this Mac first saw it. A release that is replaced under the same version starts a new day;
+- nobody holds a lease or a pool slot.
+
+A release that changes commands waits for `dibs update`, and a terminal is told so.
+
+After an update, dibs also updates the agent skill: each of the two skill folders whose files are exactly those that a release
+or `dibs skill install` wrote there. A folder that you edited, a link and a folder that does not exist stay as they are, and
+`dibs doctor` reports an old one. A folder that could not be written is tried again by later commands. The next command in a
+terminal prints one notice:
+
+```
+dibs and its agent skill are now 0.4.3 (was 0.4.2).
+What changed: https://github.com/alexxbo/dibs/releases/tag/v0.4.3
+```
+
+Downloaded releases are in `~/Library/Application Support/dibs`. The installed `dibs` runs the downloaded release while that
+one is newer than itself and loads; else it runs itself, also after `brew upgrade` to a later version. To go back to the
+installed version, run `dibs update notify` and delete that folder. A release from before this one does not look there. This
+way back does not work after a release that upgraded the registry: an older dibs refuses the upgraded registry.
 
 ## doctor findings
 

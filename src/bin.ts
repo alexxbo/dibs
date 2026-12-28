@@ -9,5 +9,14 @@ if (Number(process.versions.node.split('.')[0]) < 24) {
   process.removeAllListeners('warning').on('warning', (w) => {
     if (w.name !== 'ExperimentalWarning') console.error(w.stack);
   });
-  await import('./cli.ts');
+  // The release that dibs downloaded, when it is newer. One that does not load leaves this install at work. Once it has set an
+  // exit code, its command has run and must not run again.
+  const { switchedCli } = await import('./store.ts');
+  const switched = switchedCli();
+  await (switched
+    ? import(switched).catch((e) => {
+      if (process.exitCode !== undefined) throw e;
+      return import('./cli.ts');
+    })
+    : import('./cli.ts'));
 }

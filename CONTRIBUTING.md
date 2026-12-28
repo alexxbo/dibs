@@ -57,7 +57,8 @@ rerun: read its log.
 ## Releases
 
 A release that changes what a command does, removes something or raises `SCHEMA_VERSION` raises the first or second
-number: dibs tells people by those two numbers that commands behave differently. Write such a change under *Changed* or
+number: dibs tells people by those two numbers that commands behave differently, and with `dibs update auto` it installs by
+itself only a release that keeps both. Write such a change under *Changed* or
 *Removed* in `CHANGELOG.md`. The release workflow refuses a tag that raises only the third number when its section has one
 of the two, or when `SCHEMA_VERSION` differs from the previous release. It cannot see a change written under another
 heading. Before you push a tag, run `scripts/check-version.sh X.Y.Z`: a refused tag stays and costs a version number.

@@ -127,6 +127,8 @@ Rules:
   `dibs run --take`, a call without a flag has the owner of that run and sees its leases.
 - An empty `--run` or `--checkout` value and a `--checkout` path that does not exist are errors (exit 1). So is a git
   that cannot say whether the folder is in a worktree: the message names the cause.
+- Never run `dibs update`, also not `dibs update auto`, `notify` or `off`: it replaces the dibs and this skill for every
+  agent on this Mac, and only the developer decides that. A line that says a newer dibs is out is for the developer.
 - `dibs devices` lists what exists with class, state and holder. `dibs doctor` shows stale leases, among them
   one of a killed `dibs run`. It exits 10 when it has findings: read them, the command did not fail. Run `doctor` with
   `--fix` or a `--delete-` flag only when the developer asks: these change what others hold or have.
