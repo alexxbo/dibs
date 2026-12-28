@@ -251,6 +251,41 @@ for (const [what, before, after] of [
   });
 }
 
+// Source: the goal of this change. doctor said nothing about a running device that nobody had leased once the id of another held device had moved
+// to it. The finding names the device as the refused take does, and what it says about dibs adopt must hold. dibs booted
+// the device of run a, whose boot record has the AVD name that is the id of the running one in one case.
+const reports = (m: Machine, inv: typeof renamed) => doctor(m.db, inv, m.deps, false).findings;
+const usual = 'Medium_Tablet is booted without a lease; dibs adopt Medium_Tablet leases it';
+for (const [what, id, before, after, message] of [
+  ['pin', 'ci_droid', pinned, moved, usual],
+  ['listed id', 'ci_droid', listed('ci_droid'), listedMoved, usual],
+  ['listed id, the AVD name of the held device,', 'Pixel_10', read({}), read({ devices: [{ id: 'Pixel_10', platform: 'android', type: 'sim', avd: 'Medium_Tablet' }] }), usual],
+  ['listed id, the AVD name of the running device,', 'Medium_Tablet', named, listed('second'), `${usual} once run a has given back the lease of that name, which is for another device`],
+] as const) {
+  test(`dibs doctor reports a running device that nobody leased after another owner's ${what} moved to it`, () => {
+    const m = setup();
+    take(m.db, before, a, [id], null, m.deps);
+    m.db.prepare("INSERT INTO booted (key, resource, platform, serial, port, booted_at, due) VALUES ('Pixel_10', ?, 'android', 'emulator-5554', 5554, '2026-11-16T00:00:00Z', 0)").run(id);
+    Object.assign(m.deps, runs('Pixel_10', 'Medium_Tablet'));
+    assert.deepEqual(reports(m, after), [{ kind: 'booted-without-lease', resource: 'Medium_Tablet', message }]);
+    if (message !== usual) {
+      assert.equal(code(() => adopt(m.db, after, c, 'Medium_Tablet', m.deps)), 'busy');
+      give(m.db, a, [], false);
+    }
+    adopt(m.db, after, c, 'Medium_Tablet', m.deps);
+    assert.deepEqual(reports(m, after), []);
+  });
+}
+
+// Source: README, a lease of dibs 0.3.0 does not say which device it holds. After two ids changed places the phone of run b has no name of that
+// lease any more, and a finding would tell others to adopt it.
+test('dibs doctor does not report a running device whose id came from another lease while a lease without a record can be for it', () => {
+  const m = setup(runs('Pixel_10'));
+  take(m.db, listedTwo('Pixel_10', 'Medium_Tablet'), a, ['tablet'], null, m.deps);
+  m.db.exec("INSERT INTO leases (resource, owner_type, owner_id, note, taken_at) VALUES ('ci_droid', 'run', 'b', NULL, '2026-11-16T00:00:00Z')");
+  assert.deepEqual(reports(m, listedTwo('Medium_Tablet', 'Pixel_10')), []);
+});
+
 test('dibs devices shows who holds each device after a pin moved from one held device to another', () => {
   const m = setup();
   take(m.db, pinned, a, ['ci_droid'], null, m.deps);

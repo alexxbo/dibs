@@ -2,10 +2,9 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { Inventory } from './inventory.ts';
 import { MachineError } from './errors.ts';
 import { probeDeadline, simKey, type Platform } from './devices.ts';
-import { deviceKeys } from './catalog.ts';
 import { bootRows, markIdle } from './lifecycle.ts';
 import { slots, type Slot } from './pools.ts';
-import { abandoned, drop, sweep, tx, withStarts, type Deps, type Lease } from './registry.ts';
+import { abandoned, answerName, deviceLease, drop, sweep, tx, unleased, withStarts, type Deps, type Lease } from './registry.ts';
 
 // A run lease should end with its run's `give --run`; a human lease with the human's give; a checkout lease with the give of
 // whoever works there. None has a timeout, so doctor only points at the old ones.
@@ -67,18 +66,20 @@ export function doctor(db: DatabaseSync, inv: Inventory, deps: Deps, fix: boolea
   if (platforms.size === 0) return report;
   // Leased, or booted by dibs and idle, which `reap` shuts down. Read on both sides of the probe, which holds no lock: a device
   // taken or shut down in between is not one that runs without a lease.
-  const known = () => [
-    ...(db.prepare('SELECT resource FROM leases UNION SELECT key FROM leased_devices').all() as { resource: string }[]).map((r) => r.resource),
-    ...bootRows(db).map((r) => r.key),
-  ];
+  const accounted = () => {
+    const byDibs = new Set(bootRows(db).map((r) => r.key));
+    return new Set(sims.filter((d) => byDibs.has(simKey(d)!) || !unleased(db, d)));
+  };
   try {
-    const before = known();
+    const before = accounted();
     const booted = deps.booted(platforms, probeDeadline());
-    const accounted = new Set([...before, ...known()]);
+    const after = accounted();
     for (const d of sims) {
-      if (booted.has(simKey(d)!) && !accounted.has(simKey(d)!) && !deviceKeys(d).some((k) => accounted.has(k))) {
-        report.findings.push({ kind: 'booted-without-lease', resource: d.id, message: `${d.id} is booted without a lease; dibs adopt ${d.id} leases it` });
-      }
+      if (!booted.has(simKey(d)!) || before.has(d) || after.has(d)) continue;
+      const name = answerName(db, d, undefined); // as a take names it: the id can be the name of a lease of another device
+      const namesake = deviceLease(db, d); // an adopt by others is busy while this lease of another device has the name
+      const when = namesake ? ` once ${namesake.owner_type} ${namesake.owner_id} has given back the lease of that name, which is for another device` : '';
+      report.findings.push({ kind: 'booted-without-lease', resource: name, message: `${name} is booted without a lease; dibs adopt ${name} leases it${when}` });
     }
   } catch (e) {
     if (!(e instanceof MachineError) || e.code !== 'probe-failed') throw e;
