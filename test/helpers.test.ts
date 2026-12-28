@@ -1,9 +1,9 @@
 // Intent: no stand-in emulator outlives the test run that started it. Source: six of them were found running with parent 1
 // after test runs that were interrupted or had started two on one console port.
 import assert from 'node:assert/strict';
-import { type ChildProcessByStdio, spawn } from 'node:child_process';
+import { type ChildProcessByStdio, execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { test } from 'node:test';
@@ -43,6 +43,22 @@ test('the stand-in adb delists an emulator with no recorded process and does not
   const adb = spawn(join(m.bin, 'adb'), ['-s', 'emulator-5554', 'emu', 'kill'], { stdio: 'ignore', detached: true });
   assert.deepEqual(await once(adb, 'exit'), [0, null]);
   assert.deepEqual(m.emus(), {});
+});
+
+// Source: with the Node of the test run in a folder with a space, 265 tests failed with a false "adb is not installed".
+test('a stand-in tool runs when the path of the Node that runs the tests has a space', () => {
+  const real = process.execPath;
+  const spaced = join(scratch('dibs node '), 'node');
+  symlinkSync(real, spaced);
+  let m: ReturnType<typeof stubLifecycle>;
+  process.execPath = spaced;
+  try {
+    m = stubLifecycle({ simctl: { devices: {} }, capabilities: {}, xctrace: '', avds: [] });
+  } finally {
+    process.execPath = real;
+  }
+  execFileSync(join(m.bin, 'adb'), ['version'], { stdio: 'ignore' });
+  assert.equal(m.callLog(), 'adb version\n');
 });
 
 // A test that names no stand-ins must not ask the xcrun, adb, lsof and sandbox-exec of the machine.
