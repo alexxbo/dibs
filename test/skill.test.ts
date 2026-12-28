@@ -83,6 +83,22 @@ test("the skill's dibs run example runs its command on a leased simulator and gi
   assert.deepEqual(json(await cli(home, ['list'], { env: m.env })).leases, []);
 });
 
+// Source: the task goal, "uses a device without a lease only on a Mac where dibs was never set up": while Homebrew upgrades dibs only the registry
+// shows that it is set up, so the skill must look for the file that dibs makes, wherever its home is.
+test("the skill's check for a missing dibs finds the registry of dibs, and none where dibs never ran", () => {
+  const section = readFileSync(shipped, 'utf8').split('## When `dibs` is missing')[1] ?? '';
+  const check = /```sh\n([\s\S]*?)\n```/.exec(section)?.[1] ?? '';
+  for (const variables of [[], ['DIBS_HOME'], ['MACHINE_HOME'], ['DIBS_HOME', 'MACHINE_HOME']]) {
+    const env = { ...stubTools({}).env, HOME: scratch('dibs fake home '), ...Object.fromEntries(variables.map((v) => [v, scratch()])) };
+    const look = () => spawnSync('/bin/sh', ['-c', check], { env, encoding: 'utf8' });
+    const label = variables.join(' and ') || 'the default home';
+    assert.match(look().stderr, /No such file or directory/, label);
+    const list = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', cliPath, 'list'], { env, encoding: 'utf8' });
+    assert.equal(list.status, 0, list.stderr);
+    assert.equal(look().status, 0, label);
+  }
+});
+
 // Source: the task goal, "skill install writes the folder to ~/.agents/skills/<name> and ~/.claude/skills/<name>".
 test('skill install writes both folders and a second install changes nothing', async () => {
   const [home, h] = [scratch(), scratch('dibs fake home ')];

@@ -138,8 +138,31 @@ file: without the device and the port in every command, the tools take those of 
 
 ## When `dibs` is missing
 
-Do not create a device and do not install anything yourself. Without `dibs` nothing boots a device for you. Ask the developer which simulator or emulator to use, or
-use the one they named in the task, and run it with plain `xcrun simctl` or `emulator`.
+A shell that finds no `dibs` does not prove that this Mac has none: `brew upgrade` removes the command while it installs
+the new version. Look for the registry before you do anything else:
+
+```sh
+ls "${DIBS_HOME:-${MACHINE_HOME:-$HOME/.machine}}/leases.db"
+```
+
+Only `No such file or directory` means that `dibs` was never set up here. On any other error, act as if the registry is
+there.
+
+### The registry is there
+
+`dibs` is set up on this Mac and its leases still hold: another agent may have the device that your task names. Wait one
+minute and run your `dibs` command again, up to five times. Until it works, use only the devices and ports that `dibs`
+already gave you.
+
+If the fifth try finds no `dibs` either, stop and use no other device. Tell the developer that this shell does not find
+`dibs`, but its registry is on this Mac. If the command is gone, `brew install alexxbo/tap/dibs` brings it back. If they
+removed `dibs` on purpose, they end these stops by deleting the registry file: name its path. Leave both to the developer.
+
+### There is no registry
+
+Do not create a device and do not install anything yourself. Without `dibs` nothing boots a device for you. Ask the
+developer which simulator or emulator to use, or use the one they named in the task, and run it with plain `xcrun simctl`
+or `emulator`.
 Tell the developer once that this project works better with the lease tool:
 
 ```sh
