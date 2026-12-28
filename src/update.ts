@@ -109,7 +109,7 @@ function notice(latest: string, own: string): string {
   ].join('\n');
 }
 
-// After the answer of a command. `say` is false for a failed one, whose stderr ends with its error JSON.
+// After the answer of a command. `say` is true only for one that exits 0: a caller that reads why one failed gets nothing added.
 export function afterCommand(home: string, say: boolean): void {
   try {
     // No home yet: a command that needs none, such as --help, does not create one for this.
@@ -120,7 +120,11 @@ export function afterCommand(home: string, say: boolean): void {
     const due = (x: State) => olderThan(x.checked_at, DAY) && olderThan(x.tried_at, HOUR);
     // The attempt is written before the process starts: a home that cannot be written starts none, and calls side by side start one.
     if (due(s) && change(home, (x) => (x.mode !== 'off' && due(x) ? { ...x, tried_at: Date.now() } : null))) {
-      spawn(process.execPath, [import.meta.filename, CHECK, home], { detached: true, stdio: 'ignore', cwd: '/' }).unref();
+      const child = spawn(process.execPath, [import.meta.filename, CHECK, home], { detached: true, stdio: 'ignore', cwd: '/' });
+      // A start that fails, such as after an upgrade removed this Node, is reported later than this try covers, and would end an
+      // answered command with exit 1.
+      child.on('error', () => {});
+      child.unref();
     }
     const { latest } = s;
     if (!say || !process.stderr.isTTY || !isVersion(latest) || !newer(latest, own)) return;

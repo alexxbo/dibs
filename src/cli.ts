@@ -728,10 +728,8 @@ async function main(argv: string[]): Promise<number> {
   }
 }
 
-let answered = false;
 try {
   process.exitCode = await main(process.argv.slice(2));
-  answered = true;
 } catch (e) {
   const err = e as Error;
   const error = err instanceof MachineError ? err.code : err instanceof Interrupted ? 'interrupted' : 'error';
@@ -739,4 +737,4 @@ try {
   process.exitCode = err instanceof MachineError ? EXIT[err.code] : err instanceof Interrupted ? err.exit : 1;
 }
 // Not after dibs update: the answer to `off` must not be followed by a request.
-if (process.argv[2] !== 'update') afterCommand(homeDir(), answered);
+if (process.argv[2] !== 'update') afterCommand(homeDir(), process.exitCode === 0);

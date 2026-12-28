@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -9,8 +9,10 @@ import { fileURLToPath } from 'node:url';
 import { cliHome, errorJson, json, scratch, stubTools, until } from './helpers.ts';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
-// The formula of the tap as read on 2026-12-28: it names 0.4.2.
-const FORMULA = join(root, 'test/fixtures/homebrew-formula.rb');
+// The formula that a release of 0.4.2 puts in the tap, filled as the release workflow fills it.
+const FORMULA = join(scratch(), 'dibs.rb');
+copyFileSync(join(root, 'packaging/dibs.rb'), FORMULA);
+execFileSync(join(root, 'scripts/update-formula.sh'), [FORMULA, '0.4.2', 'a'.repeat(64)]);
 const STAND_IN = new URL('./fixtures/formula-fetch.ts', import.meta.url).href;
 const HOUR = 3_600_000;
 
@@ -77,7 +79,8 @@ test('a terminal hears of the version in the tap once, after the answer', async 
   assert.equal(m.fetches().length, 1);
 });
 
-// Source: spec of DIBS-343: stdout, the error JSON and exit codes stay; the line is only for a terminal.
+// Source: spec of DIBS-343: stdout, the error JSON and exit codes stay; the line is only for a terminal. docs/reference.md: only after
+// a command that succeeds.
 test('a pipe and a failed command get nothing added', () => {
   const m = machine();
   m.write(known('0.4.2'));
@@ -85,7 +88,21 @@ test('a pipe and a failed command get nothing added', () => {
   assert.deepEqual([ok.code, ok.stdout, ok.stderr], [0, LIST, '']);
   const failed = m.run(['take', 'nothing']);
   assert.deepEqual([failed.code, failed.stdout, failed.stderr.split('\n').length, errorJson({ ...failed, code: failed.code! }).error], [3, '', 2, 'unknown-resource']);
-  assert.doesNotMatch(m.run(['take', 'nothing'], { terminal: true }).stdout, /is out/);
+  // Refused with an error, ended with the code of its command, and answered with findings.
+  mkdirSync(join(m.home, 'user/.claude/skills/dibs'), { recursive: true });
+  for (const [args, code] of [[['take', 'nothing'], 3], [['run', '--take', 'port', '--', 'sh', '-c', 'exit 7'], 7], [['doctor'], 10]] as const) {
+    const r = m.run([...args], { terminal: true });
+    assert.equal(r.code, code, r.stdout);
+    assert.doesNotMatch(r.stdout, /is out/, args[0]);
+  }
+});
+
+// Source: spec of DIBS-343: exit codes stay. Homebrew removes the Node that runs dibs when it upgrades it, also under a long dibs run.
+test('a check process that cannot start leaves the command as it was', () => {
+  const m = machine();
+  const gone = encodeURIComponent(`process.execPath = '/no-such/node'`);
+  const r = m.run(['list'], { env: { NODE_OPTIONS: `--import=data:text/javascript,${gone}` } });
+  assert.deepEqual([r.code, r.stdout, r.stderr], [0, LIST, '']);
 });
 
 // Source: spec of DIBS-343: CI, DIBS_NO_UPDATE_CHECK=1, off and a build from source make no request and print no line.
