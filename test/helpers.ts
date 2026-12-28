@@ -118,14 +118,15 @@ export function watched(home: string, args: string[], opts: CliOptions = {}) {
   };
 }
 
-// A dibs call that no time limit of its own ends before `startClock`. dibs gives an old emulator 60 s to end, whatever the boot limit, and the
-// next dibs of a test can start later than that.
-export function timeless(home: string, args: string[], opts: CliOptions = {}) {
+// A dibs call whose time limits a test can stop, once. dibs gives an old emulator 60 s to end, whatever the boot limit, and the next dibs of a
+// test can start later than that. Stop the clock only when the call has got where the test wants it: a call that never gets there must still
+// end by its limits, or `until` waits for good.
+export function clocked(home: string, args: string[], opts: CliOptions = {}) {
   const stopped = join(scratch(), 'clock-stopped');
-  writeFileSync(stopped, '');
   return {
     ended: cli(home, args, { ...opts, env: { ...opts.env, DIBS_TEST_CLOCK_STOPPED: stopped }, preload: new URL('./fixtures/stopped-clock.ts', import.meta.url).href }),
-    startClock: () => rmSync(stopped),
+    stopClock: () => writeFileSync(stopped, ''),
+    startClock: () => rmSync(stopped, { force: true }),
   };
 }
 
