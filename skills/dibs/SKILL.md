@@ -154,8 +154,9 @@ there.
 minute and run your `dibs` command again, up to five times. Until it works, use only the devices and ports that `dibs`
 already gave you.
 
-If the fifth try finds no `dibs` either, stop and use no other device. Tell the developer that `dibs` was set up on this Mac
-but its command is gone, and that `brew install alexxbo/tap/dibs` brings it back. Do not install it yourself.
+If the fifth try finds no `dibs` either, stop and use no other device. Tell the developer that this shell does not find
+`dibs`, but its registry is on this Mac. If the command is gone, `brew install alexxbo/tap/dibs` brings it back. If they
+removed `dibs` on purpose, they end these stops by deleting the registry file: name its path. Leave both to the developer.
 
 ### There is no registry
 

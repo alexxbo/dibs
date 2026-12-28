@@ -160,5 +160,7 @@ for (const shell of ['/bin/sh', '/bin/bash', '/bin/zsh']) {
     const r = start();
     assert.equal(r.status, 1, r.stderr);
     assert.equal(r.stdout, '');
+    // Source: review of this task: the registry stays after dibs is removed on purpose, so the message must name the file that ends the stops.
+    assert.ok(r.stderr.includes(join(home, 'leases.db')), r.stderr);
   });
 }
