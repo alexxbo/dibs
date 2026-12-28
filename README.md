@@ -125,7 +125,8 @@ The hook needs `node` on your `PATH`, which the Homebrew install of dibs does no
 ### Sandboxes
 
 A sandboxed agent needs write access to the registry folder (`~/.machine`, or `$DIBS_HOME`). In the Claude Code sandbox
-also add `"dibs *"` to `sandbox.excludedCommands`; that covers a `dibs` call that is the whole command. Inside the sandbox
+also add `"dibs *"` to `sandbox.excludedCommands`; that covers a `dibs` call that is the whole command. The command you give to `dibs run` then runs outside the Claude Code
+sandbox too. Inside the sandbox
 a `take` exits 8, and so does `dibs env` for a simulator or emulator that dibs found. `eval "$(dibs env --format sh)"`
 hides that exit code. [Settings for each agent](docs/agents.md#sandboxes).
 

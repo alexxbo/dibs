@@ -79,8 +79,8 @@ retries a locked registry; pools wait up to --timeout (default 1800 s). A lease 
 the next take, list or doctor. What a dibs run --take leased for a process stays until its command ends. That of a dibs killed while it
 shut a device down stays until a take, give, doctor or reap has ended the device. doctor flags the lease of a killed dibs run and a
 checkout lease older than 24 h, and --fix drops neither.
-Exit: 0 ok, 1 usage or error, 2 busy, 3 not a known device or a class with no match, 4 not owner, 5 pool timeout, 6 booted without a lease,
-7 no free port, 8 probe failed (simctl, adb or lsof missing, slow or broken), 9 give or save of an id that holds no lease, or give of a class or port of which you hold none,
+Exit: 0 ok, 1 usage or error, 2 busy, 3 not a known device, a class with no match or a pool not in the inventory, 4 not owner, 5 pool timeout, 6 booted without a lease,
+7 no free port, 8 probe failed (simctl, adb, emulator or lsof missing, slow or broken), 9 give or save of an id that holds no lease, or give of a class or port of which you hold none,
 10 doctor has findings, 11 registry stayed locked, 12 adopt or save of a device that is not booted, 13 boot failed, 14 over the cap or the memory budget,
 15 the emulator did not save its state.
 \`run\` otherwise exits with the command's code.
