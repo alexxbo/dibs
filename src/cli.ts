@@ -432,8 +432,9 @@ async function main(argv: string[]): Promise<number> {
         .filter((r) => !rows.some((x) => x.key === r.key) && !leased.get(r.resource, r.key, r.key));
       for (const r of orphans) claimForShutdown(db, r, deps.now());
       for (const r of rows) {
-        const held = mine(r).length > 0;
-        if (r.due === START_DUE ? held && plan.rows.some((p) => same(r, p)) : !held && ending.includes(r)) db.prepare('DELETE FROM booted WHERE key = ?').run(r.key);
+        // A start this call planned and never made goes also when its own lease is gone: a take of the owner by another id of the device has
+        // moved the record to its lease, and a give of that one would end what someone has booted by hand since.
+        if (r.due === START_DUE ? plan.rows.some((p) => same(r, p)) : !mine(r).length && ending.includes(r)) db.prepare('DELETE FROM booted WHERE key = ?').run(r.key);
         else if (ending.includes(r)) db.prepare('UPDATE booted SET due = 1 WHERE key = ?').run(r.key);
       }
       for (const l of own) {

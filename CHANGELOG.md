@@ -32,6 +32,10 @@ All notable changes to this project are documented here. The format follows
   you then take the device again, it stays on when one of these calls fails or gets a signal while you still hold it, as with an unchanged
   id. Before, the call that failed shut the device down under the other lease, also an emulator that had started before the rename and did
   not boot in time.
+- If you rename the id of a device in `inventory.yaml`, or give it the id of another device, before your own `take --boot` has started that
+  device, and you take the device again without `--boot`, a device that someone starts by hand after the first call failed stays on when you
+  give your leases back, as with an unchanged id. The same holds when that call fails because you gave the old id back. Before, `dibs give`
+  shut it down, although dibs had not started it.
 - After a pin or a `devices:` id that an owner holds moves to a device that runs and that nobody leased, `dibs doctor` reports that device as
   `booted-without-lease` and exits 10, as for any other device that runs without a lease. Before, it said nothing while that owner had its
   lease. The finding names the device by its udid or AVD name, because the id is still the name of the lease of the first device. While
