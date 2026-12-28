@@ -70,12 +70,16 @@ test("the skill's shared-worktree commands keep two agents of one worktree apart
 test("the skill's dibs run example runs its command on a leased simulator and gives it back", async () => {
   const line = /^dibs run --take .*$/m.exec(readFileSync(shipped, 'utf8'))?.[0] ?? '';
   const m = stubLifecycle({ simctl: JSON.parse(fixture('simctl-list.json')), capabilities: JSON.parse(fixture('capabilities.json')), xctrace: fixture('xctrace-devices.txt'), avds: [] });
-  writeFileSync(join(m.bin, 'npm'), '#!/bin/sh\necho "$*|$DIBS_OWNER"\n');
+  writeFileSync(join(m.bin, 'npm'), '#!/bin/sh\necho "$*"\nenv | grep ^DIBS_DEVICE_\n');
   chmodSync(join(m.bin, 'npm'), 0o755);
   const home = cliHome(BUDGET);
   const r = await cli(home, line.split(/\s+/).slice(1), { env: m.env });
   expectExit(r, 0);
-  assert.match(r.stdout, /^run e2e\|/m);
+  // Of the fixture's iPhones on its newest iOS, the first that is shut down.
+  const udid = '0F2816C9-13A9-4464-8CA0-C37A1E18013B';
+  assert.match(r.stdout, /^run e2e$/m);
+  assert.match(r.stdout, new RegExp(`^DIBS_DEVICE_\\w+=${udid}$`, 'm'));
+  assert.ok(m.callLog().split('\n').includes(`xcrun simctl boot ${udid}`), 'the simulator is booted');
   assert.deepEqual(json(await cli(home, ['list'], { env: m.env })).leases, []);
 });
 

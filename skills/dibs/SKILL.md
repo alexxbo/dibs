@@ -15,11 +15,13 @@ what. Take what you need, use only what it returned, give it back.
 Run every `dibs` call as a command of its own: nothing before it, and no `cd`, `&&`, `;`, pipe or `$(...)`. A sandbox
 can stop the tools that `dibs` asks (`simctl`, `adb`, `lsof`), and then `dibs` exits 8.
 
-- On exit 8 in Claude Code, ask the developer to add `"dibs *"` to `sandbox.excludedCommands` in the Claude Code
+  A sandbox that closes the registry folder stops it earlier, with exit 1 and `cannot use the registry`.
+- On either of these in Claude Code, ask the developer to add `"dibs *"` to `sandbox.excludedCommands` in the Claude Code
   settings. Do not change the settings yourself. It applies only to a call that is the whole command. Tell the developer
-  that the command of a `dibs run` then runs outside the sandbox too.
-- Do not use `eval "$(dibs env --format sh)"`, also after that change. It stays in the sandbox, hides exit 8 and leaves
-  the variables empty, and the next command runs without your device and port. Run `dibs env` on its own, read the
+  that the command of a `dibs run` then runs outside the sandbox too. In the sandbox of another agent, ask the developer
+  to let `dibs` run outside it.
+- Do not use `eval "$(dibs env --format sh)"`, also after that change. It stays in the sandbox, hides the error and
+  leaves the variables empty, and the next command runs without your device and port. Run `dibs env` on its own, read the
   answer, and write the ids and ports into your commands.
 
 ### Can another agent share your worktree?
@@ -108,10 +110,13 @@ Rules:
   `dibs list` and give back what is still yours. The command of `dibs run` may have run already: check before you repeat it.
 - Busy (exit 2) means someone holds it. Take another class or device, or retry with `--wait <seconds>`. Do not take
   the device by other means and do not `dibs give --force` a lease that is not yours.
-- Exit 3 means `dibs` knows no such device, class or pool. Run `dibs devices` and take what it lists. Do not create one.
+- Exit 3 means `dibs` knows no such device, class or pool. For a device or class, run `dibs devices` and take what it
+  lists; do not create one. For a pool, check the name with the developer.
 - Exit 5 means no slot of the pool became free in time, and the command did not run. Try again later.
 - Exit 6 means a device runs without a lease and may be in use. Leave it alone.
-- Exit 7 means no port is free. Give back the ports you do not need. Do not use a port that `dibs` did not give you.
+- Exit 7 means `dibs` cannot give a port; the message names the cause. When it is about the port 4000 above one that you
+  hold, give that port back with `dibs give port:<number>` and take both in one call: `dibs take port port+4000`. Else
+  give back the ports you do not need, or tell the developer. Do not use a port that `dibs` did not give you.
 - Exit 8 means a tool that `dibs` asks is missing, failed or did not answer; the message names it. In a sandbox, see
   above. Else tell the developer. After a `give` that exits 8, the lease can be gone while the device still runs: tell
   the developer that too.
