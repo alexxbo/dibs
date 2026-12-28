@@ -10,7 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { hasState } from '../src/saved.ts';
-import { bothWaitFor, cli, cliPath, errorJson, expectExit, json, scratch, stubLifecycle, until } from './helpers.ts';
+import { bothWaitFor, cli, cliPath, errorJson, expectExit, json, scratch, SLOW_TOOLS, stubLifecycle, until } from './helpers.ts';
 
 const fixture = (name: string) => readFileSync(fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url)), 'utf8');
 const PLAIN = '-no-snapshot-save -no-window -gpu swiftshader_indirect';
@@ -142,7 +142,7 @@ test('a second take --saved joins the restore its owner is still making', async 
 
 test('a script inside dibs run can restore the emulator of that run', async () => {
   const m = await saved();
-  const inner = [process.execPath, '--disable-warning=ExperimentalWarning', cliPath, 'take', 'Pixel_10', '--boot', '--headless', '--saved', '--run', 'b'];
+  const inner = [process.execPath, '--disable-warning=ExperimentalWarning', '--import', SLOW_TOOLS, cliPath, 'take', 'Pixel_10', '--boot', '--headless', '--saved', '--run', 'b'];
   expectExit(await m.dibs('run', '--take', 'Pixel_10', '--boot', '--headless', '--run', 'b', '--', ...inner), 0);
   assert.deepEqual(m.starts().slice(1), [`Pixel_10 ${PLAIN}`, `Pixel_10 ${RESTORE}`]);
   assert.deepEqual([m.tools.emus(), await m.leases()], [{}, []]);

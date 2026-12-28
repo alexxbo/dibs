@@ -72,12 +72,15 @@ for (const [call, args] of [
     m.tools.set('fail-boot.txt');
     m.tools.set('slow-exit.txt', '2000');
     const failed = m.dibs([...args]);
-    await until('the emulator is told to end', () => calls(m, /emu kill/).length > 0);
-    const pid = Number(readFileSync(join(m.tools.state, 'pid-emulator-5554.txt'), 'utf8'));
+    const pidFile = join(m.tools.state, 'pid-emulator-5554.txt');
+    await until('the emulator starts', () => existsSync(pidFile));
+    const pid = Number(readFileSync(pidFile, 'utf8'));
     const lease = openRegistry(m.home).prepare("SELECT 1 FROM leases WHERE resource = 'Pixel_10'");
+    // Not from the kill on: dibs ends an emulator over adb or with a signal, and only adb logs it.
     await until('the lease is gone', () => !lease.get());
     assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
     expectExit(await failed, 13);
+    assert.equal(errorJson(await failed).detail.resource, SE); // the emulator was ready
   });
 }
 

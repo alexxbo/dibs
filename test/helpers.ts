@@ -9,6 +9,7 @@ import { validateInventory } from '../src/inventory.ts';
 import { MachineError, openRegistry, type Deps } from '../src/registry.ts';
 
 export const cliPath = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
+export const SLOW_TOOLS = new URL('./fixtures/slow-tools.ts', import.meta.url).href;
 
 export const inv = validateInventory({
   ports: { from: 19000, to: 19002 },
@@ -91,7 +92,7 @@ export function cli(home: string, args: string[], opts: CliOptions = {}): Promis
   const call = new Promise<Run>((resolve) => {
     // No Android SDK, AVD folder or installed skill of the real machine: dibs reads only this scratch home.
     const base = { ...process.env, ...STAND_INS, HOME: join(home, 'user'), DIBS_HOME: home, MACHINE_HOME: home, MACHINE_POOLS_HELD: '', ANDROID_HOME: join(home, 'no-sdk'), ANDROID_SDK_ROOT: join(home, 'no-sdk'), ANDROID_AVD_HOME: join(home, 'avd') };
-    const p = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', ...(opts.preload ? ['--import', opts.preload] : []), cliPath, ...args], {
+    const p = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', '--import', SLOW_TOOLS, ...(opts.preload ? ['--import', opts.preload] : []), cliPath, ...args], {
       env: { ...base, ...opts.env },
       cwd: opts.cwd ?? tmpdir(),
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -276,7 +277,7 @@ export function stubLifecycle(o: Parameters<typeof stubDiscovery>[0] & { runtime
   writeFileSync(join(state, 'session.txt'), o.aqua === false ? 'Background' : 'Aqua');
   writeFileSync(join(t.bin, 'data', 'runtimes.json'), JSON.stringify(o.runtimes ?? {}));
   const node = (name: string, body: string) => {
-    writeFileSync(join(t.bin, name), `#!${process.execPath}\nconst fs = require('node:fs');\nconst bin = ${JSON.stringify(t.bin)};\nconst state = bin + '/state';\nconst data = bin + '/data';\nconst log = (s) => fs.appendFileSync(bin + '/calls.log', s + '\\n');\nconst args = process.argv.slice(2);\nconst read = (f, d = '') => { try { return fs.readFileSync(state + '/' + f, 'utf8'); } catch { return d; } };\nconst has = (f) => fs.existsSync(state + '/' + f);\nconst emus = () => JSON.parse(read('emus.json', '{}'));\n// Renamed into place: another stand-in may read it at any moment.\nconst saveEmus = (e) => { const tmp = state + '/emus.' + process.pid; fs.writeFileSync(tmp, JSON.stringify(e)); fs.renameSync(tmp, state + '/emus.json'); };\nconst booted = () => read('ios-booted.txt').split('\\n').filter(Boolean);\nconst saveBooted = (b) => fs.writeFileSync(state + '/ios-booted.txt', b.join('\\n'));\nconst endWithTest = () => { try { process.kill(${process.pid}, 0); } catch { process.exit(); } };\nconst held = (cmd) => { for (; read('hold.txt').split('\\n').some((h) => h && cmd.startsWith(h)); endWithTest()) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20); };\nconst heldShutdown = () => { for (; has('hold-shutdown.txt'); endWithTest()) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20); };\n${body}`);
+    writeFileSync(join(t.bin, name), `#!${process.execPath}\nconst fs = require('node:fs');\nconst bin = ${JSON.stringify(t.bin)};\nconst state = bin + '/state';\nconst data = bin + '/data';\nconst log = (s) => fs.appendFileSync(bin + '/calls.log', s + '\\n');\nconst args = process.argv.slice(2);\nconst read = (f, d = '') => { try { return fs.readFileSync(state + '/' + f, 'utf8'); } catch { return d; } };\nconst has = (f) => fs.existsSync(state + '/' + f);\nconst emus = () => JSON.parse(read('emus.json', '{}'));\n// Renamed into place: another stand-in or the test may read it at any moment.\nconst put = (f, text) => { const tmp = state + '/next.' + process.pid; fs.writeFileSync(tmp, text); fs.renameSync(tmp, state + '/' + f); };\nconst saveEmus = (e) => put('emus.json', JSON.stringify(e));\nconst booted = () => read('ios-booted.txt').split('\\n').filter(Boolean);\nconst saveBooted = (b) => put('ios-booted.txt', b.join('\\n'));\nconst endWithTest = () => { try { process.kill(${process.pid}, 0); } catch { process.exit(); } };\nconst held = (cmd) => { for (; read('hold.txt').split('\\n').some((h) => h && cmd.startsWith(h)); endWithTest()) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20); };\nconst heldShutdown = () => { for (; has('hold-shutdown.txt'); endWithTest()) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20); };\n${body}`);
     chmodSync(join(t.bin, name), 0o755);
   };
   node('xcrun', `
@@ -344,7 +345,7 @@ if (args.includes('-snapshot')) {
   }
   if (!why && !has('silent-load.txt')) console.log("INFO         | Successfully loaded snapshot '" + state_ + "' using 908 ms");
 }
-fs.writeFileSync(state + '/pid-emulator-' + port + '.txt', String(process.pid)); // before the listing: a test that sees it listed reads its pid
+put('pid-emulator-' + port + '.txt', String(process.pid)); // before the listing: a test that sees it listed reads its pid
 const list = () => {
   if (has('hold-listing.txt')) return setTimeout(list, 20);
   saveEmus({ ...emus(), ['emulator-' + port]: avd });
