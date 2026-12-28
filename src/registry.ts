@@ -428,7 +428,8 @@ export const recordedDevices = (db: DatabaseSync, resource: string): string[] =>
 // The leases that LEASED_DEVICES has for a device, whatever their names.
 const leasesOn = (db: DatabaseSync, key: string) =>
   db.prepare('SELECT leases.* FROM leases JOIN leased_devices USING (resource) WHERE key = ? ORDER BY resource').all(key) as Lease[];
-const recordedOn = (db: DatabaseSync, d: Device) => leasesOn(db, keyOf(d) ?? '');
+// A phone listed by its serial as the id, without a `serial`, has a key only while adb lists it, and that key is its id.
+const recordedOn = (db: DatabaseSync, d: Device) => leasesOn(db, keyOf(d) ?? d.id);
 // The leases that have a name of `d` as theirs, in the order of deviceKeys.
 const namedOn = (db: DatabaseSync, d: Device): Lease[] => {
   const get = db.prepare('SELECT * FROM leases WHERE resource = ?');

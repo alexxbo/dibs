@@ -172,6 +172,26 @@ test('a|b gives an owner the cabled phone it holds and not a free one before it,
   assert.deepEqual(take(db, phones('second'), a, ['spare|second'], null, deps).map((l) => l.resource), ['second']);
 });
 
+// Source: review of that order. A phone listed by its serial as the id has no serial of its own in the catalog once adb stops listing it, and its
+// owner then got the spare one as well.
+const SERIAL = '39081FDJH004NV';
+const plugged: Device = { id: SERIAL, platform: 'android', type: 'physical', serial: SERIAL, name: 'Pixel 8', class: 'android:phone', state: 'booted' };
+for (const [what, held] of [
+  ['listed by its serial', { id: SERIAL, platform: 'android', type: 'physical' }],
+  ['listed by its serial since its id was renamed', { id: 'phone', platform: 'android', type: 'physical', serial: SERIAL }],
+] as const) {
+  test(`a|b gives an owner the phone it holds and not a free one before it, when that is ${what} and is unplugged`, () => {
+    const listing = (phone: object, seen: Device[]) => {
+      const inv = validateInventory({ devices: [{ id: 'spare', platform: 'android', type: 'physical', serial: '2B101FDH200ABC' }, phone] });
+      return { ...inv, devices: buildCatalog(inv, seen) };
+    };
+    const { db, deps } = setup();
+    take(db, listing(held, [plugged]), a, [held.id], null, deps);
+    const unplugged = listing({ id: SERIAL, platform: 'android', type: 'physical' }, []);
+    assert.deepEqual(take(db, unplugged, a, [`spare|${SERIAL}`], null, deps).map((l) => l.resource), [SERIAL]);
+  });
+}
+
 // Source: the request for that order, a lease under which dibs is ending the device does not count. The reap below ends the iPhone SE after a boot
 // and a shutdown that both failed.
 test('a class does not give an owner the simulator it holds under its old id first while dibs shuts that one down', () => {
