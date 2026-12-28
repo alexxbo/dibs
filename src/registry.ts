@@ -801,15 +801,17 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
       if (old && ![r.resource, r.key].some((n) => get.get(n))) db.prepare('DELETE FROM booted WHERE key = ?').run(r.key);
     }
     const toolKeys = new Set(rows.map((r) => r.key));
-    // A device dibs booted itself and nobody holds is free although it runs. So is one that the owner holds under an id it had before a
-    // rename in inventory.yaml, whoever booted it: leaseOf does not find that lease.
-    const ours = (d: Device) => toolBooted.has(d.id) || toolKeys.has(simKey(d)!) || recordedOn(db, d).some((l) => same(l, owner));
+    // A device dibs booted itself and nobody holds is free although it runs. So is one that the owner holds, whoever booted it. leaseOf does not
+    // tell that: it misses a lease under an id the device had before a rename in inventory.yaml, and it finds one that is for another device,
+    // the one its id has moved from. So the record tells it, and the name only for a lease without one. leavesFree does not fit: a listed id
+    // that is the AVD name of this device can name a lease of another one, which keeps this one from others but does not make it the owner's.
+    const ours = (d: Device) => toolBooted.has(d.id) || toolKeys.has(simKey(d)!)
+      || [...recordedOn(db, d), ...namedOn(db, d).filter((l) => !recordedDevices(db, l.resource).length)].some((l) => same(l, owner));
     const runsForSomeoneElse = (d: Device) => booted.has(simKey(d)!) && !ours(d);
     const state = (n: string) => {
       const l = leaseOf(n);
-      if (l) return same(l, owner) && !ending(db, l, deps) ? 'mine' : 'held';
-      const k = simKey(devices.get(n)!);
-      return k && runsForSomeoneElse(devices.get(n)!) ? 'held' : 'free';
+      if (runsForSomeoneElse(devices.get(n)!) || (l && (!same(l, owner) || ending(db, l, deps)))) return 'held';
+      return l ? 'mine' : 'free';
     };
     const saved = plan?.saved;
     const emulator = (d: Device) => d.platform === 'android' && d.type === 'sim';
@@ -845,10 +847,10 @@ export function take(db: DatabaseSync, inv: Inventory, owner: Owner, wanted: str
     }
     if (held.length) throw new MachineError('busy', `busy: ${held.map(holder).join(', ')}`, held);
 
-    for (const d of sims) {
-      if (!mine.includes(d.id) && runsForSomeoneElse(d)) {
-        throw new MachineError('booted-without-lease', `${d.id} is booted without a lease; someone may be using it`, { resource: d.id });
-      }
+    for (const d of named.map((n) => devices.get(n)!)) {
+      if (!runsForSomeoneElse(d)) continue;
+      const name = answerName(db, d, undefined); // not nameOf: that can be the owner's lease of the device the id has moved from
+      throw new MachineError('booted-without-lease', `${name} is booted without a lease; someone may be using it`, { resource: name });
     }
 
     // The names of the leases the owner has on each device: after a rename of its id in inventory.yaml also the one under the old id, which

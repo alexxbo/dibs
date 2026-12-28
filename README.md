@@ -217,7 +217,8 @@ Give back leases held under a `devices:` id or a pin before you remove or rename
 lease is held, it keeps the old name: the device stays busy for others, `devices` shows that lease on it, and `give` and `save` take
 the new name. `dibs env` and `dibs run` name its device by the id that the device has now, not the device that got the old id.
 If you rename the id of a device you hold and take it again, you hold it under both ids, and dibs shuts it down only after you give both back.
-If you move the id to another device and take it again, one lease holds both devices, and its give shuts down each that dibs booted.
+If you move the id to another device and take it again, one lease holds both devices, and its give shuts down each that dibs booted. When that
+other device runs, dibs did not boot it and you do not hold it, the take exits 6, as for any device someone else booted.
 If an id that another owner holds moves to a device you hold, you can still take that device again, and `give` of that id gives back your
 lease. When your lease has an old id of the device as its name, the take answers with a second lease, named by the udid, AVD name or serial:
 give both back, as a `give` of the moved id does.

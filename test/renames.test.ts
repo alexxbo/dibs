@@ -1,8 +1,9 @@
 // Intent: a take --wait, or a dibs run that waits, never leases a device that another owner took under a new name while it waited. Such a
 // call goes on with the device list it read at its start, although inventory.yaml has been changed since. And dibs env names only devices
 // that its owner holds, whatever name inventory.yaml has for them by now. Nor does a take or an adopt of a moved pin lease the device of another
-// owner, whichever dibs took that lease. And an owner gets the device it holds, whatever id has moved to it. A device that nobody holds is free
-// for every owner, also while another one holds the device that had its id before.
+// owner, whichever dibs took that lease. And an owner gets the device it holds, whatever id has moved to it, but not a running device that
+// it does not hold and dibs did not boot. A device that nobody holds is free for every owner, also while another one holds the device that had its
+// id before.
 // Intent: once an id was renamed, dibs devices and dibs doctor show the lease on its device, so that no agent is told to use a device that a
 // take refuses.
 import assert from 'node:assert/strict';
@@ -192,6 +193,49 @@ test('env names a device once that its owner holds under its old and its new pin
   take(m.db, pinned, a, ['ci_droid'], null, m.deps);
   take(m.db, renamed, a, ['second'], null, m.deps);
   assert.deepEqual(holds(m, renamed, a), ['second Pixel_10']);
+});
+
+// Source: README, a device someone else booted is refused with exit 6, and a class skips it. Run a got it by the id that it held for another
+// device: the id had moved in inventory.yaml. A listed id can be the AVD name of the device it moves to.
+const named = read({ devices: [{ id: 'Medium_Tablet', platform: 'android', type: 'sim', avd: 'Pixel_10' }] });
+for (const [what, id, before, after] of [
+  ['pin', 'ci_droid', pinned, moved],
+  ['listed id', 'ci_droid', listed('ci_droid'), listedMoved],
+  ['listed id, the AVD name of another device,', 'Medium_Tablet', named, listed('second')],
+] as const) {
+  test(`an owner whose ${what} moved to a running device that it does not hold is refused that device`, () => {
+    const m = setup(runs('Medium_Tablet'));
+    take(m.db, before, a, [id], null, m.deps);
+    // Twice: a refused take must not leave the device on record as one of its lease.
+    for (const word of [id, id, 'Medium_Tablet']) {
+      assert.throws(() => take(m.db, after, a, [word], null, m.deps), { code: 'booted-without-lease', detail: { resource: 'Medium_Tablet' } }, word);
+    }
+    assert.equal(code(() => take(m.db, after, a, ['android:tablet'], null, m.deps)), 'busy');
+    assert.deepEqual(take(m.db, after, a, [`${id}|second`], null, m.deps).map((l) => l.resource), ['second']);
+  });
+}
+
+// Source: README, a device you hold that already runs is left alone. A lease of dibs 0.3.0 has no recorded device, so its name tells what it holds.
+for (const [what, hold] of [
+  ['it adopted before its pin moved there', ({ db, deps }) => void adopt(db, pinned, a, 'Medium_Tablet', deps)],
+  ['it adopted with dibs 0.3.0 before its pin moved there', ({ db, deps }) => {
+    adopt(db, pinned, a, 'Medium_Tablet', deps);
+    db.exec("DELETE FROM leased_devices WHERE resource = 'Medium_Tablet'");
+  }],
+  ['it adopted by its pin after that moved there', ({ db, deps }) => void adopt(db, moved, a, 'ci_droid', deps)],
+] as [string, (m: Machine) => void][]) {
+  test(`an owner gets the running device ${what}`, () => {
+    const m = setup(runs('Medium_Tablet'));
+    take(m.db, pinned, a, ['ci_droid'], null, m.deps);
+    hold(m);
+    for (const word of ['ci_droid', 'android:tablet']) assert.deepEqual(take(m.db, moved, a, [word], null, m.deps).map((l) => l.resource), ['ci_droid'], word);
+  });
+}
+test('an owner gets the running device it adopted by its pin with dibs 0.3.0', () => {
+  const m = setup(runs('Pixel_10'));
+  adopt(m.db, pinned, a, 'ci_droid', m.deps);
+  unrecorded(m);
+  assert.deepEqual(take(m.db, pinned, a, ['ci_droid'], null, m.deps).map((l) => l.resource), ['ci_droid']);
 });
 
 const shown = ({ db, deps }: Machine, inv: typeof renamed) => Object.fromEntries(devices(db, inv, deps).map((d) => [d.avd, d.lease && `${d.lease.resource} ${d.lease.owner_id}`]));
