@@ -25,6 +25,10 @@ All notable changes to this project are documented here. The format follows
 - The agent skill now says what to do in a sandbox and on exit codes 3, 5, 7, 8, 9 and 10, and shows `dibs run --take`. It no
   longer tells an agent that `--saved` exits 2 only for its own runs, or that the launch commands work without `dibs`.
   The Expo and React Native recipe moved to `expo.md` in the skill folder. Run `dibs skill install` to get the new skill.
+- The agent skill no longer sends an agent to a device without a lease while Homebrew upgrades `dibs`, which removes the command for some
+  seconds. When the shell finds no `dibs`, the agent now looks for the registry (`leases.db`). If it is there, the agent waits and tries
+  again, and stops without a device if the command stays missing. It uses a device without a lease only where there is no registry. The project
+  script in `docs/agents.md` now stops in the same case. Run `dibs skill install` to get the new skill.
 
 ## [0.4.2] - 2026-12-28
 

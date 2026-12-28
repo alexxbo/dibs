@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gitRoot, resolveOwner } from '../src/owner.ts';
-import { INVENTORY_YAML, cli, cliHome, cliPath, errorJson, expectExit, json, scratch, stubLifecycle } from './helpers.ts';
+import { INVENTORY_YAML, cli, cliHome, cliPath, errorJson, expectExit, json, scratch, stubLifecycle, stubTools } from './helpers.ts';
 
 const repo = () => {
   const dir = scratch('dibs repo ');
@@ -127,10 +127,13 @@ test('a git that is hung, missing or points at a removed git folder is an error 
 
 // Source: audit findings leases-2 and docs-2: outside git the documented project script read an empty simulator id.
 const fixture = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8');
+const projectScript = () => {
+  const page = readFileSync(fileURLToPath(new URL('../docs/agents.md', import.meta.url)), 'utf8');
+  return page.split('```sh\n').find((b) => b.startsWith('if command -v dibs'))!.split('\n```')[0]!;
+};
 for (const shell of ['/bin/sh', '/bin/bash', '/bin/zsh']) {
   test(`the documented project script, outside git under ${shell}, reads the leased simulator and gives it back`, async () => {
-    const page = readFileSync(fileURLToPath(new URL('../docs/agents.md', import.meta.url)), 'utf8');
-    const script = page.split('```sh\n').find((b) => b.startsWith('if command -v dibs'))!.split('\n```')[0]!;
+    const script = projectScript();
     assert.ok(existsSync(shell));
     const tools = stubLifecycle({
       simctl: JSON.parse(fixture('simctl-list.json')),
@@ -145,5 +148,17 @@ for (const shell of ['/bin/sh', '/bin/bash', '/bin/zsh']) {
     const out = execFileSync(shell, ['-c', `${script}\necho "SIM=[$SIM]"`], { cwd: scratch('dibs plain '), env, encoding: 'utf8' });
     assert.match(out, /SIM=\[[0-9A-F-]{36}\]/);
     assert.deepEqual(await held(home), []);
+  });
+
+  // Source: the task goal, "uses a device without a lease only on a Mac where dibs was never set up": an upgrade removes the command, not the registry.
+  test(`the documented project script without the dibs command, under ${shell}, uses the named simulator only where dibs has no registry`, async () => {
+    const home = scratch();
+    const env = { ...process.env, ...stubTools({}).env, DIBS_HOME: home, MACHINE_HOME: home, ZDOTDIR: scratch(), SIM: 'named-by-the-developer' };
+    const start = () => spawnSync(shell, ['-c', `${projectScript()}\necho "SIM=[$SIM]"`], { cwd: scratch('dibs plain '), env, encoding: 'utf8' });
+    assert.match(start().stdout, /SIM=\[named-by-the-developer\]/);
+    expectExit(await cli(home, ['list']), 0); // makes the registry
+    const r = start();
+    assert.equal(r.status, 1, r.stderr);
+    assert.equal(r.stdout, '');
   });
 }

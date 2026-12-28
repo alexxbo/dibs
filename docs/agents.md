@@ -68,14 +68,20 @@ variables.
 
 ## Without the tool
 
-Nobody has to install `dibs` to work on a project that uses it. Without the command, an agent or a developer uses the
-device the developer names, with the plain tools, and never creates a new one:
+Nobody has to install `dibs` to work on a project that uses it. On a Mac where `dibs` was never set up, an agent or a
+developer uses the device the developer names, with the plain tools, and never creates a new one:
 
 ```sh
 xcrun simctl boot <udid>            # a simulator you named
 xcrun simctl bootstatus <udid>
 emulator -avd <avd-name>            # an AVD you named
 ```
+
+A missing command alone does not mean that. `brew upgrade` removes `dibs` while it installs the new version, for 4 to 25 seconds
+in five measured upgrades, and other agents keep their leases in that time. The sign that `dibs` is set up is its registry,
+`leases.db` in `$DIBS_HOME`, else `$MACHINE_HOME`, else `~/.machine`. Where that file exists, the skill tells the agent to wait
+a minute and try again, up to five times, and then to stop and tell you, without a device. When you uninstall
+`dibs`, run `dibs skill remove` first and delete that file, or agents and scripts keep waiting for the command.
 
 The fallback contract: the selector names stay the same, so a note such as `ios:iphone` or `android:phone` in a project
 still says what kind of device it wants, and the device is the one the developer names. Exit 2 means busy, and it
@@ -89,6 +95,9 @@ if command -v dibs >/dev/null 2>&1; then
   dibs take ios:iphone --boot port --run "$RUN" || exit $?   # exit 2: busy, pick another device
   trap 'dibs give --run "$RUN"' EXIT
   SIM=$(dibs env --run "$RUN" | sed -n 's/.*"udid": "\(.*\)".*/\1/p' | head -1)   # the leased simulator
+elif [ -e "${DIBS_HOME:-${MACHINE_HOME:-$HOME/.machine}}/leases.db" ]; then
+  echo "dibs is set up on this Mac, but its command is missing: an upgrade can be running, so try again in a minute" >&2
+  exit 1
 else
   SIM="${SIM:?set SIM to the simulator udid you were told to use}"
   echo "tip: install dibs to avoid clashes with other agents: brew install alexxbo/tap/dibs" >&2
