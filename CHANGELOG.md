@@ -32,6 +32,10 @@ All notable changes to this project are documented here. The format follows
   you then take the device again, it stays on when one of these calls fails or gets a signal while you still hold it, as with an unchanged
   id. Before, the call that failed shut the device down under the other lease, also an emulator that had started before the rename and did
   not boot in time.
+- After a pin or a `devices:` id that an owner holds moves to a device that runs and that nobody leased, `dibs doctor` reports that device as
+  `booted-without-lease` and exits 10, as for any other device that runs without a lease. Before, it said nothing while that owner had its
+  lease. The finding names the device by its udid or AVD name, because the id is still the name of the lease of the first device. While
+  anybody holds a lease that has no device on record, `doctor` still says nothing about a device whose id has moved.
 
 ## [0.4.1] - 2026-12-28
 

@@ -226,6 +226,8 @@ If an id that another owner holds moves to a device that nobody holds, you can t
 or serial, because the id is still the name of the other lease. `give` takes that name and the id. A lease that dibs 0.3.0 or older took says
 which device it holds only if dibs booted that device, and a lease of a listed Android phone without a serial never does. While somebody else
 holds such a lease, every device that has its name stays busy, and so does every device whose id has moved to it from another lease.
+`dibs doctor` flags a device that runs without a lease (`booted-without-lease`) also when its id is the name of a lease of another device, and
+names it by its udid or AVD name. While anybody holds a lease that does not say which device it holds, it flags no device whose id has moved.
 
 A class takes the first free match: your own lease, then a free device dibs booted, then a shut-down device, newest iOS
 runtime first. A device someone booted without a lease is skipped; `dibs adopt` leases it. A class matches simulators and emulators only; lease a
