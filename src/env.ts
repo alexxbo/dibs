@@ -6,7 +6,7 @@ import { bootRows } from './lifecycle.ts';
 
 export type OwnerEnv = {
   owner: Owner;
-  devices: { id: string; platform: string; type: string; udid?: string; avd?: string; serial?: string; booted_serial?: string }[];
+  devices: (Pick<Device, 'id' | 'platform' | 'type' | 'udid' | 'avd' | 'serial'> & { booted_serial?: string })[];
   ports: HeldPort[];
 };
 
@@ -53,7 +53,7 @@ export function envVars(e: OwnerEnv): [string, string][] {
   // Ids that differ only in case or punctuation would share a variable, and one device would pass for the other: neither gets one.
   const shared = sharedNames(e);
   const own = e.devices.filter((d) => !shared.some((ids) => ids.includes(d.id)));
-  for (const d of own) vars.push([`DIBS_DEVICE_${upper(d.id)}`, d.udid ?? d.avd ?? d.serial ?? d.id]);
+  for (const d of own) vars.push([`DIBS_DEVICE_${upper(d.id)}`, recordKey(d)]);
   for (const d of own) if (d.booted_serial) vars.push([`DIBS_SERIAL_${upper(d.id)}`, d.booted_serial]);
   const [base] = basePorts(e.ports);
   if (base !== undefined) {
