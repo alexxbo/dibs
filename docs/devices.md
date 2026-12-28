@@ -69,8 +69,8 @@ lease. When your lease has an old id of the device as its name, the take answers
 give both back, as a `give` of the moved id does.
 If an id that another owner holds moves to a device that nobody holds, you can take that device. Your lease is then named by its udid, AVD name
 or serial, because the id is still the name of the other lease. `give` takes that name and the id. A lease that dibs 0.3.0 or older took says
-which device it holds only if dibs booted that device. A lease of a `devices:` phone that has no `serial` field says it only if the take
-asked `adb`, as a take by a tag does. While somebody else
-holds such a lease, every device that has its name stays busy, and so does every device whose id has moved to it from another lease.
+which device it holds only if dibs booted that device. A lease of an Android phone that `devices:` lists
+without a `serial` says it only if the take asked `adb`, as a take by a tag does. While somebody else holds a lease that does not say it,
+every device that has its name stays busy, and so does every device whose id has moved to it from another lease.
 `dibs doctor` flags a device that runs without a lease (`booted-without-lease`) also when its id is the name of a lease of another device, and
 names it by its udid or AVD name. While anybody holds a lease that does not say which device it holds, it flags no device whose id has moved.
