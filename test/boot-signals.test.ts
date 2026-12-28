@@ -441,6 +441,30 @@ test('a call that ends before its devices are ready, while another call of its o
         assert.deepEqual([await m.leases(), m.tools.booted()], [[['tab', 'a']], []]);
       })),
 
+    // Source: the ask that a device someone starts by hand, after the first call failed without starting it, stays on when its owner gives back the
+    // lease it has by a new id, as it does when the id stays the same. The start that never came stayed on record, and the give ended the device.
+    ...([
+      ['SIGTERM', 'a new id', renameDevices, 'warm-sim'],
+      ['its lease is given back', 'a new id', renameDevices, 'warm-sim'],
+      ['its lease is given back', 'the id of another owner', swapIds, 'tab'],
+    ] as const).map(([end, what, move, id]) =>
+      t.test(`${end} before it starts a simulator that a take was answered with under ${what}: a give leaves the simulator on when someone has started it by hand`, async () => {
+        const m = machine();
+        expectExit(await m.dibs('take', 'tab', '--run', 'a'), 0);
+        const first = await waitingForEmulator(m, 'take', 'emu', 'sim', '--boot', '--run', 'x');
+        move(m);
+        expectExit(await m.dibs('take', id, '--run', 'x'), 0);
+        if (end === 'SIGTERM') interrupted(await first.signal('SIGTERM'), 143);
+        else {
+          expectExit(await m.dibs('give', 'sim', '--run', 'x'), 0);
+          emulatorReady(m);
+          expectExit(await first.ended, 13);
+        }
+        m.tools.set('ios-booted.txt', SIM);
+        expectExit(await m.dibs('give', '--run', 'x'), 0);
+        assert.deepEqual([await m.leases(), m.tools.booted()], [[['tab', 'a']], [SIM]]);
+      })),
+
     // Source: the same ask. The second lease is older than the first call, so only the answer tells that the simulator is in use.
     ...['a take was answered with', 'a dibs run uses'].map((use) =>
       t.test(`SIGTERM: a simulator it starts after ${use} it under its former id stays on, with the lease its owner had under that id`, async () => {
