@@ -255,7 +255,7 @@ test('reap starts the idle time of a running device whose record has neither a l
 test('a device whose dibs was killed while shutting it down is ended by the next reap, whatever idle_minutes is', () => {
   const { db, deps } = setup();
   const a = { type: 'run', id: 'a' } as const;
-  take(db, inv, a, ['iphone-16'], null, deps, plan());
+  takeAndStart(db, a, ['iphone-16'], deps);
   afterGive(db, give(db, a, [], false), false, deps.now()); // and no shutdown follows
   const log: string[] = [];
   const again = (processStart: () => string | null) => reap(db, { ...DEFAULT_LIMITS, idle_minutes: 0 }, new Set(['B7E4D21A-3C58-4F09-9D6E-1A2F8C40B7D3']), new Set(['ios']), io(log), '2026-11-16T00:01:00Z', { ...alive, processStart });
@@ -270,7 +270,7 @@ test('a take leaves the lease of a dibs that was killed while shutting a device 
   const { db, deps } = setup();
   const a = { type: 'run', id: 'a' } as const;
   const b = { type: 'run', id: 'b' } as const;
-  take(db, inv, a, ['pixel-emu'], null, deps, plan());
+  takeAndStart(db, a, ['pixel-emu'], deps);
   afterGive(db, give(db, a, [], false), false, deps.now());
   const dead = { ...deps, processStart: () => null };
   assert.equal(code(() => take(db, inv, b, ['pixel-emu'], null, dead, plan())), 'busy');
@@ -324,7 +324,7 @@ test('reap keeps an emulator leased until its port is free when its dibs was kil
 test('an emulator that ended after its shutdown counted as failed is no boot in progress: it leaves the cap alone and a take starts it again', () => {
   const { db, deps } = setup();
   const a = { type: 'run', id: 'a' } as const;
-  take(db, inv, a, ['pixel-emu'], null, deps, plan());
+  takeAndStart(db, a, ['pixel-emu'], deps);
   afterGive(db, give(db, a, [], false), false, deps.now());
   const ending: BootIo = { ...io([]), tool: (_t, _cmd, args) => (args[0] === 'devices' ? 'List of devices attached\nemulator-5554\tdevice\n' : '') };
   assert.equal(reap(db, DEFAULT_LIMITS, new Set(['pixel_avd']), new Set(['android']), ending, deps.now(), { ...deps, processStart: () => null })[0]!.ok, false);
@@ -366,7 +366,7 @@ test('a shutdown whose claim was forced away leaves the next holder its lease an
   for (const fails of [false, true]) {
     const { db, deps } = setup();
     const a = { type: 'run', id: 'a' } as const;
-    take(db, inv, a, ['iphone-16'], null, deps, plan());
+    takeAndStart(db, a, ['iphone-16'], deps);
     const claimed = afterGive(db, give(db, a, [], false), false, deps.now());
     shutdownRows(db, afterGive(db, give(db, null, ['iphone-16'], true), false, deps.now()), io([]), deps.now());
     takeAndStart(db, { type: 'run', id: 'b' }, ['iphone-16'], { ...deps, now: () => '2026-11-16T00:01:01Z' });
@@ -725,6 +725,16 @@ test('a simulator held under its old and its new id that dibs planned to boot an
   take(db, inv, a, ['iphone-16'], null, deps);
   take(db, pinnedSince, a, ['warm-sim'], null, deps, plan());
   for (const id of ['warm-sim', 'iphone-16']) assert.deepEqual(afterGive(db, give(db, a, [id], false), false, deps.now()), []);
+});
+
+// Source: the ask that dibs asks no tool to shut down a device that no dibs call has started. The adopt under the new id made the record of the
+// planned boot one of a finished boot, and the give ended the simulator that someone had started by hand.
+test('a simulator that dibs planned to boot and someone started by hand is not shut down by a give after its owner adopted it under its new id', () => {
+  const { db, deps } = setup();
+  const a: Owner = { type: 'run', id: 'a' };
+  take(db, inv, a, ['iphone-16'], null, deps, plan());
+  adopt(db, pinnedSince, a, 'warm-sim', { ...deps, booted: () => new Set(['B7E4D21A-3C58-4F09-9D6E-1A2F8C40B7D3']) });
+  assert.deepEqual(afterGive(db, give(db, a, [], false), false, deps.now()), []);
 });
 
 // Run a boots the simulator SE under the id phone. Then phone is the simulator PRO_MAX in inventory.yaml.
