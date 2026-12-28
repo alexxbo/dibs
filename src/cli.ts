@@ -9,7 +9,7 @@ import { probeDeadline, type Platform } from './devices.ts';
 import { bootedSims, listeningPorts, runningEmulators } from './devices.ts';
 import { EXIT, MachineError } from './errors.ts';
 import { Interrupted, catchSignals, pause, signalsSeen } from './interrupt.ts';
-import { adopt, answerCall, devices, endCall, endRun, give, heldByOther, holdings, holds, leasedSince, leftToOther, list, noteCommand, openCall, openRegistry, passOnSince, prune, realDeps, runEnv, runOwner, startRun, take, takeWaiting, tx, withStarts, type BootPlan, type Deps, type Lease } from './registry.ts';
+import { adopt, answerCall, devices, endCall, endRun, give, heldByOther, holdings, holds, leasedSince, leftToOther, list, noteCommand, openCall, openRegistry, passOnSince, prune, realDeps, recordedDevices, runEnv, runOwner, startRun, take, takeWaiting, tx, withStarts, type BootPlan, type Deps, type Lease } from './registry.ts';
 import { bootDevice, endEmulator, endableBySerial, realBootIo, type BootIo, type BootTarget, type EmulatorProcess } from './boot.ts';
 import { CHECK_DUE, RESTART_DUE, START_DUE, afterGive, bootRows, capWarnings, claimBoot, claimForShutdown, dropClaims, emulatorLog, endLeftRunning, noteBooted, reap, rowOf, shutdownRows, thisProcess, type BootRow } from './lifecycle.ts';
 import { simulatorHygiene } from './hygiene.ts';
@@ -380,6 +380,8 @@ async function main(argv: string[]): Promise<number> {
       return tx(db, step);
     };
     const names = (r: { resource: string; key: string }) => [r.resource, r.key];
+    // Also by the device: another take of the owner, by another id, can have given the record the name of its own lease.
+    const mine = (r: BootRow) => own.filter((l) => holds(db, [l.resource], [l]) && (names(r).includes(l.resource) || recordedDevices(db, l.resource).includes(r.key)));
     // The boot itself, not only its device: whoever plans or restarts it again gives the row another booted_at.
     const same = (a: BootRow, b: BootRow | null | undefined) => a.key === b?.key && a.booted_at === b.booted_at;
     // Without a lease nothing is ours to end: whoever ended the lease has shut the device down or started its idle time, and a take that has
@@ -391,8 +393,9 @@ async function main(argv: string[]): Promise<number> {
     // may use it as it runs, so none of these ends it: a signal, a call beside a dibs run of the owner, and one during which another call of
     // the owner was answered with it.
     const ends = (r: BootRow): boolean => {
-      if (!holds(db, names(r), own)) return same(r, boot?.row) && !leasedSince(db, r.resource, own);
-      const open = own.filter((l) => names(r).includes(l.resource)).map((l) => openCall(db, l, call, known)).find(Boolean);
+      const held = mine(r);
+      if (!held.length) return same(r, boot?.row) && !leasedSince(db, r.resource, own);
+      const open = held.map((l) => openCall(db, l, call, known)).find(Boolean);
       if (!open?.last || leftToOther(db, r.key, own, call, open.since, known)) return false;
       const waitedFor = r.key === boot?.target.key;
       if (r.due === RESTART_DUE) return open.goes && waitedFor;
@@ -429,7 +432,7 @@ async function main(argv: string[]): Promise<number> {
         .filter((r) => !rows.some((x) => x.key === r.key) && !leased.get(r.resource, r.key, r.key));
       for (const r of orphans) claimForShutdown(db, r, deps.now());
       for (const r of rows) {
-        const held = holds(db, names(r), own);
+        const held = mine(r).length > 0;
         if (r.due === START_DUE ? held && plan.rows.some((p) => same(r, p)) : !held && ending.includes(r)) db.prepare('DELETE FROM booted WHERE key = ?').run(r.key);
         else if (ending.includes(r)) db.prepare('UPDATE booted SET due = 1 WHERE key = ?').run(r.key);
       }
@@ -437,7 +440,7 @@ async function main(argv: string[]): Promise<number> {
         const open = openCall(db, l, call, known);
         if (open?.last) passOnSince(db, l.resource, open.since);
       }
-      const busy = own.filter((l) => ending.some((r) => names(r).includes(l.resource)));
+      const busy = own.filter((l) => ending.some((r) => mine(r).includes(l)));
       free(own.filter((l) => !busy.includes(l)));
       return { ending: [...ending, ...orphans], busy, orphans, lost };
     });
