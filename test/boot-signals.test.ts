@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { openRegistry } from '../src/registry.ts';
-import { bothWaitFor, cli, cliHome, doomedWorktree, errorJson, expectExit, json, stubLifecycle, until } from './helpers.ts';
+import { bothWaitFor, cli, cliHome, clocked, doomedWorktree, errorJson, expectExit, json, stubLifecycle, until } from './helpers.ts';
 
 const SIM = '7DFC7024-088F-46B6-80D2-15216D206FA6'; // a simulator of the recorded list
 const OTHER_SIM = '50A1EA9F-EFD4-4E30-93F4-8450964E97D8'; // and one more
@@ -33,15 +33,15 @@ function machine() {
   // A dibs in a process group of its own, which `signal` ends; the answer has the time since that signal.
   const start = (...args: string[]) => {
     let p!: ChildProcess;
-    const ended = cli(home, args, { env: tools.env, detached: true, spawned: (child) => (p = child) });
+    const call = clocked(home, args, { env: tools.env, detached: true, spawned: (child) => (p = child) });
     const signal = async (sig: NodeJS.Signals, to: 'dibs' | 'group' = 'dibs', limitMs = LIMIT_MS) => {
       const sent = Date.now();
       process.kill(to === 'group' ? -p.pid! : p.pid!, sig);
-      const r = await ended;
+      const r = await call.ended;
       assert.ok(Date.now() - sent < limitMs, `ended ${Date.now() - sent} ms after ${sig}`);
       return r;
     };
-    return { ended, signal, send: (sig: NodeJS.Signals) => process.kill(p.pid!, sig) };
+    return { ...call, signal };
   };
   const emulator = () => Number(readFileSync(join(tools.state, `pid-${SERIAL}.txt`), 'utf8'));
   return { home, tools, dibs, start, emulator, leases: async () => json(await dibs('list')).leases.map((l: { resource: string; owner_id: string }) => [l.resource, l.owner_id]) };
@@ -322,15 +322,15 @@ test('a call that ends before its devices are ready, while another call of its o
       setInventory(m, SHORT_BOOTS);
       const first = await waitingForEmulator(m, 'take', 'emu', '--boot', '--run', 'x');
       setInventory(m);
-      // Stopped until the second call has joined it: on a slow CI machine that took longer than the 10 s the first call has.
-      first.send('SIGSTOP');
+      // Until the second call has joined it: on a slow CI machine that took longer than the 10 s the first call has.
+      first.stopClock();
       const second = m.start('take', 'emu', '--boot', '--run', 'x');
       try {
-        // `until` does not give up while a call runs, and a stopped one never ends.
+        // `until` does not give up while a call runs, and one whose clock stands still never ends.
         const early = second.ended.then((r) => assert.fail(`the second call ended before it joined: exit ${r.code} ${r.stderr}`));
         await Promise.race([bothWaitFor(m, 'emu'), early]);
       } finally {
-        first.send('SIGCONT');
+        first.startClock();
       }
       const failed = await first.ended;
       expectExit(failed, 13);
@@ -532,12 +532,12 @@ test('a call that ends before its devices are ready, while another call of its o
       const m = machine();
       setInventory(m, SHORT_BOOTS);
       const first = await waitingForEmulator(m, 'take', 'emu', '--boot', '--run', 'x');
-      first.send('SIGSTOP'); // or its 10 s could end before the take is answered
+      first.stopClock(); // or its 10 s could end before the take is answered
       try {
         renameDevices(m);
         expectExit(await m.dibs('take', 'warm-emu', '--run', 'x'), 0);
       } finally {
-        first.send('SIGCONT');
+        first.startClock();
       }
       const failed = await first.ended;
       expectExit(failed, 13);
