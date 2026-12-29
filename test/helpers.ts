@@ -194,6 +194,13 @@ export const isRunning = (pid: number) => {
   }
 };
 
+// The condition of a loop in a shell script that a test starts: such a script outlives a test process that is killed.
+export const TEST_RUNS = `kill -0 ${process.pid} 2>/dev/null`;
+
+// The wait of such a script until the test writes `file`. A run that is interrupted or fails first never writes it, and without the second
+// condition the script then waits for ever.
+export const untilWritten = (file: string) => `while [ ! -e "${file}" ] && ${TEST_RUNS}; do sleep 0.05; done`;
+
 // Gives up after 10 s in which no dibs call ran, never while one still runs: a slow machine needed 20 s to bring two overlapping calls
 // where a test wanted them. The limits of dibs itself end a call that never gets there.
 export const until = async (what: string, done: () => boolean) => {

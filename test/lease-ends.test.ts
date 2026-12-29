@@ -106,7 +106,7 @@ test('outside git, a killed run whose script has ended keeps its lease while its
   const read = (name: string) => readFileSync(join(dir, name), 'utf8');
   const written = (name: string) => existsSync(join(dir, name)) && read(name).endsWith('\n');
   // The script starts dibs run in the background and ends, as soon as the command is up.
-  const script = `"$@" >/dev/null 2>&1 & echo $! > "${dir}/dibs"; while [ ! -s "${dir}/command" ]; do sleep 0.05; done`;
+  const script = `"$@" >/dev/null 2>&1 & echo $! > "${dir}/dibs"; while [ ! -s "${dir}/command" ] && kill -0 $!; do sleep 0.05; done`;
   const dibs = [process.execPath, '--disable-warning=ExperimentalWarning', cliPath, 'run', '--take', 'phone', '--', 'sh', '-c', `echo $$ > "${dir}/command"; exec sleep 60`];
   execFileSync('/bin/sh', ['-c', script, 'sh', ...dibs], { cwd: dir, env: { ...process.env, ...env, DIBS_HOME: home, MACHINE_HOME: home } });
   await until('the command started', () => written('command'));

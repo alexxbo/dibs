@@ -1,5 +1,5 @@
-// Intent: no stand-in emulator outlives the test run that started it. Source: six of them were found running with parent 1
-// after test runs that were interrupted or had started two on one console port.
+// Intent: no stand-in emulator and no waiting script outlives the test run that started it. Source: six emulators were found running with
+// parent 1 after test runs that were interrupted or had started two on one console port, and three scripts a day after runs that failed.
 import assert from 'node:assert/strict';
 import { type ChildProcessByStdio, execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -34,6 +34,25 @@ for (const [how, end] of Object.entries(ends)) {
     }
   });
 }
+
+test('a script that waits for a file of its test ends when the test process is killed', async () => {
+  const helpers = new URL('./helpers.ts', import.meta.url).href;
+  const testProcess = `import { spawn } from 'node:child_process';
+    const { scratch, untilWritten } = await import(${JSON.stringify(helpers)});
+    console.log(spawn('/bin/sh', ['-c', untilWritten(scratch() + '/never')], { detached: true, stdio: 'ignore' }).pid);`;
+  // This run removes the scratch root of the killed process, which sits inside its own.
+  const run = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', '--input-type=module', '-e', testProcess], { stdio: ['ignore', 'pipe', 'inherit'], env: { ...process.env, TMPDIR: scratch('dibs fixture ') } });
+  const [line] = await Promise.race([once(run.stdout, 'data'), once(run, 'exit').then(() => assert.fail('the test process ended before its script ran'))]);
+  const script = Number(String(line));
+  try {
+    assert.equal(isRunning(script), true);
+    run.kill('SIGKILL');
+    await until('the script has ended', () => !isRunning(script));
+  } finally {
+    run.kill('SIGKILL');
+    if (isRunning(script)) process.kill(script, 'SIGKILL');
+  }
+});
 
 // Source: a draft of a test that listed an emulator by hand ended its own test runner.
 test('the stand-in adb delists an emulator with no recorded process and does not signal its own process group', async () => {

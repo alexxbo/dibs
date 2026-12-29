@@ -10,7 +10,7 @@ import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { noteCommand, prune, take, type BootPlan } from '../src/registry.ts';
-import { cli, cliHome, cliPath, errorJson, expectExit, inv, json, scratch, setup, stubLifecycle } from './helpers.ts';
+import { cli, cliHome, cliPath, errorJson, expectExit, inv, json, scratch, setup, stubLifecycle, untilWritten } from './helpers.ts';
 
 const SIM = '7DFC7024-088F-46B6-80D2-15216D206FA6'; // a simulator of the recorded list
 const INVENTORY = `ports: {from: 19000, to: 19999}
@@ -98,11 +98,12 @@ test('a dibs run outside git that outlives its script', { concurrency: true }, a
       assert.deepEqual(await m.leases(), []);
     }),
 
-    t.test('while it waited for a busy device: it gets the device and keeps it', async () => {
+    t.test('while it waited for a busy device: it gets the device and keeps it', async (t) => {
       const m = machine();
+      t.after(() => writeFileSync(join(m.home, 'go'), '')); // or a failed wait leaves the script waiting, and the test file never ends
       expectExit(await m.dibs('take', 'phone', 'phone2', '--run', 'other'), 0);
       // dibs asks for a choice of devices only after it has looked at the ports: that look tells that it waits, and knows its script.
-      const script = m.script(`dibs run --take 'phone|phone2' --take port --wait 60 -- sh -c "$HOLD" ${LEAVE}; while [ ! -e "$DIBS_HOME/go" ]; do sleep 0.1; done`);
+      const script = m.script(`dibs run --take 'phone|phone2' --take port --wait 60 -- sh -c "$HOLD" ${LEAVE}; ${untilWritten('$DIBS_HOME/go')}`);
       await m.until('the run waits', () => existsSync(join(m.tools.state, 'lsof-callers.txt')));
       writeFileSync(join(m.home, 'go'), '');
       const pid = await script;
@@ -167,8 +168,8 @@ test('dibs calls made by the command of a dibs run', { concurrency: true }, asyn
     t.test('from a process that outlived the run do not act for its owner', async () => {
       const m = machine();
       // Its parent ends once it has left the group that dibs ends.
-      const late = `use POSIX; pipe R, W; if (fork == 0) { POSIX::setsid(); close W; exec "sh", "-c", q{while [ ! -e "$DIBS_HOME/go" ]; do sleep 0.1; done; dibs env > "$DIBS_HOME/env.tmp"; mv "$DIBS_HOME/env.tmp" "$DIBS_HOME/env"}; } close W; <R>;`;
-      await m.script(`dibs run --take phone --run ci -- perl -e '${late}'; dibs take phone --run ci; touch "$DIBS_HOME/go"; while [ ! -e "$DIBS_HOME/env" ]; do sleep 0.1; done`);
+      const late = `use POSIX; pipe R, W; if (fork == 0) { POSIX::setsid(); close W; exec "sh", "-c", q{${untilWritten('$DIBS_HOME/go')}; dibs env > "$DIBS_HOME/env.tmp"; mv "$DIBS_HOME/env.tmp" "$DIBS_HOME/env"}; } close W; <R>;`;
+      await m.script(`dibs run --take phone --run ci -- perl -e '${late}'; dibs take phone --run ci; touch "$DIBS_HOME/go"; ${untilWritten('$DIBS_HOME/env')}`);
       const e = env(m, 'env');
       assert.deepEqual([e.owner.type, e.devices], ['process', []]);
       assert.deepEqual(await m.leases(), [['phone', 'run', 'ci']]);
