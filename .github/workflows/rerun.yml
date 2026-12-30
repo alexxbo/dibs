@@ -28,7 +28,9 @@ jobs:
           ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
         run: |
           unacquired=$(gh api "repos/$GH_REPO/actions/runs/$RUN/attempts/$ATTEMPT/jobs?per_page=100" --jq '
-            [.jobs[] | select(.conclusion != "success" and .conclusion != "skipped")]
+            [.jobs[] | select(.conclusion != "success" and .conclusion != "skipped")
+              # CI'\''s build job only repeats what its test parts did, so its failure says nothing about a machine.
+              | select(.name != "build" or .conclusion != "failure")]
             | length > 0 and all(.[]; .conclusion == "cancelled" and (.steps | length) == 0)')
           if [[ "$unacquired" != true ]]; then
             echo "A job started and failed: run $RUN stays as it is."

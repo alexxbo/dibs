@@ -138,6 +138,8 @@ esac
 }
 const unacquired = { conclusion: 'cancelled', steps: [] };
 const failed = { conclusion: 'failure', steps: [{ name: 'Tests' }] };
+// The job of CI that only reports its test parts, by the name that the job list gives it.
+const gateFailed = { name: 'build', conclusion: 'failure', steps: [{ name: 'Both parts passed' }] };
 const passed = { conclusion: 'success', steps: [{ name: 'Tests' }] };
 const skipped = { conclusion: 'skipped', steps: [] };
 
@@ -152,10 +154,111 @@ test('rerun: a run in which a job started and failed stays red', () => {
     assert.deepEqual(rerunStep(jobs), { status: 0, reruns: '', stderr: '' });
 });
 
+// Source: DIBS keeps rerunning runs that got no machine; CI's build job runs and fails whenever a test part did not pass.
+test('rerun: the failed build job of CI neither stops nor causes a rerun', () => {
+  assert.equal(rerunStep([unacquired, passed, gateFailed]).reruns, '7 --failed');
+  assert.equal(rerunStep([unacquired, unacquired, gateFailed]).reruns, '7 --failed');
+  for (const jobs of [[failed, passed, gateFailed], [failed, unacquired, gateFailed], [passed, passed, gateFailed]])
+    assert.equal(rerunStep(jobs).reruns, '');
+});
+
 test('rerun: a refused request is an error only when nobody else reran the run', () => {
   assert.equal(rerunStep([unacquired], { rerunExit: 1, status: 'queued' }).status, 0);
   assert.equal(rerunStep([unacquired], { rerunExit: 1, status: 'completed' }).status, 1);
   assert.equal(rerunStep([unacquired], { rerunExit: 1, viewExit: 1 }).status, 1);
+});
+
+// Source: the user's ask to split the tests over two machines with none lost and none run twice.
+test('ci: the parts of the matrix run every test file, each in one part', () => {
+  const { strategy, steps } = workflow('ci').jobs.test;
+  const parts: number[] = strategy.matrix.part;
+  assert.ok(parts.length > 1);
+  const { run } = steps.find((s: Step) => s.name === 'Tests');
+  const dir = scratch('dibs parts ');
+  stub(dir, 'npm', `printf '%s\\n' "$@"`);
+  // The step of each part as the workflow runs it, with a stand-in npm that prints what the step asks it to run.
+  const files = parts.flatMap((part) => {
+    const r = bash(run.replace('${{ matrix.part }}', `${part}`), { cwd: root, env: { PATH: `${dir}:${process.env.PATH}` } });
+    assert.equal(r.status, 0, r.stderr);
+    const [command, script, separator, ...asked] = r.stdout.trim().split('\n');
+    assert.deepEqual([command, script, separator], ['run', 'test:files', '--']);
+    return asked;
+  });
+  const all = readdirSync(join(root, 'test')).filter((f) => f.endsWith('.test.ts')).map((f) => `test/${f}`);
+  assert.deepEqual(files.sort(), all.sort());
+});
+
+// Source: the user's words: the required check stays build, and it is red if any part failed, was cancelled or was
+// skipped. GitHub counts a skipped required check as passed, so the job must run after parts that did not succeed.
+test('ci: build waits for the test parts and passes only when they succeeded', () => {
+  const { build } = workflow('ci').jobs;
+  assert.equal(build.needs, 'test');
+  assert.equal(new Function('always', `return ${build.if}`)(() => true), true);
+  const [{ run, env }] = build.steps;
+  assert.equal(env.PARTS, '${{ needs.test.result }}');
+  for (const [result, status] of [['success', 0], ['failure', 1], ['cancelled', 1], ['skipped', 1]] as const)
+    assert.equal(bash(run, { env: { PATH: process.env.PATH, PARTS: result } }).status, status, result);
+});
+
+// The release's wait for CI, with a stand-in gh that answers the runs of one commit of main through the step's own --jq
+// filter, one recorded answer for each look and then the last again. The answers in fixtures/ci-runs.json are GitHub's.
+const ciRuns = JSON.parse(readFileSync(join(root, 'test/fixtures/ci-runs.json'), 'utf8'));
+function waitForCi(...answers: object[]) {
+  const dir = scratch('dibs wait ');
+  const env = { PATH: process.env.PATH, HOME: dir, GIT_CONFIG_NOSYSTEM: '1' };
+  const git = (...args: string[]) =>
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: dir, env, encoding: 'utf8' }).trim();
+  git('init', '-q');
+  git('commit', '-q', '--allow-empty', '-m', 'tagged');
+  answers.forEach((a, i) => writeFileSync(join(dir, `answer${i}`), JSON.stringify(a)));
+  writeFileSync(join(dir, 'looks'), '');
+  writeFileSync(join(dir, 'slept'), '');
+  stub(dir, 'sleep', `echo "$1" >> "${dir}/slept"`);
+  // Any other question gets no run: another workflow, commit, branch or event must not let a release through.
+  stub(
+    dir,
+    'gh',
+    `case "$2" in
+  "repos/o/r/actions/workflows/ci.yml/runs?head_sha=${git('rev-parse', 'HEAD')}&branch=main&event=push&per_page=1") ;;
+  *) exit 64 ;;
+esac
+n=$(wc -l < "${dir}/looks" | tr -d ' ')
+echo >> "${dir}/looks"
+[ -f "${dir}/answer$n" ] || n=${answers.length - 1}
+exec jq -r "$4" "${dir}/answer$n"`,
+  );
+  const r = bash(step('release', 'Wait for the CI of this commit'), {
+    cwd: dir,
+    env: { ...env, PATH: `${dir}:${process.env.PATH}`, GITHUB_REPOSITORY: 'o/r' },
+  });
+  const slept = readFileSync(join(dir, 'slept'), 'utf8').split('\n').reduce((sum, seconds) => sum + Number(seconds), 0);
+  return { status: r.status, stdout: r.stdout, looks: readFileSync(join(dir, 'looks'), 'utf8').length, slept };
+}
+
+// Source: the user's words: the release waits for the green check of the same commit, and there is no release without it.
+test('release: a green CI run of the tagged commit lets the release go on, also one that finishes later', () => {
+  const [green] = ciRuns.green.workflow_runs;
+  const running = { total_count: 1, workflow_runs: [{ ...green, status: 'in_progress', conclusion: null }] };
+  assert.equal(waitForCi(ciRuns.green).status, 0);
+  const later = waitForCi(ciRuns.none, running, ciRuns.green);
+  assert.deepEqual([later.status, later.looks], [0, 3]);
+});
+
+test('release: a red CI run, or none that finishes, stops the release', () => {
+  const red = waitForCi(ciRuns.red);
+  assert.deepEqual([red.status, red.looks], [1, 1]);
+  assert.match(red.stdout, /ended with failure/);
+  const none = waitForCi(ciRuns.none);
+  assert.equal(none.status, 1);
+  assert.match(none.stdout, /No finished CI run/);
+  // The step's limit and the job's own steps must fit in the job's time limit.
+  assert.ok(none.slept > 0 && none.slept < workflow('release').jobs.release['timeout-minutes'] * 60, `waits ${none.slept} s`);
+});
+
+test('release: the wait for CI stands before anything that builds or publishes', () => {
+  const names = workflow('release').jobs.release.steps.map((s: Step & { uses?: string }) => s.name ?? s.run);
+  const wait = names.indexOf('Wait for the CI of this commit');
+  assert.ok(wait >= 0 && wait < names.indexOf('npm ci') && wait < names.indexOf('Publish'), names.join(', '));
 });
 
 // A pre-release must not reach brew, and a tag off main must publish nothing. The version step runs in a scratch

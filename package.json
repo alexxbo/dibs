@@ -13,7 +13,8 @@
   "keywords": ["simulator", "emulator", "ios", "android", "lease", "agents", "cli"],
   "scripts": {
     "build": "rm -rf dist && tsc -p tsconfig.build.json && chmod +x dist/bin.js",
-    "test": "node --disable-warning=ExperimentalWarning --require ./test/exit-when-written.ts --test --test-force-exit 'test/*.test.ts'",
+    "test": "npm run test:files -- 'test/*.test.ts'",
+    "test:files": "node --disable-warning=ExperimentalWarning --require ./test/exit-when-written.ts --test --test-force-exit",
     "test:real": "DIBS_REAL_DEVICES=1 node --disable-warning=ExperimentalWarning --test --test-concurrency=1 'test/real/*.test.ts'",
     "typecheck": "tsc",
     "prepare": "scripts/prepare.sh"

@@ -30,10 +30,12 @@ dibs is a macOS CLI (Node.js 24+, TypeScript compiled to `dist/`, command entry 
   updates the page that states it. "README" in a test comment means `README.md` and `docs/`.
 - `test/` — `node:test` files run directly from the sources; `test/exit-when-written.ts` — loaded by `npm test` into the
   runner and each test file's process, so that none ends before its results are written out;
-  `scripts/` — release notes, the version rule (`check-version.sh`), the Homebrew formula bump, its install check (GitHub runners only) and npm's `prepare`;
+  `scripts/` — the split of the test files over the two CI machines (`test-part.sh`), release notes, the version rule (`check-version.sh`), the Homebrew formula bump, its install check (GitHub runners only) and npm's `prepare`;
   `packaging/dibs.rb` — the formula seed the release workflow copies into the tap on every stable release.
-- `.github/workflows` — `ci.yml` (tests, typecheck, build, packed install), `formula.yml` (installs the formula on a
-  pull request that changes the packaging), `release.yml` (a `v*` tag on `main` publishes a release with the npm
+- `.github/workflows` — `ci.yml` (the tests in two parts on two machines, with typecheck, build and packed install on the
+  first; the job `build`, which `main` requires, passes only when both parts did), `formula.yml` (installs the formula on a
+  pull request that changes the packaging), `release.yml` (a `v*` tag on `main` waits for the CI run of the tagged commit on
+  `main` to pass, without running the tests again, and publishes a release with the npm
   tarball, unless only its third number grew while the release has *Changed* or *Removed* entries or a new
   `SCHEMA_VERSION`; for a stable version it then installs the formula and pushes it to `alexxbo/homebrew-tap` over the
   `TAP_DEPLOY_KEY` secret) and `rerun.yml` (reruns a CI, formula or release run whose failed jobs got no machine from

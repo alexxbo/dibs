@@ -22,6 +22,9 @@ npm run typecheck
 npm run build
 ```
 
+CI runs the same tests in two parts on two machines and the job `build` passes only when both parts did.
+`scripts/test-part.sh` says which files each part runs; a new test file runs in the second part without an edit.
+
 `npm run test:real` is the marked suite of real devices: it boots one real simulator and one real emulator and shuts each down
 again. It runs on real devices only when you ask for it: `npm test` runs it only on stand-in tools.
 
@@ -65,7 +68,10 @@ heading. Before you push a tag, run `scripts/check-version.sh X.Y.Z`: a refused 
 
 A maintainer moves *Unreleased* under the new version in `CHANGELOG.md`, then pushes a tag `vX.Y.Z` (a tag with a `-`
 is a pre-release). The tag is the only source of the version; `package.json` says `0.0.0-dev`, so a build from source
-cannot pass for a release. The workflow refuses a tag of another form or on a commit
+cannot pass for a release. The release does not run the tests again. It waits up to 20 minutes for the CI run of the tagged commit on `main`, and
+publishes nothing without a passed run. When CI passes only later, select *Re-run failed jobs* on the release run.
+
+The workflow refuses a tag of another form or on a commit
 that is not on `main`, attaches the npm tarball to a GitHub release and updates the Homebrew formula.
 
 GitHub refuses to move or delete a `v*` tag, so check it before you push it: a wrong tag stays and costs the next version

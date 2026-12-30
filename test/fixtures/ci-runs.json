@@ -1,0 +1,11 @@
+{
+  "green": {
+    "total_count": 1,
+    "workflow_runs": [{ "head_sha": "a1a3af2a77275bd77fe2861782e53a2471364557", "status": "completed", "conclusion": "success", "html_url": "https://github.com/alexxbo/dibs/actions/runs/52651929461" }]
+  },
+  "red": {
+    "total_count": 1,
+    "workflow_runs": [{ "head_sha": "4139b7d2b00b09571d4388f7b7ef0bc7fdaadebc", "status": "completed", "conclusion": "failure", "html_url": "https://github.com/alexxbo/dibs/actions/runs/52239475916" }]
+  },
+  "none": { "total_count": 0, "workflow_runs": [] }
+}
