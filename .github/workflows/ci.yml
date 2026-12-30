@@ -14,7 +14,14 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build:
+  # The tests take most of the time, so two machines run one half of the test files each; scripts/test-part.sh splits them.
+  test:
+    name: test (${{ matrix.part }})
+    strategy:
+      # A failure in one part must not hide what the other part finds.
+      fail-fast: false
+      matrix:
+        part: [1, 2]
     # In December 2026, 18 of 25 jobs on macos-15 (arm64) got no machine, against 4 of 22 on macos-15-intel. dibs has no
     # native code, and the gate a contributor runs before a pull request covers arm64.
     runs-on: macos-15-intel
@@ -29,12 +36,18 @@ jobs:
           cache: npm
       - run: npm ci
       - name: Tests
-        run: npm test
+        run: |
+          # An assignment of its own, so a failure of the script fails the step.
+          files=$(scripts/test-part.sh ${{ matrix.part }})
+          npm run test:files -- $files
       - name: Typecheck
+        if: matrix.part == 1
         run: npm run typecheck
       - name: Build
+        if: matrix.part == 1
         run: npm run build
       - name: Pack and run the installed package
+        if: matrix.part == 1
         run: |
           set -euo pipefail
           npm pack --pack-destination "$RUNNER_TEMP"
@@ -45,3 +58,20 @@ jobs:
           HOME="$RUNNER_TEMP/home" "$RUNNER_TEMP/prefix/bin/dibs" skill install
           test -f "$RUNNER_TEMP/home/.claude/skills/dibs/SKILL.md"
           HOME="$RUNNER_TEMP/home" "$RUNNER_TEMP/prefix/bin/dibs" skill remove
+
+  # The check that main requires and that rerun.yml sets apart by this name. always(), because a skipped required check
+  # counts as passed: it has to run, and fail, when a part failed, was cancelled or was skipped.
+  build:
+    needs: test
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Both parts passed
+        env:
+          PARTS: ${{ needs.test.result }}
+        run: |
+          if [[ "$PARTS" != success ]]; then
+            echo "::error::The test parts ended with: $PARTS."
+            exit 1
+          fi

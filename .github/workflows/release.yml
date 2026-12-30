@@ -12,6 +12,10 @@ jobs:
     # The same image as CI; ci.yml has the reason.
     runs-on: macos-15-intel
     timeout-minutes: 30
+    permissions:
+      contents: write
+      # To read the CI run of the tagged commit.
+      actions: read
     outputs:
       homebrew: ${{ steps.version.outputs.homebrew }}
     steps:
@@ -44,11 +48,33 @@ jobs:
           echo "homebrew=$homebrew" >> "$GITHUB_OUTPUT"
       - name: Version rule
         run: scripts/check-version.sh "$VERSION"
-      - run: npm ci
-      - name: Tests and typecheck
+      # The tests do not run again: CI ran them on this commit when it reached main. No green run, no release.
+      - name: Wait for the CI of this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          npm test
-          npm run typecheck
+          commit=$(git rev-parse HEAD)
+          # Only the run for the push of this commit to main counts, not a run of a pull request or of another commit.
+          runs="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$commit&branch=main&event=push&per_page=1"
+          # 80 looks, 15 seconds apart: 20 minutes, which leaves the job the time to publish.
+          for attempt in $(seq 80); do
+            run=$(gh api "$runs" --jq '.workflow_runs[0] | "\(.status) \(.conclusion) \(.html_url)"')
+            read -r status conclusion url <<< "$run"
+            if [[ "$status" == completed ]]; then
+              if [[ "$conclusion" == success ]]; then
+                echo "CI passed: $url"
+                exit 0
+              fi
+              echo "::error::CI of $commit ended with $conclusion: $url. When it passes, re-run the failed jobs of this release."
+              exit 1
+            fi
+            sleep 15
+          done
+          echo "::error::No finished CI run of $commit on main after 20 minutes."
+          exit 1
+      - run: npm ci
+      - name: Typecheck
+        run: npm run typecheck
       - name: Pack
         # The tag is the only source of the version.
         run: |
