@@ -6,8 +6,8 @@
 set -euo pipefail
 
 first=(
-  device-shutdown emulator-restart failed-boots failed-shutdowns helpers hook inventory lifecycle lifetime locks migration
-  npm-test owner-refusals pools renames run-take unfinished-boots
+  device-shutdown discovery-cli emulator-restart failed-boots failed-shutdowns helpers hook inventory lifecycle lifetime
+  locks migration npm-test owner-refusals pools renames run-take selfupdate unfinished-boots
 )
 
 case ${1-} in
