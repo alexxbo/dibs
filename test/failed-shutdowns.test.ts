@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { openRegistry } from '../src/registry.ts';
-import { bothWaitFor, cli, cliPath, errorJson, expectExit, json, until } from './helpers.ts';
+import { bothWaitFor, cli, cliPath, errorJson, expectExit, json, until, untilWritten } from './helpers.ts';
 import { LONG_BOOTS, PRO_MAX, SE, calls, emulatorSteps, holders, machine, withBudget } from './machine.ts';
 
 type Machine = ReturnType<typeof machine>;
@@ -229,7 +229,7 @@ test('after a boot and a shutdown that both failed', { concurrency: true }, asyn
       const go = join(m.home, 'go.txt');
       t.after(() => writeFileSync(go, ''));
       const ready = join(m.home, 'ready.txt');
-      const nested = `"$NODE" "$CLI" take ${SE} --boot --run a; [ $? = 13 ] && "$NODE" "$CLI" adopt ${SE} --run a && : > "$READY" && while [ ! -e "$GO" ]; do sleep 0.1; done; "$NODE" "$CLI" take ${SE} --boot --run a; [ $? = 13 ]`;
+      const nested = `"$NODE" "$CLI" take ${SE} --boot --run a; [ $? = 13 ] && "$NODE" "$CLI" adopt ${SE} --run a && : > "$READY" && ${untilWritten('$GO')}; "$NODE" "$CLI" take ${SE} --boot --run a; [ $? = 13 ]`;
       expectExit(await m.dibs(['take', SE, '--run', 'a']), 0); // so the end of the run leaves the lease and the simulator
       m.tools.set('fail-bootstatus.txt');
       m.tools.set('shutdown-already.txt', '1');

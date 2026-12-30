@@ -11,7 +11,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import type { DatabaseSync } from 'node:sqlite';
 import { DEPTH_ENV, HELD_ENV } from '../src/pools.ts';
 import { openRegistry } from '../src/registry.ts';
-import { cli, cliHome, cliPath, expectExit, json, stubTools, until } from './helpers.ts';
+import { cli, cliHome, cliPath, expectExit, json, stubTools, TEST_RUNS, until, untilWritten } from './helpers.ts';
 
 const DIBS = `"${process.execPath}" --disable-warning=ExperimentalWarning "${cliPath}"`;
 // An ignored signal stays ignored across exec, so this is one process and its pid is the one in the file.
@@ -129,7 +129,7 @@ test('SIGTERM to dibs run', { concurrency: true }, async (t) => {
       // A child that gets SIGTERM between its fork and its exec loses it to the shell's trap, so the shell waits for the file.
       const child = 'sh -c "echo > \\"$DIBS_HOME/child\\"; exec sleep 300" & while [ ! -s "$DIBS_HOME/child" ]; do sleep 0.05; done';
       const cleanUp = `sleep 4; ${child}; exit 7`;
-      const r = await start(['--pool', 'build'], `trap '${cleanUp}' TERM; echo $$ > "$DIBS_HOME/pid"; while :; do sleep 0.1; done`);
+      const r = await start(['--pool', 'build'], `trap '${cleanUp}' TERM; echo $$ > "$DIBS_HOME/pid"; while ${TEST_RUNS}; do sleep 0.1; done`);
       r.send('SIGTERM');
       const { code, survived, ms } = await r.end();
       assert.deepEqual({ code, survived }, { code: 7, survived: false });
@@ -157,7 +157,7 @@ test('SIGTERM to dibs run', { concurrency: true }, async (t) => {
 
     // Not a signal from the caller: dibs sends SIGTERM to what its command leaves behind, and a nested run needs time to act on it.
     t.test('from an outer dibs run, whose command has ended, ends the command of a nested run left in the background', async () => {
-      const r = await start(['--pool', 'build'], `${NESTED} & while [ ! -s "$DIBS_HOME/pid" ]; do sleep 0.05; done; exit 3`);
+      const r = await start(['--pool', 'build'], `${NESTED} & while [ ! -s "$DIBS_HOME/pid" ] && kill -0 $!; do sleep 0.05; done; exit 3`);
       const { code, survived } = await r.end();
       assert.deepEqual({ code, survived }, { code: 3, survived: false });
     }),
@@ -176,7 +176,7 @@ test('SIGQUIT to dibs run', { concurrency: true }, async (t) => {
 
     // A JVM, so also a Gradle build, prints its threads on SIGQUIT and goes on.
     t.test('leaves a command that goes on after it with its slot and lease until it ends', async () => {
-      const r = await start(['--pool', 'build', '--take', 'port'], `trap 'echo > "$DIBS_HOME/quit"' QUIT; echo $$ > "$DIBS_HOME/pid"; until [ -e "$DIBS_HOME/end" ]; do sleep 0.1; done; exit 7`);
+      const r = await start(['--pool', 'build', '--take', 'port'], `trap 'echo > "$DIBS_HOME/quit"' QUIT; echo $$ > "$DIBS_HOME/pid"; ${untilWritten('$DIBS_HOME/end')}; exit 7`);
       let during;
       let end;
       try {

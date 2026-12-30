@@ -7,7 +7,7 @@ import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { scratch } from './helpers.ts';
+import { scratch, untilWritten } from './helpers.ts';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 
@@ -45,7 +45,7 @@ test('npm test prints its summary to a pipe that is read late', async () => {
     process.on('exit', () => writeFileSync('ended', ''));
     for (let i = 0; i < 1000; i++) test('x'.repeat(80) + i, () => {});`;
   // The second is for the runner to end after its test file. If it needs longer, this test cannot see the loss, but it does not fail.
-  const r = await runIn(file, 'npm test | { until [ -e ended ]; do sleep 0.05; done; sleep 1; cat; }');
+  const r = await runIn(file, `npm test | { ${untilWritten('ended')}; sleep 1; cat; }`);
   assert.equal(r.code, 0, r.out.slice(-500));
   assert.match(r.out, /^ℹ tests 1000$/m, `the output ends with: ${r.out.slice(-500)}`);
 });

@@ -10,7 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { hasState } from '../src/saved.ts';
-import { bothWaitFor, cli, cliPath, errorJson, expectExit, json, scratch, SLOW_TOOLS, stubLifecycle, until } from './helpers.ts';
+import { bothWaitFor, cli, cliPath, errorJson, expectExit, json, scratch, SLOW_TOOLS, stubLifecycle, until, untilWritten } from './helpers.ts';
 
 const fixture = (name: string) => readFileSync(fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url)), 'utf8');
 const PLAIN = '-no-snapshot-save -no-window -gpu swiftshader_indirect';
@@ -114,7 +114,7 @@ for (const [when, held, id] of [['', 'Pixel_10', 'Pixel_10'], [', also under the
     if (held !== 'Pixel_10') listAs(held);
     const done = join(m.home, 'done');
     t.after(() => writeFileSync(done, '')); // or a failed assertion leaves the run's command waiting, and the test file never ends
-    const running = m.dibs('run', '--take', held, '--boot', '--headless', '--run', 'b', '--', 'sh', '-c', 'touch "$0.started"; while [ ! -e "$0" ]; do sleep 0.05; done', done);
+    const running = m.dibs('run', '--take', held, '--boot', '--headless', '--run', 'b', '--', 'sh', '-c', `touch "$0.started"; ${untilWritten('$0')}`, done);
     await until('the command of the run started', () => existsSync(`${done}.started`));
     if (id !== held) listAs(id);
     const r = await m.dibs('take', id, '--boot', '--headless', '--saved', '--run', 'b');

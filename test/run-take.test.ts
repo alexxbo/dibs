@@ -7,7 +7,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { errorJson, expectExit, isRunning, json, until, watched, type Run } from './helpers.ts';
+import { errorJson, expectExit, isRunning, json, until, untilWritten, watched, type Run } from './helpers.ts';
 import { PRO_MAX, SE, calls, holders, machine, withBudget } from './machine.ts';
 
 test('run --take holds the lease and sets the device variables while the command runs, then gives and shuts down', async () => {
@@ -94,7 +94,7 @@ for (const [how, before] of [['took', []], ['gave back and took again', [['give'
   test(`the end of run leaves a device its owner ${how} in another shell while the command ran`, async () => {
     const m = machine();
     const [runs, end] = [join(m.home, 'runs'), join(m.home, 'end')];
-    const run = m.dibs(['run', '--take', SE, '--boot', '--run', 'a', '--', 'sh', '-c', `touch "${runs}"; until [ -e "${end}" ]; do sleep 0.05; done`]);
+    const run = m.dibs(['run', '--take', SE, '--boot', '--run', 'a', '--', 'sh', '-c', `touch "${runs}"; ${untilWritten(end)}`]);
     try {
       await until('the command runs', () => existsSync(runs));
       for (const args of before) expectExit(await m.dibs([...args]), 0);
