@@ -170,9 +170,20 @@ test('rerun: a refused request is an error only when nobody else reran the run',
 
 // Source: the user's ask to split the tests over two machines with none lost and none run twice.
 test('ci: the parts of the matrix run every test file, each in one part', () => {
-  const parts: number[] = workflow('ci').jobs.test.strategy.matrix.part;
+  const { strategy, steps } = workflow('ci').jobs.test;
+  const parts: number[] = strategy.matrix.part;
   assert.ok(parts.length > 1);
-  const files = parts.flatMap((part) => execFileSync('bash', ['scripts/test-part.sh', `${part}`], { cwd: root, encoding: 'utf8' }).trim().split('\n'));
+  const { run } = steps.find((s: Step) => s.name === 'Tests');
+  const dir = scratch('dibs parts ');
+  stub(dir, 'npm', `printf '%s\\n' "$@"`);
+  // The step of each part as the workflow runs it, with a stand-in npm that prints what the step asks it to run.
+  const files = parts.flatMap((part) => {
+    const r = bash(run.replace('${{ matrix.part }}', `${part}`), { cwd: root, env: { PATH: `${dir}:${process.env.PATH}` } });
+    assert.equal(r.status, 0, r.stderr);
+    const [command, script, separator, ...asked] = r.stdout.trim().split('\n');
+    assert.deepEqual([command, script, separator], ['run', 'test:files', '--']);
+    return asked;
+  });
   const all = readdirSync(join(root, 'test')).filter((f) => f.endsWith('.test.ts')).map((f) => `test/${f}`);
   assert.deepEqual(files.sort(), all.sort());
 });
@@ -201,7 +212,8 @@ function waitForCi(...answers: object[]) {
   git('commit', '-q', '--allow-empty', '-m', 'tagged');
   answers.forEach((a, i) => writeFileSync(join(dir, `answer${i}`), JSON.stringify(a)));
   writeFileSync(join(dir, 'looks'), '');
-  stub(dir, 'sleep', 'exit 0');
+  writeFileSync(join(dir, 'slept'), '');
+  stub(dir, 'sleep', `echo "$1" >> "${dir}/slept"`);
   // Any other question gets no run: another workflow, commit, branch or event must not let a release through.
   stub(
     dir,
@@ -219,7 +231,8 @@ exec jq -r "$4" "${dir}/answer$n"`,
     cwd: dir,
     env: { ...env, PATH: `${dir}:${process.env.PATH}`, GITHUB_REPOSITORY: 'o/r' },
   });
-  return { status: r.status, stdout: r.stdout, looks: readFileSync(join(dir, 'looks'), 'utf8').length };
+  const slept = readFileSync(join(dir, 'slept'), 'utf8').split('\n').reduce((sum, seconds) => sum + Number(seconds), 0);
+  return { status: r.status, stdout: r.stdout, looks: readFileSync(join(dir, 'looks'), 'utf8').length, slept };
 }
 
 // Source: the user's words: the release waits for the green check of the same commit, and there is no release without it.
@@ -239,7 +252,7 @@ test('release: a red CI run, or none that finishes, stops the release', () => {
   assert.equal(none.status, 1);
   assert.match(none.stdout, /No finished CI run/);
   // The step's limit and the job's own steps must fit in the job's time limit.
-  assert.ok(none.looks * 15 < workflow('release').jobs.release['timeout-minutes'] * 60);
+  assert.ok(none.slept > 0 && none.slept < workflow('release').jobs.release['timeout-minutes'] * 60, `waits ${none.slept} s`);
 });
 
 test('release: the wait for CI stands before anything that builds or publishes', () => {

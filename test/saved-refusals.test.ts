@@ -1,7 +1,7 @@
 // Intent: the user's choice of an opt-in return to a saved state instead of a wipe: `dibs save` keeps the state of an
 // emulator the caller holds, `take --boot --saved` and `run --boot --saved` start from it, nothing is discarded without
 // the flag, and a missing or unusable state fails the call instead of handing over an emulator that was not cleaned.
-// This file holds the refusals and the states that do not load; saved.test.ts holds the saves and restores.
+// The second half of the tests of saved states: a file of their own, so that the two halves can run at the same time.
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
