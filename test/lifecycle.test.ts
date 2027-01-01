@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { bootDevice, endEmulator, freeConsolePort, type BootIo, type BootTarget, type EmulatorProcess } from '../src/boot.ts';
 import { doctor } from '../src/doctor.ts';
 import { DEFAULT_LIMITS, validateInventory } from '../src/inventory.ts';
@@ -154,6 +155,8 @@ const io = (log: string[], fail = false): BootIo => ({
   slowTool: async () => '',
   startEmulator: () => ({ exited: () => false, kill: () => {} }),
   sleep: async () => {},
+  nap: (ms) => delay(ms),
+  block: (ms) => void Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
   stop: new AbortController().signal,
   now: Date.now,
   aqua: true,

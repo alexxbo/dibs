@@ -23,8 +23,9 @@ dibs is a macOS CLI (Node.js 24+, TypeScript compiled to `dist/`, command entry 
 - `src/selfupdate.ts` — download, checksum and switch of a release, and its lock. `src/store.ts` — the folder of downloaded
   releases and which one `bin.ts` runs; installs that are already out read it, so `current` and `dist/cli.js` keep their names.
 - `src/interrupt.ts` — what a signal does to a `take --boot`, and to a `run --take` before its command starts.
-- `src/boot.ts` — boot and shutdown of a device, console ports. `src/lifecycle.ts` — the table of devices dibs booted,
-  the cap and memory budget, idle `reap`. `src/hygiene.ts` — `doctor`'s read of unavailable simulators and unusable
+- `src/boot.ts` — boot and shutdown of a device, console ports. `src/bootcall.ts` — the steps of a
+  `take` or `run` that boots devices (waiting, reap, boot, and what a failed or signalled call ends and gives back).
+  `src/lifecycle.ts` — the table of devices dibs booted, the cap and memory budget, idle `reap`. `src/hygiene.ts` — `doctor`'s read of unavailable simulators and unusable
   runtime images.
 - `README.md` — what dibs is, install, everyday commands. `docs/` — the reference, one page per topic; a change of behaviour
   updates the page that states it. "README" in a test comment means `README.md` and `docs/`.
@@ -56,6 +57,10 @@ Gate: `npm test`, `npm run typecheck`, `npm run build`.
 - `test/real/` is the only place a test may boot a real simulator or emulator, and only under `npm run test:real`. It
   boots devices dibs itself leases and shuts down only those, besides the idle ones below. `test/*.test.ts` use
   `stubLifecycle` for boot and shutdown.
+- A boot test uses `machine()` of `test/controlled.ts`: it drives `src/bootcall.ts` in the test process on a clock that
+  moves only while the test waits. It starts a real dibs (`test/machine.ts`) only for what needs a process: the command
+  line, `dibs run`, a signal to the process, a killed dibs, a tool call that is held while it blocks. The stand-in tools of
+  both behave as `test/fixtures/stand-ins.ts` says.
 - Tests and manual runs use a scratch home (`DIBS_HOME` or `MACHINE_HOME` under a temp folder), never `~/.machine`.
   The one exception is `test/real/`: it runs dibs against the registry of the person who runs it (`DIBS_HOME`,
   `MACHINE_HOME`, else `~/.machine`), because real devices are shared and only that registry knows who holds them. It

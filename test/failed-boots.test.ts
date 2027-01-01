@@ -1,13 +1,16 @@
 // Intent: a `take --boot` or `run --boot` that fails, or whose lease ends while it boots, gives back what it leased and shuts down what it
 // started, and leaves alone what someone else, or another call of its owner, uses.
 // The tools are stateful stand-ins (stubLifecycle): no test boots a real simulator or emulator.
+// Most cases drive the boot module on a controlled clock (controlled.ts). Those that need a process start dibs itself (`processMachine`):
+// a `dibs run`, the command line's answer to a failed boot, and a tool that a test holds while dibs waits for it synchronously.
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { openRegistry } from '../src/registry.ts';
 import { errorJson, expectExit, isRunning, json, until } from './helpers.ts';
-import { LONG_BOOTS, PRO_MAX, SE, ageIdle, calls, holders, idleSince, machine, strangerOn, withBudget } from './machine.ts';
+import { machine } from './controlled.ts';
+import { LONG_BOOTS, PRO_MAX, SE, ageIdle, calls, holders, idleSince, machine as processMachine, strangerOn, withBudget } from './machine.ts';
 
 test('an emulator whose serial answers with another AVD name fails the take with exit 13, leaves no lease and is not killed by serial', async () => {
   const m = machine();
@@ -35,7 +38,7 @@ test('an emulator that exits before it boots fails with exit 13 and keeps nothin
 });
 
 test('a failed boot ends the emulator process dibs started, not only a serial adb lists', async () => {
-  const m = machine();
+  const m = processMachine();
   m.tools.set('name-of-emulator-5554.txt', 'Someone_Elses_AVD');
   expectExit(await m.dibs(['take', 'Pixel_10', '--boot', '--run', 'a']), 13);
   const pid = Number(readFileSync(join(m.tools.state, 'pid-emulator-5554.txt'), 'utf8'));
@@ -48,7 +51,7 @@ for (const [call, args] of [
   ['run', ['run', '--take', SE, '--take', 'Pixel_10', '--boot', '--run', 'b', '--', 'true']],
 ] as const) {
   test(`a ${call} --boot that fails starts the idle time of a device it leased that was already running, and reap ends the device after it`, async () => {
-    const m = machine('limits: {idle_minutes: 10}\n');
+    const m = call === 'run' ? processMachine('limits: {idle_minutes: 10}\n') : machine('limits: {idle_minutes: 10}\n');
     expectExit(await m.dibs(['take', SE, '--boot', '--run', 'a']), 0);
     expectExit(await m.dibs(['give', '--run', 'a', '--keep-booted']), 0);
     m.tools.set('fail-emulator.txt');
@@ -68,17 +71,17 @@ for (const [call, args] of [
   ['run', ['run', '--take', 'Pixel_10', '--take', SE, '--boot', '--run', 'a', '--', 'true']],
 ] as const) {
   test(`a ${call} --boot whose second device fails keeps the lease of the emulator that was ready until that emulator has ended`, async () => {
-    const m = machine();
+    const m = call === 'run' ? processMachine() : machine();
     m.tools.set('fail-boot.txt');
     m.tools.set('slow-exit.txt', '2000');
     const failed = m.dibs([...args]);
     const pidFile = join(m.tools.state, 'pid-emulator-5554.txt');
-    await until('the emulator starts', () => existsSync(pidFile));
-    const pid = Number(readFileSync(pidFile, 'utf8'));
+    await m.until('the emulator starts', () => existsSync(pidFile));
+    const pid = m.emulator();
     const lease = openRegistry(m.home).prepare("SELECT 1 FROM leases WHERE resource = 'Pixel_10'");
     // Not from the kill on: dibs ends an emulator over adb or with a signal, and only adb logs it.
-    await until('the lease is gone', () => !lease.get());
-    assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+    await m.until('the lease is gone', () => !lease.get());
+    assert.equal(m.alive(pid), false);
     expectExit(await failed, 13);
     assert.equal(errorJson(await failed).detail.resource, SE); // the emulator was ready
   });
@@ -122,7 +125,7 @@ test('a retried take --boot of a held emulator that is still booting does not st
   const asked = () => calls(m, /getprop sys\.boot_completed/).length;
   const before = asked();
   const second = m.dibs(['take', 'Pixel_10', '--boot', '--run', 'a']);
-  await until('the retry waits for an emulator', () => asked() > before);
+  await m.until('the retry waits for an emulator', () => asked() > before);
   m.tools.set('emus.json', listed);
   rmSync(join(m.tools.state, 'hold-listing.txt'));
   expectExit(await second, 0);
@@ -145,7 +148,7 @@ test('after a take --boot fails on its first device, the next take --boot of the
 
 // Source: the same failure, when the next take is of the same owner and comes while the first still boots its first device.
 test('a take --boot of a device another call of its holder has not started yet boots it, and keeps it when that call fails', async () => {
-  const m = machine(LONG_BOOTS);
+  const m = processMachine(LONG_BOOTS);
   m.tools.set('still-booting.txt');
   const first = m.dibs(['run', '--take', 'Medium_Tablet', '--take', 'Pixel_10', '--boot', '--run', 'b', '--', 'true']);
   await until('the first call boots the tablet', () => m.tools.emus()['emulator-5554'] === 'Medium_Tablet');
@@ -164,7 +167,7 @@ test('a take --boot of a device another call of its holder has not started yet b
 // Source: review of the same change; the failing call looked for boots of other calls before it gave its leases back, and missed a take
 // that was still probing.
 test('a call that is still probing when another call of its holder fails ends with its lease and boots its device', async () => {
-  const m = machine();
+  const m = processMachine();
   const probes = () => calls(m, /simctl list devices -j/).length;
   m.tools.set('fail-boot.txt');
   m.tools.set('hold.txt', 'simctl boot');
@@ -192,16 +195,16 @@ test('a take --boot that fails gives back the lease of a device another call of 
   const m = machine(LONG_BOOTS);
   m.tools.set('still-booting.txt');
   const first = m.dibs(['take', 'Medium_Tablet', 'Pixel_10', '--boot', '--run', 'b']);
-  await until('the first call boots the tablet', () => m.tools.emus()['emulator-5554'] === 'Medium_Tablet');
+  await m.until('the first call boots the tablet', () => m.tools.emus()['emulator-5554'] === 'Medium_Tablet');
   strangerOn(m, 5556); // the port the first call has recorded for the phone
   const second = m.dibs(['take', 'Pixel_10', '--boot', '--run', 'b']);
   const phone = () => Object.entries(m.tools.emus()).find(([, avd]) => avd === 'Pixel_10')?.[0];
-  await Promise.race([until('the second call boots the phone', () => !!phone()), second]);
+  await Promise.race([m.until('the second call boots the phone', () => !!phone()), second]);
   const serial = phone();
   assert.ok(serial, 'the second call ended before it had booted the phone');
   // The phone's process dies and its serial answers with another AVD, so the boot fails and dibs does not kill what has the serial.
   m.tools.set(`name-of-${serial}.txt`, 'Someone_Elses_AVD');
-  process.kill(Number(readFileSync(join(m.tools.state, `pid-${serial}.txt`), 'utf8')), 'SIGKILL');
+  m.crash(m.emulator(serial));
   expectExit(await second, 13);
   assert.deepEqual(await holders(m), ['Medium_Tablet b', 'Pixel_10 b']); // the first call still boots, so the lease is left to it
   m.tools.set('name-of-emulator-5554.txt', 'Someone_Elses_AVD');
@@ -216,10 +219,10 @@ for (const [call, args] of [
   ['run', ['run', '--take', SE, '--boot', '--run', 'a', '--', 'sh', '-c', ': > "$HOME_OF_TEST/ran"']],
 ] as const) {
   test(`a ${call} --boot whose lease is given back while the device boots exits 13 and answers with no lease`, async () => {
-    const m = machine();
+    const m = call === 'run' ? processMachine() : machine();
     m.tools.set('hold.txt', 'simctl bootstatus');
     const booting = m.dibs([...args], { HOME_OF_TEST: m.home });
-    await until('the boot', () => calls(m, /simctl bootstatus/).length === 1);
+    await m.until('the boot', () => calls(m, /simctl bootstatus/).length === 1);
     expectExit(await m.dibs(['give', '--run', 'a', '--keep-booted']), 0);
     m.tools.set('hold.txt');
     const r = await booting;
@@ -236,7 +239,7 @@ for (const [call, args] of [
 // record of the failed boot stayed under that id, and the next take waited boot_timeout_sec for a boot that nobody made.
 test('a take --boot whose emulator fails to boot after its new id was given back leaves no boot to wait for under the old id', async () => {
   const inventory = (id: string) => withBudget(`pin: {${id}: Pixel_10}\n${LONG_BOOTS}`);
-  const m = machine(inventory('phone'));
+  const m = processMachine(inventory('phone'));
   expectExit(await m.dibs(['take', 'phone', '--run', 'a']), 0);
   writeFileSync(join(m.home, 'inventory.yaml'), inventory('second'));
   m.tools.set('hold.txt', 'emulator -avd');
@@ -267,7 +270,7 @@ for (const [when, given] of [
     m.tools.set('fail-bootstatus.txt');
     m.tools.set('shutdown-already.txt', '1'); // not 164: simctl failed, and the simulator runs on
     const booting = m.dibs(['take', 'second', '--boot', '--run', 'a']);
-    await until('the boot', () => calls(m, /simctl bootstatus/).length === 1);
+    await m.until('the boot', () => calls(m, /simctl bootstatus/).length === 1);
     if (given) expectExit(await m.dibs(['give', 'second', '--run', 'a', ...given]), 0);
     m.tools.set('hold.txt');
     expectExit(await booting, 13);
@@ -281,7 +284,7 @@ for (const [when, given] of [
 
 // Source: a failed take --boot gave a running device back and started its idle time only after its shutdowns; a kill in between left it for good.
 test('a failed take --boot starts the idle time of a running device as it gives it back, before it shuts anything down', async (t) => {
-  const m = machine();
+  const m = processMachine();
   expectExit(await m.dibs(['take', SE, '--boot', '--run', 'a']), 0);
   expectExit(await m.dibs(['give', '--run', 'a', '--keep-booted']), 0);
   m.tools.set('fail-emulator.txt');
@@ -305,7 +308,7 @@ test('a take --boot whose simulator is given back while it boots leaves nothing 
   const m = machine();
   m.tools.set('hold.txt', 'simctl bootstatus');
   const booting = m.dibs(['take', SE, '--boot', '--run', 'a']);
-  await until('the boot', () => calls(m, /simctl bootstatus/).length === 1);
+  await m.until('the boot', () => calls(m, /simctl bootstatus/).length === 1);
   expectExit(await m.dibs(['give', '--run', 'a']), 0);
   m.tools.set('hold.txt');
   expectExit(await booting, 13);
@@ -318,7 +321,7 @@ test('a take --boot whose simulator is given back while it boots leaves it to an
   const m = machine(`pin: {phone: ${SE}}\n`);
   m.tools.set('hold.txt', 'simctl bootstatus');
   const booting = m.dibs(['take', 'phone', '--boot', '--run', 'a']);
-  await until('the boot', () => calls(m, /simctl bootstatus/).length === 1);
+  await m.until('the boot', () => calls(m, /simctl bootstatus/).length === 1);
   expectExit(await m.dibs(['give', '--run', 'a']), 0);
   writeFileSync(join(m.home, 'inventory.yaml'), withBudget(`pin: {second: ${SE}}\n`));
   expectExit(await m.dibs(['take', 'second', '--run', 'b']), 0);
@@ -333,12 +336,12 @@ test('a take --boot whose emulator is given back before adb knows it leaves noth
   const m = machine();
   m.tools.set('hold-listing.txt');
   const booting = m.dibs(['take', 'Pixel_10', '--boot', '--run', 'a']);
-  await until('the emulator starts', () => existsSync(join(m.tools.state, 'pid-emulator-5554.txt')));
-  const pid = Number(readFileSync(join(m.tools.state, 'pid-emulator-5554.txt'), 'utf8'));
+  await m.until('the emulator starts', () => existsSync(join(m.tools.state, 'pid-emulator-5554.txt')));
+  const pid = m.emulator();
   expectExit(await m.dibs(['give', '--run', 'a']), 0);
   rmSync(join(m.tools.state, 'hold-listing.txt'));
   expectExit(await booting, 13);
-  assert.equal(existsSync(join(m.tools.state, `ended-${pid}.txt`)), true);
+  assert.equal(m.alive(pid), false);
   assert.deepEqual(await holders(m), []);
 });
 
@@ -349,10 +352,10 @@ for (const [call, args] of [
   ['run', ['run', '--take', SE, '--boot', '--run', 'a', '--', 'true']],
 ] as const) {
   test(`a ${call} --boot whose closing check fails in the registry shuts the device down and gives it back`, async () => {
-    const m = machine();
+    const m = call === 'run' ? processMachine() : machine();
     m.tools.set('hold.txt', 'simctl bootstatus');
     const booting = m.dibs([...args]);
-    await until('the boot', () => calls(m, /simctl bootstatus/).length === 1);
+    await m.until('the boot', () => calls(m, /simctl bootstatus/).length === 1);
     const db = openRegistry(m.home);
     db.exec("CREATE TRIGGER fail_answer BEFORE UPDATE ON open_calls BEGIN SELECT RAISE(ABORT, 'the registry failed'); END");
     db.close();
