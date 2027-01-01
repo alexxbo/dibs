@@ -22,7 +22,7 @@ for (const [what, end] of [
     if (end[0] !== 'run') expectExit(await m.dibs(['take', 'Pixel_10', '--boot', '--run', 'a']), 0);
     if (end[0] === 'reap') {
       expectExit(await m.dibs(['give', '--run', 'a', '--keep-booted']), 0);
-      ageIdle(m.home, 31);
+      ageIdle(m, 31);
     }
     const ending = m.dibs([...end]);
     await until('the emulator is told to end', () => emulatorSteps(m).includes('kill'));
@@ -49,7 +49,7 @@ for (const [what, id, end] of [
     expectExit(await m.dibs(['take', id, '--boot', '--run', 'a']), 0);
     if (end[0] === 'reap') {
       expectExit(await m.dibs(['give', '--run', 'a', '--keep-booted']), 0);
-      ageIdle(m.home, 31);
+      ageIdle(m, 31);
     }
     m.tools.set('hold-shutdown.txt');
     const release = () => rmSync(join(m.tools.state, 'hold-shutdown.txt'), { force: true });

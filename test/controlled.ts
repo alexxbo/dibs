@@ -29,7 +29,8 @@ export function machine(...args: Parameters<typeof processMachine>) {
   const s = standIns.state(tools.bin);
   const avdHome = join(home, 'avd');
   writeFileSync(join(s.dir, 'lsof-callers.txt'), '0\n'); // who asked before; only calls that wait for a port are added
-  let clock = Date.now();
+  // A date far from today's: a test that ages a record by the real clock then fails every time, not only on a slow computer.
+  let clock = Date.parse('2001-01-01T00:00:00Z');
   const sleepers = new Set<Sleeper>();
   const wakes = new Map<AbortSignal, Sleeper>(); // what each call last slept on
   const killed = new Set<AbortSignal>();

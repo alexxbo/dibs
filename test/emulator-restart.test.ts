@@ -280,7 +280,7 @@ test('a take --boot that fails after another call of its holder claimed the rest
   // The other call has claimed the boot; its emulator answers the first call with a wrong name, so that one fails at once.
   m.tools.set('emus.json', JSON.stringify({ 'emulator-5554': 'Someone_Elses_AVD' }));
   const db = openRegistry(m.home);
-  db.prepare('UPDATE booted SET due = 0, booted_at = ?').run(new Date().toISOString());
+  db.prepare('UPDATE booted SET due = 0, booted_at = ?').run(new Date(m.now()).toISOString());
   db.prepare('INSERT INTO open_calls SELECT resource, ?, since, gives FROM open_calls').run(`${process.pid}:`); // a process that runs
   db.close();
   expectExit(await first, 13);

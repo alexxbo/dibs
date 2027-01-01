@@ -38,7 +38,7 @@ const failBoth = async (m: Booting, ...call: string[]) => {
 };
 const ageBoot = (m: Booting) => {
   const db = openRegistry(m.home);
-  db.prepare('UPDATE booted SET booted_at = ?').run(new Date(Date.now() - 301_000).toISOString());
+  db.prepare('UPDATE booted SET booted_at = ?').run(new Date(m.now() - 301_000).toISOString());
   db.close();
 };
 const shutdownFailed = async <M extends Booting>(m: M, held = true): Promise<M> => {

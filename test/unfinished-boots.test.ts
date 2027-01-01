@@ -30,7 +30,7 @@ const registry = <T>(m: Booting, use: (db: ReturnType<typeof openRegistry>) => T
   }
 };
 // Past limits.boot_timeout_sec, 300 by default: before that, a retry waits for any boot.
-const age = (m: Booting) => registry(m, (db) => db.prepare('UPDATE booted SET booted_at = ?').run(new Date(Date.now() - 301_000).toISOString()));
+const age = (m: Booting) => registry(m, (db) => db.prepare('UPDATE booted SET booted_at = ?').run(new Date(m.now() - 301_000).toISOString()));
 
 // A take --boot of run a that gets SIGKILL once `started`, while the device still boots.
 const killedBoot = async (m: Machine, id: string, started: () => boolean) => {

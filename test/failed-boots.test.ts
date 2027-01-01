@@ -59,7 +59,7 @@ for (const [call, args] of [
     assert.notEqual(idleSince(m.home), null);
     assert.deepEqual(json(await m.dibs(['reap'])).shutdown, []);
     assert.deepEqual(m.tools.booted(), [SE]);
-    ageIdle(m.home, 11);
+    ageIdle(m, 11);
     assert.deepEqual(json(await m.dibs(['reap'])).shutdown, [{ resource: SE, ok: true }]);
   });
 }
@@ -111,7 +111,7 @@ test('a simulator dibs booted earlier, shut down by hand and then only recorded 
   writeFileSync(join(m.home, 'inventory.yaml'), withBudget('limits: {idle_minutes: 0.0001}\n')); // any idle time is over now
   assert.deepEqual(json(await m.dibs(['reap'])).shutdown, []);
   assert.deepEqual(m.tools.booted(), [SE]);
-  ageIdle(m.home, 11); // a record left with neither a lease nor an idle time would have got one from that reap
+  ageIdle(m, 11); // a record left with neither a lease nor an idle time would have got one from that reap
   assert.deepEqual(json(await m.dibs(['reap'])).shutdown, []);
   assert.deepEqual(m.tools.booted(), [SE]);
 });

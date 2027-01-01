@@ -176,10 +176,10 @@ test('reap shuts down a device dibs booted once it has been idle for limits.idle
   const m = machine('limits: {idle_minutes: 30}\n');
   expectExit(await m.dibs(['take', SE, '--boot', '--run', 'a']), 0);
   expectExit(await m.dibs(['give', '--run', 'a', '--keep-booted']), 0);
-  ageIdle(m.home, 29);
+  ageIdle(m, 29);
   assert.deepEqual(json(await m.dibs(['reap'])).shutdown, []);
   assert.deepEqual(m.tools.booted(), [SE]);
-  ageIdle(m.home, 31);
+  ageIdle(m, 31);
   assert.deepEqual(json(await m.dibs(['reap'])).shutdown, [{ resource: SE, ok: true }]);
   assert.deepEqual(m.tools.booted(), []);
 });
@@ -193,7 +193,7 @@ test('a device whose owner died keeps running until its idle time is over, then 
   const l = json(await m.dibs(['list']));
   assert.deepEqual(l.leases, []); // swept
   assert.deepEqual(m.tools.booted(), [SE]);
-  ageIdle(home, 11);
+  ageIdle(m, 11);
   const d = await m.dibs(['doctor']);
   expectExit(d, 0); // not a booted-without-lease finding: dibs booted it
   assert.deepEqual(m.tools.booted(), []);
@@ -228,7 +228,7 @@ for (const [when, first] of [['after its boot', ['--boot']], ['before its boot',
     assert.deepEqual(json(await m.dibs(['reap'])).shutdown, []);
     assert.deepEqual(m.tools.booted(), [SE]);
     assert.notEqual(idleSince(m.home), null);
-    ageIdle(m.home, 31);
+    ageIdle(m, 31);
     assert.deepEqual(json(await m.dibs(['reap'])).shutdown, [{ resource: SE, ok: true }]);
     assert.deepEqual(m.tools.booted(), []);
   });
@@ -237,7 +237,7 @@ for (const [when, first] of [['after its boot', ['--boot']], ['before its boot',
 test('a leased device is never reaped, however old the row is', async () => {
   const m = machine('limits: {idle_minutes: 1}\n');
   expectExit(await m.dibs(['take', SE, '--boot', '--run', 'a']), 0);
-  ageIdle(m.home, 600);
+  ageIdle(m, 600);
   expectExit(await m.dibs(['reap']), 0);
   assert.deepEqual(m.tools.booted(), [SE]);
 });
@@ -246,7 +246,7 @@ test('limits.idle_minutes 0 never shuts a device down', async () => {
   const m = machine('limits: {idle_minutes: 0}\n');
   expectExit(await m.dibs(['take', SE, '--boot', '--run', 'a']), 0);
   expectExit(await m.dibs(['give', '--run', 'a', '--keep-booted']), 0);
-  ageIdle(m.home, 100000);
+  ageIdle(m, 100000);
   expectExit(await m.dibs(['reap']), 0);
   assert.deepEqual(m.tools.booted(), [SE]);
 });
@@ -260,7 +260,7 @@ test('reap starts the idle time of a device whose worktree is gone, then shuts i
   expectExit(await m.dibs(['reap']), 0);
   assert.notEqual(idleSince(m.home), null);
   assert.deepEqual(m.tools.booted(), [SE]);
-  ageIdle(m.home, 11);
+  ageIdle(m, 11);
   assert.deepEqual(json(await m.dibs(['reap'])).shutdown, [{ resource: SE, ok: true }]);
 });
 
@@ -369,7 +369,7 @@ const missed = (m: Booting, minutes = 11) => {
   m.tools.set('listening.txt', '5554\n5555\n');
   m.tools.set('emus.json', '{}');
   const db = openRegistry(m.home);
-  db.prepare('UPDATE booted SET booted_at = ?').run(new Date(Date.now() - minutes * 60_000).toISOString());
+  db.prepare('UPDATE booted SET booted_at = ?').run(new Date(m.now() - minutes * 60_000).toISOString());
   db.close();
   return () => {
     m.tools.set('emus.json', listed);
@@ -427,7 +427,7 @@ test('reap shuts down an idle simulator although adb does not answer, and still 
   expectExit(await m.dibs(['take', 'Pixel_10', '--boot', '--run', 'e']), 0);
   expectExit(await m.dibs(['take', SE, '--boot', '--run', 'a']), 0);
   expectExit(await m.dibs(['give', '--run', 'a', '--keep-booted']), 0);
-  ageIdle(m.home, 11);
+  ageIdle(m, 11);
   m.tools.set('fail-adb.txt');
   const r = await m.dibs(['reap']);
   expectExit(r, 8);
