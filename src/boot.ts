@@ -26,6 +26,8 @@ export type BootIo = {
   // Its output goes to a new file at `logPath`: loadedState takes everything in there as said by this start.
   startEmulator: (args: string[], logPath: string) => EmulatorProcess;
   sleep: (ms: number) => Promise<void>; // rejects when `stop` aborts
+  nap: (ms: number) => Promise<unknown>; // not ended by `stop`: for the shutdown that follows an abort
+  block: (ms: number) => void; // for the waits that cannot be awaited
   stop: AbortSignal; // aborted by a signal to dibs
   now: () => number;
   aqua: boolean;
@@ -63,6 +65,8 @@ export function realBootIo(emulatorBin: string, stop: AbortSignal): BootIo {
       };
     },
     sleep: (ms) => pause(ms, stop),
+    nap: (ms) => sleep(ms),
+    block: (ms) => void Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
     stop,
     now: Date.now,
     aqua: inAquaSession(),
@@ -161,7 +165,7 @@ export const SHUTDOWN_SEC = 60;
 // Waits until an emulator is gone after its shutdownDevice, which sends no kill to one that adb does not list. It blocks, as the kill
 // does: the reap before each attempt of a take cannot await.
 export function waitUntilGone(t: BootTarget, io: BootIo, deadline: number): ShutdownResult {
-  for (let why; (why = notGone(t, io)) !== null; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100)) {
+  for (let why; (why = notGone(t, io)) !== null; io.block(100)) {
     if (io.now() >= deadline) return { resource: t.resource, ok: false, error: `${t.serial} was not seen to end: ${why}` };
   }
   return { resource: t.resource, ok: true };
@@ -212,14 +216,14 @@ export function killEmulator(t: BootTarget, io: BootIo, limitMs: number): Shutdo
 export async function endEmulator(t: BootTarget, proc: EmulatorProcess | undefined, io: BootIo, byAdb = true): Promise<void> {
   const limit = ENDING_MS / 1000;
   const ended = () => (proc ? proc.exited() : notGone(t, io) === null);
-  for (const deadline = io.now() + ENDING_MS; byAdb && !ended() && io.now() < deadline; await sleep(100)) shutdownDevice(t, io, limit);
+  for (const deadline = io.now() + ENDING_MS; byAdb && !ended() && io.now() < deadline; await io.nap(100)) shutdownDevice(t, io, limit);
   if (proc?.pid) await killGroup(proc.pid, ENDING_MS);
 }
 
 // Whether a starting emulator can be left to another call, which has only its serial to end it by. adb may list it a second from now;
 // one that has exited, or that adb does not know by then, is no boot to wait for.
 export async function endableBySerial(t: BootTarget, proc: EmulatorProcess, io: BootIo): Promise<boolean> {
-  for (const deadline = io.now() + ENDING_MS; !proc.exited() && io.now() < deadline; await sleep(100)) {
+  for (const deadline = io.now() + ENDING_MS; !proc.exited() && io.now() < deadline; await io.nap(100)) {
     try {
       const name = avdNameOf(io, t.serial!, ENDING_MS);
       if (name) return name === t.key;

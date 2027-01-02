@@ -1,7 +1,9 @@
 // Intent: when a `take --boot` of a device its owner already holds fails and the shutdown fails too, the next call that may end a device tries
 // the shutdown again, or the next `take --boot` boots the device. No `take --boot` answers with a device whose boot failed.
 // Source: a held simulator whose boot and shutdown had failed was skipped by reap, and the next `take --boot` exited 0 with it, unbooted.
-// The tools are stateful stand-ins (stubLifecycle): no test boots a real simulator or emulator.
+// The tools are stateful stand-ins (stubLifecycle): no test boots a real simulator or emulator. The cases on the machine of controlled.ts
+// drive the boot module on its clock; processMachine() starts dibs, for a signal, dibs run, doctor, a held shutdown and an emulator whose
+// dibs is killed.
 import assert from 'node:assert/strict';
 import type { ChildProcess } from 'node:child_process';
 import { existsSync, rmSync, writeFileSync } from 'node:fs';
@@ -9,15 +11,16 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { openRegistry } from '../src/registry.ts';
+import { machine } from './controlled.ts';
 import { bothWaitFor, cli, cliPath, errorJson, expectExit, json, until, untilWritten } from './helpers.ts';
-import { LONG_BOOTS, PRO_MAX, SE, calls, emulatorSteps, holders, machine, withBudget } from './machine.ts';
+import { LONG_BOOTS, PRO_MAX, SE, calls, emulatorSteps, holders, machine as processMachine, withBudget, type Booting } from './machine.ts';
 
-type Machine = ReturnType<typeof machine>;
+type Machine = ReturnType<typeof processMachine>;
 const BOOTED = [{ resource: SE, platform: 'ios', serial: null }];
-const steps = (m: Machine) => calls(m, /simctl (boot|shutdown) /).map((l) => l.split(' ')[2]);
-const shutdowns = (m: Machine) => steps(m).filter((s) => s === 'shutdown').length;
-const off = (m: Machine, ...files: string[]) => { for (const f of files) rmSync(join(m.tools.state, f), { force: true }); };
-const dueOf = (m: Machine) => {
+const steps = (m: Booting) => calls(m, /simctl (boot|shutdown) /).map((l) => l.split(' ')[2]);
+const shutdowns = (m: Booting) => steps(m).filter((s) => s === 'shutdown').length;
+const off = (m: Booting, ...files: string[]) => { for (const f of files) rmSync(join(m.tools.state, f), { force: true }); };
+const dueOf = (m: Booting) => {
   const db = openRegistry(m.home);
   const row = db.prepare('SELECT due FROM booted').get() as { due: number } | undefined;
   db.close();
@@ -26,20 +29,19 @@ const dueOf = (m: Machine) => {
 
 // `simctl shutdown` answers 1 and changes nothing. The record is then moved back past limits.boot_timeout_sec (300 by default): a retry before
 // that waits for the boot anyway, and only a later one took the simulator for booted.
-const failBoth = async (m: Machine, ...call: string[]) => {
+const failBoth = async (m: Booting, ...call: string[]) => {
   m.tools.set('fail-bootstatus.txt');
   m.tools.set('shutdown-already.txt', '1');
   expectExit(await m.dibs(call), 13);
   assert.deepEqual(m.tools.booted(), [SE]);
   ageBoot(m);
 };
-const ageBoot = (m: Machine) => {
+const ageBoot = (m: Booting) => {
   const db = openRegistry(m.home);
-  db.prepare('UPDATE booted SET booted_at = ?').run(new Date(Date.now() - 301_000).toISOString());
+  db.prepare('UPDATE booted SET booted_at = ?').run(new Date(m.now() - 301_000).toISOString());
   db.close();
 };
-const shutdownFailed = async (held = true): Promise<Machine> => {
-  const m = machine();
+const shutdownFailed = async <M extends Booting>(m: M, held = true): Promise<M> => {
   if (held) expectExit(await m.dibs(['take', SE, '--run', 'a']), 0);
   await failBoth(m, 'take', SE, '--boot', '--run', 'a');
   assert.deepEqual(await holders(m), held ? [`${SE} a`] : []);
@@ -48,7 +50,7 @@ const shutdownFailed = async (held = true): Promise<Machine> => {
 // An emulator that a dibs has started ends by its process, so its shutdown fails only in a call that waited for the boot of another one.
 // The boot of the second call fails by the name its emulator answers with.
 const emulatorLeftUp = async (): Promise<Machine> => {
-  const m = machine(LONG_BOOTS);
+  const m = processMachine(LONG_BOOTS);
   expectExit(await m.dibs(['take', 'Pixel_10', '--run', 'a']), 0);
   m.tools.set('still-booting.txt');
   let starter!: ChildProcess;
@@ -78,7 +80,7 @@ test('after a boot and a shutdown that both failed', { concurrency: true }, asyn
       ['give of its holder', ['give', '--run', 'a'], false, [{ resource: SE, ok: true }]],
       ['give of another lease of its holder', ['give', PRO_MAX, '--run', 'a'], true, undefined],
     ] as const).map(([what, next, kept, answer]) => t.test(`the next ${what} shuts the simulator down, and its holder ${kept ? 'keeps' : 'gives back'} the lease`, async () => {
-      const m = await shutdownFailed();
+      const m = await shutdownFailed(what === 'doctor' ? processMachine() : machine());
       if (next.some((w) => w === PRO_MAX)) expectExit(await m.dibs(['take', PRO_MAX, '--run', 'a']), 0);
       off(m, 'shutdown-already.txt');
       const r = await m.dibs([...next]);
@@ -101,7 +103,7 @@ test('after a boot and a shutdown that both failed', { concurrency: true }, asyn
 
     // Source: README, a shutdown that failed exits 8. The give has tried it twice by then.
     t.test('a give of its holder that cannot shut the simulator down either lists it once and exits 8', async () => {
-      const m = await shutdownFailed();
+      const m = await shutdownFailed(machine());
       const r = await m.dibs(['give', '--run', 'a']);
       expectExit(r, 8);
       assert.deepEqual(json(r).shutdown.map((s: { resource: string; ok: boolean }) => [s.resource, s.ok]), [[SE, false]]);
@@ -126,7 +128,7 @@ test('after a boot and a shutdown that both failed', { concurrency: true }, asyn
     })),
 
     t.test('the next take --boot of its holder boots the simulator again', async () => {
-      const m = await shutdownFailed();
+      const m = await shutdownFailed(machine());
       off(m, 'shutdown-already.txt', 'fail-bootstatus.txt');
       const r = await m.dibs(['take', SE, '--boot', '--run', 'a']);
       expectExit(r, 0);
@@ -138,7 +140,7 @@ test('after a boot and a shutdown that both failed', { concurrency: true }, asyn
       ['its holder', true, 'a'],
       ['the next holder', false, 'b'],
     ] as const).map(([who, held, run]) => t.test(`while the shutdown goes on failing, a take --boot of ${who} exits 13, and 0 only once the simulator has booted`, async () => {
-      const m = await shutdownFailed(held);
+      const m = await shutdownFailed(machine(), held);
       expectExit(await m.dibs(['take', SE, '--boot', '--run', run]), 13);
       off(m, 'fail-bootstatus.txt');
       const r = await m.dibs(['take', SE, '--boot', '--run', run]);
@@ -151,7 +153,7 @@ test('after a boot and a shutdown that both failed', { concurrency: true }, asyn
     })),
 
     t.test('the simulator is busy for its holder while a reap shuts it down, and no second reap does the same', async (t) => {
-      const m = await shutdownFailed();
+      const m = await shutdownFailed(processMachine());
       off(m, 'shutdown-already.txt', 'fail-bootstatus.txt');
       m.tools.set('hold-shutdown.txt');
       const release = () => off(m, 'hold-shutdown.txt');
@@ -178,7 +180,7 @@ test('after a boot and a shutdown that both failed', { concurrency: true }, asyn
       ['an adopt', 'adopt', true],
       ['an adopt after the failed call gave its lease back', 'adopt', false],
     ] as const).map(([what, verb, held]) => t.test(`a simulator its holder got as it runs, by ${what}, is not reaped, and the next take --boot still waits until it has booted`, async () => {
-      const m = await shutdownFailed(held);
+      const m = await shutdownFailed(machine(), held);
       expectExit(await m.dibs([verb, SE, '--run', 'a']), 0);
       off(m, 'shutdown-already.txt', 'fail-bootstatus.txt');
       assert.deepEqual(json(await m.dibs(['reap'])).shutdown, []);
@@ -189,7 +191,7 @@ test('after a boot and a shutdown that both failed', { concurrency: true }, asyn
     })),
 
     t.test('Ctrl-C to a take --boot that waits for such a simulator leaves it to its holder as it runs', async () => {
-      const m = await shutdownFailed();
+      const m = await shutdownFailed(processMachine());
       expectExit(await m.dibs(['adopt', SE, '--run', 'a']), 0);
       off(m, 'shutdown-already.txt', 'fail-bootstatus.txt');
       m.tools.set('hang-bootstatus.txt');
@@ -206,12 +208,12 @@ test('after a boot and a shutdown that both failed', { concurrency: true }, asyn
 
     // Source: README, a call that fails leaves the devices that a second call of its owner got. The bootstatus of the first is held until then.
     ...(['take', 'adopt'] as const).map((verb) => t.test(`a take --boot that waits for such a simulator in vain leaves it to its holder, whom dibs ${verb} answered meanwhile`, async () => {
-      const m = await shutdownFailed();
+      const m = await shutdownFailed(machine());
       const asked = () => calls(m, /simctl bootstatus/).length;
       const before = asked();
       m.tools.set('hold.txt', 'simctl bootstatus');
       const waiting = m.dibs(['take', SE, '--boot', '--run', 'a']);
-      await until('simctl waits', () => asked() === before + 1);
+      await m.until('simctl waits', () => asked() === before + 1);
       expectExit(await m.dibs([verb, SE, '--run', 'a']), 0);
       off(m, 'shutdown-already.txt', 'hold.txt');
       expectExit(await waiting, 13);
@@ -225,7 +227,7 @@ test('after a boot and a shutdown that both failed', { concurrency: true }, asyn
 
     // Source: README, a call that fails leaves alone what another call of its owner uses. A run around the call waits for that call.
     t.test('a take --boot that waits for such a simulator in vain ends it from inside a dibs run of its holder, not from beside one', async (t) => {
-      const m = machine();
+      const m = processMachine();
       const go = join(m.home, 'go.txt');
       t.after(() => writeFileSync(go, ''));
       const ready = join(m.home, 'ready.txt');
@@ -246,7 +248,7 @@ test('after a boot and a shutdown that both failed', { concurrency: true }, asyn
     }),
 
     t.test('a dibs run that ends while a reap shuts its simulator down leaves no lease', async (t) => {
-      const m = machine();
+      const m = processMachine();
       const go = join(m.home, 'go.txt');
       t.after(() => writeFileSync(go, ''));
       const run = m.dibs(['run', '--take', SE, '--run', 'a', '--', ...waitFor(go)]);
@@ -275,7 +277,7 @@ test('after a boot and a shutdown that both failed', { concurrency: true }, asyn
 
     // The take below goes on for a minute after a reap whose end the locked registry refused: the holder must not wait for that take.
     t.test('a take that could not record the end of the shutdown leaves the simulator free for its holder while it waits on', async (t) => {
-      const m = await shutdownFailed();
+      const m = await shutdownFailed(processMachine());
       off(m, 'shutdown-already.txt', 'fail-bootstatus.txt');
       m.tools.set('hold-shutdown.txt');
       t.after(() => off(m, 'hold-shutdown.txt'));

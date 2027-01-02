@@ -94,19 +94,19 @@ export function parseListening(lsof: string): Set<number> {
 
 // Ids of simulators and emulators that are not shut down (ios udid, android avd name), for the platforms asked only:
 // a Mac without the Android tools can still lease iOS devices.
-export function bootedSims(platforms: Set<Platform>, deadline?: number, timeoutMs = TIMEOUT_MS): Set<string> {
+export function bootedSims(platforms: Set<Platform>, deadline?: number, timeoutMs = TIMEOUT_MS, ask: Ask = run): Set<string> {
   const booted = new Set<string>();
   if (platforms.has('ios')) {
     let parsed: { devices?: Record<string, { udid: string; state: string }[]> };
     try {
-      parsed = JSON.parse(run('simctl', 'xcrun', ['simctl', 'list', 'devices', '-j'], [0], timeoutMs, deadline));
+      parsed = JSON.parse(ask('simctl', 'xcrun', ['simctl', 'list', 'devices', '-j'], [0], timeoutMs, deadline));
     } catch (e) {
       if (e instanceof MachineError) throw e;
       throw new MachineError('probe-failed', 'simctl probe failed: unreadable JSON', { tool: 'simctl', kind: 'failed' });
     }
     for (const list of Object.values(parsed.devices ?? {})) for (const d of list) if (d.state !== 'Shutdown') booted.add(d.udid); // Booting and Shutting Down are running too
   }
-  if (platforms.has('android')) for (const avd of runningEmulators(deadline, timeoutMs).keys()) booted.add(avd);
+  if (platforms.has('android')) for (const avd of runningEmulators(deadline, timeoutMs, ask).keys()) booted.add(avd);
   return booted;
 }
 
@@ -115,9 +115,9 @@ export function bootedSims(platforms: Set<Platform>, deadline?: number, timeoutM
 export const ENDING_MS = 5000;
 
 // Running emulators: avd name -> adb serial. An emulator adb lists but cannot name is an error, not "absent".
-export function runningEmulators(deadline?: number, timeoutMs = TIMEOUT_MS): Map<string, string> {
+export function runningEmulators(deadline?: number, timeoutMs = TIMEOUT_MS, ask: Ask = run): Map<string, string> {
   const out = new Map<string, string>();
-  const adb = (...args: string[]) => run('adb', 'adb', args, [0], timeoutMs, deadline);
+  const adb = (...args: string[]) => ask('adb', 'adb', args, [0], timeoutMs, deadline);
   const listed = () => adb('devices').split('\n').map((l) => l.split('\t')[0]!).filter((s) => s.startsWith('emulator-'));
   for (const serial of listed()) {
     const until = Math.min(Date.now() + ENDING_MS, deadline ?? Infinity);

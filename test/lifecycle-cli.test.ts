@@ -1,17 +1,19 @@
 // Intent: `take --boot` boots what it leases and answers when it is ready, `give` shuts down only what dibs booted, idle devices are shut
 // down after limits.idle_minutes, a boot past the cap or the memory budget is refused, and `doctor` reports what simctl cannot use.
-// The tools are stateful stand-ins (stubLifecycle): no test boots a real simulator or emulator.
+// The tools are stateful stand-ins (stubLifecycle): no test boots a real simulator or emulator. The cases on the machine of controlled.ts
+// drive the boot module on its clock; processMachine() starts dibs, for the command line, env, doctor, run and a replaced stand-in.
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { simulatorHygiene } from '../src/hygiene.ts';
 import { openRegistry } from '../src/registry.ts';
+import { machine } from './controlled.ts';
 import { doomedWorktree, errorJson, expectExit, json } from './helpers.ts';
-import { PRO_MAX, SE, ageIdle, calls, fixture, holders, idleSince, machine, withBudget } from './machine.ts';
+import { PRO_MAX, SE, ageIdle, calls, fixture, holders, idleSince, machine as processMachine, withBudget, type Booting } from './machine.ts';
 
 test('take --boot boots a shut-down simulator with simctl boot then bootstatus -b, and give shuts it down again', async () => {
-  const m = machine();
+  const m = processMachine();
   const r = await m.dibs(['take', 'ios:iphone', '--boot', '--run', 'a']);
   expectExit(r, 0);
   assert.equal(json(r).leases[0].resource, PRO_MAX);
@@ -80,7 +82,7 @@ test('a simulator booted by someone else is still refused with exit 6 under --bo
 });
 
 test('an emulator starts on the first free even console port with -no-snapshot-save, its serial is recorded and checked, and give kills that serial', async () => {
-  const m = machine('', { aqua: true });
+  const m = processMachine('', { aqua: true });
   const r = await m.dibs(['take', 'Pixel_10', 'Medium_Tablet', '--boot', '--run', 'a']);
   expectExit(r, 0);
   assert.deepEqual(json(r).booted, [
@@ -130,7 +132,7 @@ test('a boot that would pass limits.max_booted is exit 14 and boots nothing; a s
 
 // Source: a take --boot or run --boot of a simulator exited 8 for a broken adb, which it asked only to count the running devices for the cap.
 test('with a broken adb a simulator boots, and take and run say that the cap counts only the emulators dibs booted', async () => {
-  const m = machine('limits: {max_booted: 2}\n');
+  const m = processMachine('limits: {max_booted: 2}\n');
   expectExit(await m.dibs(['take', 'Pixel_10', '--boot', '--run', 'e']), 0);
   m.tools.set('fail-adb.txt');
   const warning = /^the cap counts only the emulators that dibs booted, not others that may run: adb probe failed/;
@@ -167,23 +169,23 @@ test('without --boot a take boots nothing and the cap does not apply', async () 
 });
 
 test('--headless without --boot is a usage error', async () => {
-  expectExit(await machine().dibs(['take', SE, '--headless', '--run', 'a']), 1);
+  expectExit(await processMachine().dibs(['take', SE, '--headless', '--run', 'a']), 1);
 });
 
 test('reap shuts down a device dibs booted once it has been idle for limits.idle_minutes, and not before', async () => {
   const m = machine('limits: {idle_minutes: 30}\n');
   expectExit(await m.dibs(['take', SE, '--boot', '--run', 'a']), 0);
   expectExit(await m.dibs(['give', '--run', 'a', '--keep-booted']), 0);
-  ageIdle(m.home, 29);
+  ageIdle(m, 29);
   assert.deepEqual(json(await m.dibs(['reap'])).shutdown, []);
   assert.deepEqual(m.tools.booted(), [SE]);
-  ageIdle(m.home, 31);
+  ageIdle(m, 31);
   assert.deepEqual(json(await m.dibs(['reap'])).shutdown, [{ resource: SE, ok: true }]);
   assert.deepEqual(m.tools.booted(), []);
 });
 
 test('a device whose owner died keeps running until its idle time is over, then the next take or doctor reaps it', async () => {
-  const m = machine('limits: {idle_minutes: 10}\n');
+  const m = processMachine('limits: {idle_minutes: 10}\n');
   const home = m.home;
   const owner = doomedWorktree(home);
   expectExit(await m.dibs(['take', SE, '--boot', '--checkout', owner.path]), 0);
@@ -191,7 +193,7 @@ test('a device whose owner died keeps running until its idle time is over, then 
   const l = json(await m.dibs(['list']));
   assert.deepEqual(l.leases, []); // swept
   assert.deepEqual(m.tools.booted(), [SE]);
-  ageIdle(home, 11);
+  ageIdle(m, 11);
   const d = await m.dibs(['doctor']);
   expectExit(d, 0); // not a booted-without-lease finding: dibs booted it
   assert.deepEqual(m.tools.booted(), []);
@@ -201,7 +203,7 @@ test('a device whose owner died keeps running until its idle time is over, then 
 // not have. give left it running, --keep-booted started no idle time, and env lost the serial of an emulator.
 for (const [when, first] of [['after its boot', ['--boot']], ['before its boot', []]] as const) {
   const pinned = async (id: string, name: string) => {
-    const m = machine();
+    const m = processMachine();
     expectExit(await m.dibs(['take', id, ...first, '--run', 'a']), 0);
     writeFileSync(join(m.home, 'inventory.yaml'), withBudget(`pin: {${name}: ${id}}\nlimits: {idle_minutes: 30}\n`));
     const again = await m.dibs(['take', name, '--boot', '--run', 'a']);
@@ -226,7 +228,7 @@ for (const [when, first] of [['after its boot', ['--boot']], ['before its boot',
     assert.deepEqual(json(await m.dibs(['reap'])).shutdown, []);
     assert.deepEqual(m.tools.booted(), [SE]);
     assert.notEqual(idleSince(m.home), null);
-    ageIdle(m.home, 31);
+    ageIdle(m, 31);
     assert.deepEqual(json(await m.dibs(['reap'])).shutdown, [{ resource: SE, ok: true }]);
     assert.deepEqual(m.tools.booted(), []);
   });
@@ -235,7 +237,7 @@ for (const [when, first] of [['after its boot', ['--boot']], ['before its boot',
 test('a leased device is never reaped, however old the row is', async () => {
   const m = machine('limits: {idle_minutes: 1}\n');
   expectExit(await m.dibs(['take', SE, '--boot', '--run', 'a']), 0);
-  ageIdle(m.home, 600);
+  ageIdle(m, 600);
   expectExit(await m.dibs(['reap']), 0);
   assert.deepEqual(m.tools.booted(), [SE]);
 });
@@ -244,7 +246,7 @@ test('limits.idle_minutes 0 never shuts a device down', async () => {
   const m = machine('limits: {idle_minutes: 0}\n');
   expectExit(await m.dibs(['take', SE, '--boot', '--run', 'a']), 0);
   expectExit(await m.dibs(['give', '--run', 'a', '--keep-booted']), 0);
-  ageIdle(m.home, 100000);
+  ageIdle(m, 100000);
   expectExit(await m.dibs(['reap']), 0);
   assert.deepEqual(m.tools.booted(), [SE]);
 });
@@ -258,12 +260,12 @@ test('reap starts the idle time of a device whose worktree is gone, then shuts i
   expectExit(await m.dibs(['reap']), 0);
   assert.notEqual(idleSince(m.home), null);
   assert.deepEqual(m.tools.booted(), [SE]);
-  ageIdle(m.home, 11);
+  ageIdle(m, 11);
   assert.deepEqual(json(await m.dibs(['reap'])).shutdown, [{ resource: SE, ok: true }]);
 });
 
 test('a shutdown that fails is retried by the next reap with no idle time left to wait', async () => {
-  const m = machine('limits: {idle_minutes: 0}\n');
+  const m = processMachine('limits: {idle_minutes: 0}\n');
   expectExit(await m.dibs(['take', SE, '--boot', '--run', 'a']), 0);
   writeFileSync(join(m.tools.bin, 'xcrun.real'), readFileSync(join(m.tools.bin, 'xcrun')));
   writeFileSync(join(m.tools.bin, 'xcrun'), '#!/bin/sh\ncase "$*" in *shutdown*) echo broken >&2; exit 1 ;; esac\nexec "$(dirname "$0")/xcrun.real" "$@"\n', { mode: 0o755 });
@@ -290,7 +292,7 @@ const unavailableSE = (s: any) => {
 };
 
 test('doctor reports unavailable simulators and an unusable runtime image on an image of its own, and deletes nothing without a flag', async () => {
-  const m = machine('', { runtimes: ownImage(), simctl: unavailableSE });
+  const m = processMachine('', { runtimes: ownImage(), simctl: unavailableSE });
   const r = await m.dibs(['doctor']);
   expectExit(r, 10);
   const kinds = json(r).findings.map((f: { kind: string; resource: string }) => `${f.kind} ${f.resource}`);
@@ -300,22 +302,22 @@ test('doctor reports unavailable simulators and an unusable runtime image on an 
 });
 
 test('an Unusable runtime entry on the image of a Ready runtime (the recorded list of this Mac) is not reported or deleted', async () => {
-  const m = machine('', { runtimes: JSON.parse(fixture('simctl-runtime-list.json')) });
+  const m = processMachine('', { runtimes: JSON.parse(fixture('simctl-runtime-list.json')) });
   expectExit(await m.dibs(['doctor', '--delete-stale-runtimes']), 0);
   assert.equal(calls(m, /runtime delete/).length, 0);
 });
 
 test('doctor --delete-unavailable and --delete-stale-runtimes delete only what their flag names', async () => {
   const opts = { runtimes: ownImage(), simctl: unavailableSE };
-  const a = machine('', opts);
+  const a = processMachine('', opts);
   const ra = await a.dibs(['doctor', '--delete-unavailable']);
   expectExit(ra, 10); // the runtime image is still reported
   assert.deepEqual(calls(a, /simctl (delete|runtime delete)/), [`xcrun simctl delete ${SE}`]);
   assert.deepEqual(json(ra).deleted, [{ kind: 'unavailable-simulator', id: SE }]);
-  const b = machine('', opts);
+  const b = processMachine('', opts);
   expectExit(await b.dibs(['doctor', '--delete-stale-runtimes']), 10);
   assert.deepEqual(calls(b, /simctl (delete|runtime delete)/), [`xcrun simctl runtime delete ${STALE}`]);
-  const both = machine('', opts);
+  const both = processMachine('', opts);
   expectExit(await both.dibs(['doctor', '--delete-unavailable', '--delete-stale-runtimes']), 0);
 });
 
@@ -323,7 +325,7 @@ test('doctor --delete-unavailable and --delete-stale-runtimes delete only what t
 test('doctor goes on after a delete that fails, lists what is gone and reports what is left with the error', async () => {
   const PAD = '50A1EA9F-EFD4-4E30-93F4-8450964E97D8';
   const unavailable = [SE, PRO_MAX, PAD];
-  const m = machine('', {
+  const m = processMachine('', {
     runtimes: ownImage(),
     simctl: (s) => {
       for (const d of (Object.values(s.devices) as any[]).flat()) if (unavailable.includes(d.udid)) d.isAvailable = false;
@@ -338,13 +340,13 @@ test('doctor goes on after a delete that fails, lists what is gone and reports w
   assert.deepEqual(findings.map((f: { kind: string; resource: string }) => `${f.kind} ${f.resource}`), [`unavailable-simulator ${PRO_MAX}`]);
   assert.match(findings[0].message, /“data” couldn’t be moved/);
 
-  const none = machine('', { simctl: unavailableSE });
+  const none = processMachine('', { simctl: unavailableSE });
   none.tools.set('fail-delete.txt', SE);
   assert.deepEqual(json(await none.dibs(['doctor', '--delete-unavailable'])).deleted, []);
 });
 
 test('doctor on a Mac with no Xcode still answers about leases', async () => {
-  const m = machine();
+  const m = processMachine();
   writeFileSync(join(m.tools.bin, 'xcrun'), '#!/bin/sh\necho "xcrun: error: unable to find utility" >&2; exit 72\n');
   const r = await m.dibs(['doctor']);
   assert.equal(json(r).findings.some((f: { kind: string }) => f.kind === 'stale-runtime-volume'), false);
@@ -362,12 +364,12 @@ test('an unusable runtime that simctl marks as not deletable is not reported, so
 });
 
 // An emulator that adb leaves out of an answer while it runs: its console and adb ports stay taken. Its record is older than any boot.
-const missed = (m: ReturnType<typeof machine>, minutes = 11) => {
+const missed = (m: Booting, minutes = 11) => {
   const listed = readFileSync(join(m.tools.state, 'emus.json'), 'utf8');
   m.tools.set('listening.txt', '5554\n5555\n');
   m.tools.set('emus.json', '{}');
   const db = openRegistry(m.home);
-  db.prepare('UPDATE booted SET booted_at = ?').run(new Date(Date.now() - minutes * 60_000).toISOString());
+  db.prepare('UPDATE booted SET booted_at = ?').run(new Date(m.now() - minutes * 60_000).toISOString());
   db.close();
   return () => {
     m.tools.set('emus.json', listed);
@@ -377,7 +379,7 @@ const missed = (m: ReturnType<typeof machine>, minutes = 11) => {
 
 // Source: README, give shuts down what dibs booted. One `adb devices` answer without a running emulator deleted its record, and it ran for good.
 test('a take that misses a leased emulator in adb keeps its record: env keeps the serial, no second one starts, and give ends it', async () => {
-  const m = machine();
+  const m = processMachine();
   expectExit(await m.dibs(['take', 'Pixel_10', '--boot', '--run', 'a']), 0);
   const back = missed(m);
   expectExit(await m.dibs(['take', 'Medium_Tablet', '--run', 'b']), 0);
@@ -404,7 +406,7 @@ const failIdleWrite = "CREATE TRIGGER fail_idle BEFORE UPDATE ON booted BEGIN SE
 for (const call of ['give', 'run'] as const) {
   // Source: a give that stopped between freeing the lease and starting the idle time left a device that nothing ever shut down.
   test(`the end of a ${call} frees the lease and starts the idle time of its device together or not at all`, async () => {
-    const m = machine();
+    const m = processMachine();
     const break_ = `new (require('node:sqlite').DatabaseSync)(${JSON.stringify(join(m.home, 'leases.db'))}).exec(${JSON.stringify(failIdleWrite)})`;
     if (call === 'give') {
       expectExit(await m.dibs(['take', SE, '--boot', '--run', 'a']), 0);
@@ -425,7 +427,7 @@ test('reap shuts down an idle simulator although adb does not answer, and still 
   expectExit(await m.dibs(['take', 'Pixel_10', '--boot', '--run', 'e']), 0);
   expectExit(await m.dibs(['take', SE, '--boot', '--run', 'a']), 0);
   expectExit(await m.dibs(['give', '--run', 'a', '--keep-booted']), 0);
-  ageIdle(m.home, 11);
+  ageIdle(m, 11);
   m.tools.set('fail-adb.txt');
   const r = await m.dibs(['reap']);
   expectExit(r, 8);

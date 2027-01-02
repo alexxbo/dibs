@@ -285,94 +285,48 @@ export function stubLifecycle(o: Parameters<typeof stubDiscovery>[0] & { runtime
   writeFileSync(join(t.bin, 'data', 'runtimes.json'), JSON.stringify(o.runtimes ?? {}));
   // sh starts Node, because macOS cannot run a script whose #! path has a space. To Node the line with exec is a string and a comment.
   const node = (name: string, body: string) => {
-    writeFileSync(join(t.bin, name), `#!/bin/sh\n':' //; exec "${process.execPath}" "$0" "$@"\nconst fs = require('node:fs');\nconst bin = ${JSON.stringify(t.bin)};\nconst state = bin + '/state';\nconst data = bin + '/data';\nconst log = (s) => fs.appendFileSync(bin + '/calls.log', s + '\\n');\nconst args = process.argv.slice(2);\nconst read = (f, d = '') => { try { return fs.readFileSync(state + '/' + f, 'utf8'); } catch { return d; } };\nconst has = (f) => fs.existsSync(state + '/' + f);\nconst emus = () => JSON.parse(read('emus.json', '{}'));\n// Renamed into place: another stand-in or the test may read it at any moment.\nconst put = (f, text) => { const tmp = state + '/next.' + process.pid; fs.writeFileSync(tmp, text); fs.renameSync(tmp, state + '/' + f); };\nconst saveEmus = (e) => put('emus.json', JSON.stringify(e));\nconst booted = () => read('ios-booted.txt').split('\\n').filter(Boolean);\nconst saveBooted = (b) => put('ios-booted.txt', b.join('\\n'));\nconst endWithTest = () => { try { process.kill(${process.pid}, 0); } catch { process.exit(); } };\nconst held = (cmd) => { for (; read('hold.txt').split('\\n').some((h) => h && cmd.startsWith(h)); endWithTest()) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20); };\nconst heldShutdown = () => { for (; has('hold-shutdown.txt'); endWithTest()) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20); };\n${body}`);
+    writeFileSync(join(t.bin, name), `#!/bin/sh\n':' //; exec "${process.execPath}" "$0" "$@"\nconst fs = require('node:fs');\nconst standIns = require(${JSON.stringify(fileURLToPath(new URL('./fixtures/stand-ins.ts', import.meta.url)))});\nconst bin = ${JSON.stringify(t.bin)};\nconst s = standIns.state(bin);\nconst args = process.argv.slice(2);\nconst machine = { bin, now: Date.now, avdHome: process.env.ANDROID_AVD_HOME, killCaller: () => process.kill(process.ppid, 'SIGKILL'),\n  // An emulator listed only by a test's emus.json has no recorded process: its id reads as 0, which means adb's whole process group.\n  end: (serial) => { const pid = Number(s.read('pid-' + serial + '.txt')); try { if (pid) process.kill(pid, 'SIGTERM'); } catch {} } };\nconst endWithTest = () => { try { process.kill(${process.pid}, 0); } catch { process.exit(); } };\nconst wait = (held) => { for (; held(); endWithTest()) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20); };\nconst answer = (a) => { if (a.hang) return setTimeout(() => {}, 60000); if (a.out) console.log(a.out); if (a.err) console.error(a.err); process.exitCode = a.status ?? 0; };\n${body}`);
     chmodSync(join(t.bin, name), 0o755);
   };
+  const shutdownWait = `if (standIns.isShutdown(args) && !s.has('shutdown-already.txt') && !s.has('kill-caller.txt')) wait(() => s.shutdownHeld());`;
   node('xcrun', `
-log('xcrun ' + args.join(' '));
-const cmd = args.join(' ');
-held(cmd);
-const patched = (file) => { const j = JSON.parse(fs.readFileSync(data + '/' + file, 'utf8')); for (const ds of Object.values(j.devices)) for (const d of ds) d.state = booted().includes(d.udid) ? 'Booted' : 'Shutdown'; return j; };
-if (cmd === 'simctl list -j') { const j = patched('simctl.json'); console.log(JSON.stringify(j)); }
-else if (cmd === 'simctl list devices -j') console.log(JSON.stringify(patched('simctl.json')));
-else if (cmd === 'simctl runtime list -j') console.log(fs.readFileSync(data + '/runtimes.json', 'utf8'));
-else if (cmd === 'xctrace list devices') console.log(fs.readFileSync(data + '/xctrace.txt', 'utf8'));
-else if (cmd === 'simctl help') { /* the real-device suite asks whether there is a simctl */ }
-else if (args[1] === 'boot') { if (has('fail-boot.txt')) { console.error('Unable to boot device'); process.exit(1); } saveBooted([...booted(), args[2]]); if (has('boot-raced.txt')) { console.error('Unable to boot device in current state: Booted'); process.exit(149); } }
-else if (args[1] === 'bootstatus') { if (has('fail-bootstatus.txt')) { console.error('The device did not boot'); process.exit(1); } if (has('hang-bootstatus.txt')) setTimeout(() => {}, 60000); else { if (args.includes('-b') && !booted().includes(args[2])) saveBooted([...booted(), args[2]]); process.exit(0); } }
-else if (args[1] === 'shutdown') { if (has('shutdown-already.txt')) { console.error('Unable to shutdown device in current state: Shutdown'); process.exit(Number(read('shutdown-already.txt'))); } heldShutdown(); saveBooted(booted().filter((u) => u !== args[2])); }
-else if (args[1] === 'delete' || (args[1] === 'runtime' && args[2] === 'delete')) { // only logged
-  // What simctl answers for a simulator whose folder it may not move (Xcode 27, 2026-12-26).
-  if (read('fail-delete.txt') === args.at(-1)) { console.error('An error was encountered processing the command (domain=NSCocoaErrorDomain, code=513):\\n“data” couldn’t be moved because you don’t have permission to access “Deleting-45837D7A-3A23-4A02-8DF1-164A25AE2F41”.'); process.exit(1); }
-}
-else { console.error('stand-in xcrun: unexpected ' + cmd); process.exit(2); }
+s.log('xcrun ' + args.join(' '));
+wait(() => s.held(args.join(' ')));
+${shutdownWait}
+answer(standIns.xcrun(machine, args));
 `);
   node('adb', `
-log('adb ' + args.join(' '));
-if (has('fail-adb.txt')) { console.error('adb: cannot connect to daemon'); process.exit(1); }
-const e = emus();
-const ended = (s) => { const pid = read('pid-' + s + '.txt'); return !pid || has('ended-' + pid + '.txt'); };
-for (const s of Object.keys(e)) if (Date.now() > Number(read('ending-' + s + '.txt', 'Infinity')) && ended(s)) delete e[s];
-if (args[0] === 'version') console.log('Android Debug Bridge');
-else if (args[0] === 'devices') { console.log('List of devices attached'); for (const s of Object.keys(e)) console.log(s + '\\tdevice'); }
-else if (args[0] === '-s') {
-  const serial = args[1];
-  const name = read('name-of-' + serial + '.txt').trim() || e[serial];
-  if (!(serial in e)) { console.error('adb: device \\'' + serial + '\\' not found'); process.exit(1); }
-  if (has('ending-' + serial + '.txt')) process.exit(0); // what a real one answers: nothing
-  if (args[2] === 'shell') console.log(has('still-booting.txt') && (read('still-booting.txt') || (has('pid-' + serial + '.txt') && serial)) === serial ? '' : '1');
-  else if (args[2] === 'emu' && args[3] === 'avd' && args[4] === 'snapshot' && args[5] === 'save') {
-    if (has('refuse-save.txt')) console.log(read('refuse-save.txt').trim()); // adb exits 0 all the same
-    else { const dir = process.env.ANDROID_AVD_HOME + '/' + name + '.avd/snapshots/' + args[6]; fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(dir + '/snapshot.pb', ''); console.log('OK'); }
-  }
-  else if (args[2] === 'emu' && args[3] === 'avd') console.log(name + '\\nOK');
-  // An emulator listed only by a test's emus.json has no recorded process: its id reads as 0, which means adb's whole process group.
-  else if (args[2] === 'emu' && args[3] === 'kill') { if (has('kill-caller.txt')) { process.kill(process.ppid, 'SIGKILL'); process.exit(1); } heldShutdown(); const pid = Number(read('pid-' + serial + '.txt')); try { if (pid) process.kill(pid, 'SIGTERM'); } catch {} if (has('slow-end.txt')) fs.writeFileSync(state + '/ending-' + serial + '.txt', String(Date.now() + Number(read('slow-end.txt')))); else { delete e[serial]; saveEmus(e); } console.log('OK: killing emulator, bye bye'); }
-  else process.exit(1);
-} else process.exit(1);
+s.log('adb ' + args.join(' '));
+${shutdownWait}
+answer(standIns.adb(machine, args));
 `);
   node('emulator', `
-log('emulator ' + args.join(' '));
-held('emulator ' + args.join(' '));
-if (args[0] === '-list-avds') { process.stdout.write(fs.readFileSync(data + '/avds.txt', 'utf8')); process.exit(0); }
+s.log('emulator ' + args.join(' '));
+wait(() => s.held('emulator ' + args.join(' ')));
+if (args[0] === '-list-avds') { process.stdout.write(fs.readFileSync(bin + '/data/avds.txt', 'utf8')); process.exit(0); }
 const avd = args[args.indexOf('-avd') + 1];
 const port = args[args.indexOf('-port') + 1];
-if (has('fail-emulator.txt')) process.exit(1);
-process.on('exit', () => fs.writeFileSync(state + '/ended-' + process.pid + '.txt', ''));
-process.on('SIGTERM', () => setTimeout(() => process.exit(), Number(read('slow-exit.txt', '0')))); // before the listing: a kill can follow it at once
-// The lines emulator 37.3 logs about a saved state (2026-12-25). With -force-snapshot-load a state that does not load is deleted, and it exits 0;
-// without the flag it starts from scratch.
-console.log('INFO         | Android emulator version 37.3.10.0 (build_id 16970787) (CL:N/A)');
-if (args.includes('-snapshot')) {
-  const state_ = args[args.indexOf('-snapshot') + 1];
-  const dir = process.env.ANDROID_AVD_HOME + '/' + avd + '.avd/snapshots/' + state_;
-  const why = !fs.existsSync(dir + '/snapshot.pb') ? "snapshot doesn't exist" : has('fail-load.txt') ? 'different renderer configured' : null;
-  if (why) {
-    console.log("WARNING      | Failed to load snapshot '" + state_ + "'\\nWARNING      | Failed to load snapshot, because '" + why + "'; Emulator will delete existing snapshot and exit.");
-    if (args.includes('-force-snapshot-load')) { fs.rmSync(dir, { recursive: true, force: true }); process.exit(0); }
-  }
-  if (!why && !has('silent-load.txt')) console.log("INFO         | Successfully loaded snapshot '" + state_ + "' using 908 ms");
-}
-put('pid-emulator-' + port + '.txt', String(process.pid)); // before the listing: a test that sees it listed reads its pid
+const start = standIns.emulatorStart(bin, process.env.ANDROID_AVD_HOME, args);
+if (start.exits === 1) process.exit(1);
+process.on('exit', () => fs.writeFileSync(s.dir + '/ended-' + process.pid + '.txt', ''));
+process.on('SIGTERM', () => setTimeout(() => process.exit(), Number(s.read('slow-exit.txt', '0')))); // before the listing: a kill can follow it at once
+for (const line of start.out) console.log(line);
+if (start.exits !== null) process.exit(start.exits);
+s.put('pid-emulator-' + port + '.txt', String(process.pid)); // before the listing: a test that sees it listed reads its pid
 const list = () => {
-  if (has('hold-listing.txt')) return setTimeout(list, 20);
-  saveEmus({ ...emus(), ['emulator-' + port]: avd });
-  fs.rmSync(state + '/ending-emulator-' + port + '.txt', { force: true });
+  if (s.has('hold-listing.txt')) return setTimeout(list, 20);
+  s.saveEmus({ ...s.emus(), ['emulator-' + port]: avd });
+  fs.rmSync(s.dir + '/ending-emulator-' + port + '.txt', { force: true });
 };
 list();
 setInterval(endWithTest, 200);
 `);
   // One line per caller, so a test can tell how many dibs processes wait for a port.
   node('lsof', `
-fs.appendFileSync(state + '/lsof-callers.txt', process.ppid + '\\n');
-const ports = read('listening.txt').split('\\n').filter(Boolean);
-if (ports.length === 0) {
-  if (args.includes('-V')) console.log(${JSON.stringify(NOTHING_LISTENS.join('\n'))});
-  process.exitCode = 1;
-}
-for (const p of ports) console.log('n*:' + p);
+fs.appendFileSync(s.dir + '/lsof-callers.txt', process.ppid + '\\n');
+answer(standIns.lsof(bin, args));
 `);
-  node('launchctl', `console.log(read('session.txt'));`);
+  node('launchctl', `console.log(s.read('session.txt'));`);
   // Renamed into place: a held stand-in that read a half-written hold.txt would go on.
   const set = (file: string, text = '') => {
     writeFileSync(join(t.bin, 'next'), text);
